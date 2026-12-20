@@ -23,8 +23,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-on-failure: true
-      # Test compiles the dependency graph; build the regular executable with the same
-      # dev profile to reuse those cached artifacts. Avoid redundant check/clippy/release builds.
+
+      # One runner + one cache restore. Tests and the normal executable share the
+      # dev-profile dependencies. No parallel cold runners recompiling Rune.
       - name: Test
         shell: bash
         run: |
@@ -38,49 +39,29 @@ jobs:
       - name: Build executable
         run: cargo build
 
-  release-binary:
-    name: Downloadable Linux release binary
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          cache-on-failure: true
-      - name: Build optimized binary
+      # Expensive release linking and Rune headless tools run only on demand,
+      # reusing this job's checkout and cache instead of launching separate jobs.
+      - name: Build optimized release
+        if: github.event_name == 'workflow_dispatch'
         env:
           CARGO_PROFILE_RELEASE_LTO: false
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 8
         run: cargo build --release
       - name: Package Linux x86_64 binary
+        if: github.event_name == 'workflow_dispatch'
         run: tar -czf rune-git-linux-x86_64.tar.gz -C target/release git-client
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: rune-git-linux-x86_64
-          path: rune-git-linux-x86_64.tar.gz
-          retention-days: 30
-
-  headless:
-    name: Rune headless smoke tests
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          cache-on-failure: true
-      - name: Build headless-capable binary
-        run: cargo build
-      - name: Render snapshot
+      - name: Render headless snapshot
+        if: github.event_name == 'workflow_dispatch'
         run: target/debug/git-client --snap target/rune-git.png
-      - name: Inspect element tree
+      - name: Inspect headless tree
+        if: github.event_name == 'workflow_dispatch'
         run: target/debug/git-client --tree
       - uses: actions/upload-artifact@v7.0.2
-        if: always()
+        if: github.event_name == 'workflow_dispatch' && always()
         with:
-          name: rune-git-snapshot
-          path: target/rune-git.png
+          name: rune-git-linux-x86_64
+          path: |
+            rune-git-linux-x86_64.tar.gz
+            target/rune-git.png
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 30
