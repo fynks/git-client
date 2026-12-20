@@ -7,10 +7,10 @@ A small native Git source-control desktop app built with Rune. It uses the insta
 Install Rust/Cargo, Git, and (on Linux) Wayland, xkbcommon, and a working GPU/software-renderer stack. Then run:
 
 ```sh
-cargo run
-cargo test
-cargo run -- --snap target/rune-git.png
-cargo run -- --tree
+cargo run --locked
+cargo test --locked
+cargo run --locked -- --snap target/rune-git.png
+cargo run --locked -- --tree
 ```
 
 Rune is pinned to upstream dev commit `916a158fc4b5f99784fc7a3c992f4734f0e991bd`, as required by Rune's documented integration guidance. Rune's broad default feature set is disabled; the app opts into only native folder dialogs, editable/system text, and accessibility. Headless CLI tooling is an opt-in `ci-headless` feature so it does not inflate normal app builds. No additional Rust dependencies are introduced. The optimized release profile enables level-3 optimization, thin LTO, one codegen unit, and symbol stripping.

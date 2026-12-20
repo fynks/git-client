@@ -29,40 +29,20 @@ jobs:
       # One runner + one cache restore. Tests and the normal executable share the
       # dev-profile dependencies. No parallel cold runners recompiling Rune.
       - name: Test
-        shell: bash
-        run: |
-          set +e
-          cargo test --all-targets 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
-          result=${PIPESTATUS[0]}
-          if [ "$result" -ne 0 ]; then
-            grep -E '(^error|^[[:space:]]+-->)' "$RUNNER_TEMP/cargo-test.log" | while IFS= read -r line; do echo "::error::$line"; done
-          fi
-          exit "$result"
+        run: cargo test --all-targets --locked
       - name: Build executable
-        run: cargo build
-      - name: Emit generated lockfile for review
-        if: always()
-        run: |
-          python3 - <<'PY'
-          import base64, pathlib
-          p = pathlib.Path("Cargo.lock")
-          if p.exists():
-              encoded = base64.b64encode(p.read_bytes()).decode()
-              for n, start in enumerate(range(0, len(encoded), 3000)):
-                  print(f"::notice title=CargoLockChunk{n}::{encoded[start:start+3000]}")
-          PY
-
+        run: cargo build --locked
       # Expensive release linking and Rune headless tools run only on demand,
       # reusing this job's checkout and cache instead of launching separate jobs.
       - name: Build optimized release
         if: github.event_name == 'workflow_dispatch'
-        run: cargo build --profile dist
+        run: cargo build --profile dist --locked
       - name: Package Linux x86_64 binary
         if: github.event_name == 'workflow_dispatch'
         run: tar -czf rune-git-linux-x86_64.tar.gz -C target/dist git-client
       - name: Build developer headless tools
         if: github.event_name == 'workflow_dispatch'
-        run: cargo build --features ci-headless
+        run: cargo build --features ci-headless --locked
       - name: Render headless snapshot
         if: github.event_name == 'workflow_dispatch'
         run: target/debug/git-client --snap target/rune-git.png
