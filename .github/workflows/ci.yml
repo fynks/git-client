@@ -44,14 +44,22 @@ jobs:
 
       - name: Smoke test the AOT binary
         run: |
-          ./release/git-client-server --no-open > /tmp/gc.log 2>&1 &
+          PORT=4317
+          # Fixed port (no flaky log parsing) + health-retry loop (tolerates slow
+          # startup / buffered stdout). The app still defaults to loopback-only.
+          GIT_CLIENT_HOST=127.0.0.1 GIT_CLIENT_PORT=$PORT ./release/git-client-server --no-open > /tmp/gc.log 2>&1 &
           SRV=$!
-          for i in $(seq 1 40); do
-            PORT=$(grep -oE '127\.0\.0\.1:[0-9]+' /tmp/gc.log | head -1 | grep -oE '[0-9]+$')
-            [ -n "$PORT" ] && break
-            sleep 0.25
+          for i in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
           done
-          echo "Server port: $PORT"
+          if ! curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+            echo "Server did not become healthy. Log:"; cat /tmp/gc.log
+            kill "$SRV" || true
+            exit 1
+          fi
           curl -fsS "http://127.0.0.1:$PORT/api/health"
           TOKEN=$(curl -s -o /dev/null -D - "http://127.0.0.1:$PORT/" | grep -i '^location:' | grep -oE 'token=[a-f0-9]+' | cut -d= -f2)
           echo "Token length: ${#TOKEN}"
