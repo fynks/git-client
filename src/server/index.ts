@@ -60,6 +60,14 @@ interface LockData {
   instanceId: string;
 }
 
+function readRaw(): string | null {
+  try {
+    return readFileSync(lockPath(), "utf8");
+  } catch {
+    return null; // no lock
+  }
+}
+
 function parseLock(raw: string | null): LockData | null {
   if (raw == null) return null;
   try {
@@ -72,14 +80,7 @@ function parseLock(raw: string | null): LockData | null {
   return null;
 }
 
-function readLock(): LockData | null {
-  try {
-    return parseLock(readFileSync(lockPath(), "utf8"));
-  } catch {
-    /* no lock */
-  }
-  return null;
-}
+const readLock = (): LockData | null => parseLock(readRaw());
 
 async function isInstanceAlive(lock: LockData): Promise<boolean> {
   // PID must still be alive.
@@ -120,27 +121,18 @@ async function acquireLock(data: LockData): Promise<boolean> {
     /* exists */
   }
   for (let attempt = 0; attempt < 8; attempt++) {
-    let raw: string | null = null;
-    try {
-      raw = readFileSync(path, "utf8");
-    } catch {
-      raw = null; // no lock yet
-    }
+    const raw = readRaw();
     try {
       writeFileSync(path, JSON.stringify(data), { flag: "wx" });
       heldLockId = data.instanceId;
       return true;
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
-      const existing = parseLock(raw);
-      if (existing && (await isInstanceAlive(existing))) return false;
-      // Stale or unreadable lock: remove it only if unchanged since we read it.
-      try {
-        const current = readFileSync(path, "utf8");
-        if (current === raw) rmSync(path, { force: true });
-      } catch {
-        /* already gone */
-      }
+      const owner = parseLock(raw);
+      if (owner && (await isInstanceAlive(owner))) return false;
+      // Stale or unreadable lock: remove it only if unchanged since we read it,
+      // so a lock freshly created by another process is never deleted.
+      if (readRaw() === raw) rmSync(path, { force: true });
     }
   }
   return false;
