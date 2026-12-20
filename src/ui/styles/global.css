@@ -213,6 +213,19 @@ a {
   margin: 0 2px;
 }
 
+/* Operation-specific feedback while a git operation runs. */
+.busy-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ============================== Buttons ============================== */
 .btn {
   display: inline-flex;
@@ -1069,7 +1082,8 @@ a {
     border-bottom: 1px solid var(--border);
   }
   .toolbar .app-name,
-  .toolbar .sep {
+  .toolbar .sep,
+  .toolbar .busy-label {
     display: none;
   }
 }

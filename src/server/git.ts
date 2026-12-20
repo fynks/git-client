@@ -23,6 +23,8 @@ export interface RunResult {
   missingGit: boolean;
   /** True if stdout was cut short by `maxOutputBytes`. */
   truncated: boolean;
+  /** True if stderr was cut short by the stderr cap. */
+  stderrTruncated: boolean;
 }
 
 // Resolve the git binary once. Spawning by absolute path avoids any PATH
@@ -77,21 +79,117 @@ export async function isGitAvailable(): Promise<boolean> {
   return cachedGitAvailable;
 }
 
+// ---------------------------------------------------------------------------
+// Concurrent stream draining.
+//
+// stdout and stderr MUST be drained at the same time: a child can fill its
+// stderr pipe buffer (typically 64 KB — easy with clone/fetch/push progress
+// output) while the parent is still waiting on stdout, which deadlocks both
+// sides. Each stream gets an independent byte budget; once a budget is
+// exceeded we stop buffering that stream but keep draining it so the child is
+// never blocked on a full pipe.
+// ---------------------------------------------------------------------------
+
+/** Independent cap on captured stderr. Diagnostics only; killing the process
+ *  over stderr volume would be wrong — we just stop buffering it. */
+const STDERR_CAP_BYTES = 1024 * 1024;
+
+interface DrainBudget {
+  /** Return true when this chunk exceeds the budget (checked pre-buffering). */
+  exceeded: (chunk: Uint8Array) => boolean;
+  /** Invoked once when the budget is first exceeded. */
+  onExceeded: () => void;
+}
+
+async function drainStream(
+  stream: ReadableStream<Uint8Array>,
+  budget: DrainBudget,
+): Promise<{ text: string; truncated: boolean }> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let truncated = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (truncated) continue; // keep draining, but stop buffering
+      if (budget.exceeded(value)) {
+        truncated = true;
+        budget.onExceeded();
+        continue;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    if (!truncated) text += decoder.decode();
+  } catch {
+    /* stream torn down by abort/kill */
+  }
+  return { text, truncated };
+}
+
+function stdoutBudget(maxBytes: number, onExceeded: () => void): DrainBudget {
+  if (!maxBytes) return { exceeded: () => false, onExceeded: () => {} };
+  let bytes = 0;
+  return {
+    exceeded: (chunk) => {
+      bytes += chunk.byteLength;
+      return bytes > maxBytes;
+    },
+    onExceeded,
+  };
+}
+
+function stderrBudget(): DrainBudget {
+  let bytes = 0;
+  return {
+    exceeded: (chunk) => {
+      bytes += chunk.byteLength;
+      return bytes > STDERR_CAP_BYTES;
+    },
+    onExceeded: () => {
+      /* stop buffering only — never kill over diagnostics */
+    },
+  };
+}
+
+function killProc(proc: Subprocess): void {
+  try {
+    proc.kill();
+  } catch {
+    /* already gone */
+  }
+}
+
+function missingGitResult(): RunResult {
+  return {
+    code: 127,
+    stdout: "",
+    stderr: "git not found",
+    timedOut: false,
+    missingGit: true,
+    truncated: false,
+    stderrTruncated: false,
+  };
+}
+
+function isSpawnFailure(err: unknown): boolean {
+  return (
+    !!err &&
+    !!(err as { message?: string }).message &&
+    /ENOENT|spawn|not found|no such file/i.test(
+      String((err as { message?: string }).message),
+    )
+  );
+}
+
 export async function runGit(
   cwd: string,
   args: string[],
   opts: RunOptions = {},
 ): Promise<RunResult> {
-  if (!GIT_BIN) {
-    return {
-      code: 127,
-      stdout: "",
-      stderr: "git not found",
-      timedOut: false,
-      missingGit: true,
-      truncated: false,
-    };
-  }
+  if (!GIT_BIN) return missingGitResult();
 
   const env = envFor(!!opts.readOnly);
 
@@ -103,7 +201,10 @@ export async function runGit(
 
   let proc: Subprocess<"ignore" | Uint8Array, "pipe", "pipe">;
   try {
-    proc = spawn([GIT_BIN, ...args], {
+    // `--literal-pathspecs` makes every path argument an exact filename:
+    // characters such as "*", "?" or "[" in a file's name can never make git
+    // stage, restore or diff other files by accident.
+    proc = spawn([GIT_BIN, "--literal-pathspecs", ...args], {
       cwd,
       env,
       stdout: "pipe",
@@ -114,60 +215,25 @@ export async function runGit(
     });
   } catch (err) {
     if (timer) clearTimeout(timer);
-    if (
-      err &&
-      (err as any)?.message &&
-      /ENOENT|spawn|not found|no such file/i.test(String((err as any).message))
-    ) {
-      return {
-        code: 127,
-        stdout: "",
-        stderr: "git not found",
-        timedOut: false,
-        missingGit: true,
-        truncated: false,
-      };
-    }
+    if (isSpawnFailure(err)) return missingGitResult();
     throw err;
   }
 
-  let stdout = "";
-  let stderr = "";
-  let truncated = false;
-  const maxBytes = opts.maxOutputBytes && opts.maxOutputBytes > 0
-    ? opts.maxOutputBytes
-    : 0;
+  const maxBytes =
+    opts.maxOutputBytes && opts.maxOutputBytes > 0 ? opts.maxOutputBytes : 0;
+
+  let out = { text: "", truncated: false };
+  let err = { text: "", truncated: false };
   try {
-    if (maxBytes) {
-      // Stream and abort once the budget is hit so pathological output can't be
-      // buffered whole into memory.
-      const reader = proc.stdout.getReader();
-      const decoder = new TextDecoder();
-      let bytes = 0;
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        bytes += value.byteLength;
-        if (bytes > maxBytes) {
-          truncated = true;
-          try {
-            proc.kill();
-          } catch {
-            /* already gone */
-          }
-          break;
-        }
-        stdout += decoder.decode(value, { stream: true });
-      }
-      stdout += decoder.decode();
-    } else {
-      stdout = await new Response(proc.stdout).text();
-    }
-    stderr = await new Response(proc.stderr as ReadableStream).text();
-  } catch (err) {
-    // Stream may already be torn down on abort.
-    void err;
+    // Drain both streams concurrently so a full stderr pipe can never deadlock
+    // an in-flight stdout read (and vice versa).
+    [out, err] = await Promise.all([
+      drainStream(
+        proc.stdout,
+        stdoutBudget(maxBytes, () => killProc(proc)),
+      ),
+      drainStream(proc.stderr, stderrBudget()),
+    ]);
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -180,7 +246,15 @@ export async function runGit(
   }
 
   const timedOut = controller.signal.aborted && code !== 0;
-  return { code, stdout, stderr, timedOut, missingGit: false, truncated };
+  return {
+    code,
+    stdout: out.text,
+    stderr: err.text,
+    timedOut,
+    missingGit: false,
+    truncated: out.truncated,
+    stderrTruncated: err.truncated,
+  };
 }
 
 export interface CappedOptions {
@@ -194,6 +268,7 @@ export interface CappedResult {
   stdout: string;
   stderr: string;
   truncated: boolean;
+  stderrTruncated: boolean;
   timedOut: boolean;
   missingGit: boolean;
 }
@@ -201,7 +276,8 @@ export interface CappedResult {
 /**
  * Runs git and streams stdout, stopping as soon as either the byte or line
  * budget is exceeded (and killing the process). This bounds memory for large
- * diffs instead of buffering the entire output before truncating.
+ * diffs instead of buffering the entire output before truncating. stderr is
+ * drained concurrently with its own independent cap.
  */
 export async function runGitCapped(
   cwd: string,
@@ -214,6 +290,7 @@ export async function runGitCapped(
       stdout: "",
       stderr: "git not found",
       truncated: false,
+      stderrTruncated: false,
       timedOut: false,
       missingGit: true,
     };
@@ -228,7 +305,8 @@ export async function runGitCapped(
 
   let proc: Subprocess<"ignore", "pipe", "pipe">;
   try {
-    proc = spawn([GIT_BIN, ...args], {
+    // Literal pathspecs (see runGit): path arguments are exact filenames.
+    proc = spawn([GIT_BIN, "--literal-pathspecs", ...args], {
       cwd,
       env,
       stdout: "pipe",
@@ -238,16 +316,13 @@ export async function runGitCapped(
     });
   } catch (err) {
     if (timer) clearTimeout(timer);
-    if (
-      err &&
-      (err as any)?.message &&
-      /ENOENT|spawn|not found|no such file/i.test(String((err as any).message))
-    ) {
+    if (isSpawnFailure(err)) {
       return {
         code: 127,
         stdout: "",
         stderr: "git not found",
         truncated: false,
+        stderrTruncated: false,
         timedOut: false,
         missingGit: true,
       };
@@ -255,46 +330,30 @@ export async function runGitCapped(
     throw err;
   }
 
-  let stdout = "";
-  let truncated = false;
+  // Byte + line budget counted directly on the raw chunks.
   let bytes = 0;
   let lines = 0;
-  const decoder = new TextDecoder();
-
-  try {
-    const reader = proc.stdout.getReader();
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      bytes += value.byteLength;
+  const stdoutDrain: DrainBudget = {
+    exceeded: (chunk) => {
+      bytes += chunk.byteLength;
       // Count newlines (single byte 0x0A) directly on the raw chunk.
-      for (let i = 0; i < value.length; i++) {
-        if (value[i] === 10) lines++;
+      for (let i = 0; i < chunk.length; i++) {
+        if (chunk[i] === 10) lines++;
       }
-      if (bytes > opts.maxBytes || lines > opts.maxLines) {
-        truncated = true;
-        try {
-          proc.kill();
-        } catch {
-          /* already gone */
-        }
-        break;
-      }
-      stdout += decoder.decode(value, { stream: true });
-    }
-    stdout += decoder.decode();
-  } catch {
-    /* stream torn down on abort */
+      return bytes > opts.maxBytes || lines > opts.maxLines;
+    },
+    onExceeded: () => killProc(proc),
+  };
+
+  let out = { text: "", truncated: false };
+  let err = { text: "", truncated: false };
+  try {
+    [out, err] = await Promise.all([
+      drainStream(proc.stdout, stdoutDrain),
+      drainStream(proc.stderr, stderrBudget()),
+    ]);
   } finally {
     if (timer) clearTimeout(timer);
-  }
-
-  let stderr = "";
-  try {
-    stderr = await new Response(proc.stderr).text();
-  } catch {
-    /* ignore */
   }
 
   let code = -1;
@@ -305,7 +364,90 @@ export async function runGitCapped(
   }
 
   const timedOut = controller.signal.aborted && code !== 0;
-  return { code, stdout, stderr, truncated, timedOut, missingGit: false };
+  return {
+    code,
+    stdout: out.text,
+    stderr: err.text,
+    truncated: out.truncated,
+    stderrTruncated: err.truncated,
+    timedOut,
+    missingGit: false,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Error normalization: distinguish infrastructure failures (missing git,
+// timeout, truncated output) from ordinary git errors, so a timed-out or
+// truncated run is never mistaken for a successful empty result.
+// ---------------------------------------------------------------------------
+
+export interface RunFailure {
+  code: number;
+  stderr: string;
+  timedOut: boolean;
+  truncated: boolean;
+  missingGit: boolean;
+}
+
+/** Build a concise, user-facing error for a failed git run. */
+export function gitErrorFrom(
+  label: string,
+  args: string[],
+  r: RunFailure,
+): GitError {
+  if (r.missingGit) return new GitError("Git is not installed.", "git_missing");
+  if (r.timedOut) return new GitError(`${label} timed out.`, "timeout");
+  if (r.truncated)
+    return new GitError(
+      `${label} produced too much output and was stopped.`,
+      "truncated",
+    );
+  return new GitError(classifyGitError(args, r.stderr, r.code));
+}
+
+/** Throw a GitError unless the run succeeded (exit 0, no timeout/truncation). */
+export function ensureOk(label: string, args: string[], r: RunFailure): void {
+  if (r.code === 0 && !r.timedOut && !r.truncated && !r.missingGit) return;
+  throw gitErrorFrom(label, args, r);
+}
+
+// ---------------------------------------------------------------------------
+// In-memory operation registry: identifies in-flight git operations, the
+// repository they belong to, and when they complete. Observability only — no
+// job framework, no persistence. Surfaced through /api/health.
+// ---------------------------------------------------------------------------
+
+export interface ActiveOperation {
+  id: string;
+  op: string;
+  repoPath: string;
+  startedAt: number;
+}
+
+let opCounter = 0;
+const activeOperations = new Map<number, ActiveOperation>();
+
+export function listActiveOperations(): ActiveOperation[] {
+  return [...activeOperations.values()];
+}
+
+/**
+ * Run a mutating git operation under the repository's operation queue while
+ * registering it in the active-operation registry.
+ */
+export async function runOperation<T>(
+  op: string,
+  repoPath: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const seq = ++opCounter;
+  const id = `${op}#${seq}`;
+  activeOperations.set(seq, { id, op, repoPath, startedAt: Date.now() });
+  try {
+    return await withRepoLock(repoPath, fn);
+  } finally {
+    activeOperations.delete(seq);
+  }
 }
 
 // ---------------------------------------------------------------------------

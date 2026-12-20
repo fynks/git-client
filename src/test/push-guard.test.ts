@@ -37,4 +37,14 @@ describe("computePushInfo (push guard)", () => {
     expect(r.allowed).toBe(false);
     expect(r.reason).toContain("Detached");
   });
+
+  it("blocks push while the default branch is unknown (never guesses main)", () => {
+    const r = computePushInfo(
+      { head: "main", unborn: false, detached: false },
+      null,
+    );
+    expect(r.allowed).toBe(false);
+    expect(r.reason).toContain("Fetch");
+    expect(r.defaultBranch).toBeUndefined();
+  });
 });

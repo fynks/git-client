@@ -9,6 +9,7 @@ import {
   PullIcon,
   PushIcon,
   RefreshIcon,
+  SyncIcon,
 } from "./Icons";
 
 interface ToolbarProps {
@@ -17,7 +18,11 @@ interface ToolbarProps {
   push: PushInfo;
   pull: PullInfo;
   busy: boolean;
+  /** Operation-specific label shown while busy (e.g. "Cloning repository…"). */
+  busyLabel?: string | null;
+  canFetch: boolean;
   onRefresh: () => void;
+  onFetch: () => void;
   onPull: () => void;
   onPush: () => void;
   onOpen: () => void;
@@ -32,8 +37,14 @@ function branchLabel(branch: BranchInfo): string {
 
 export function Toolbar(props: ToolbarProps) {
   const { branch, push, pull, busy } = props;
+  const fetchDisabled = busy || !props.canFetch;
   const pullDisabled = busy || !pull.allowed;
   const pushDisabled = busy || !push.allowed;
+  const fetchTitle = !props.canFetch
+    ? "No remote repository is configured."
+    : busy
+      ? (props.busyLabel ?? "Working…")
+      : "Fetch (update remote-tracking refs)";
 
   return (
     <header className="toolbar">
@@ -101,14 +112,31 @@ export function Toolbar(props: ToolbarProps) {
 
         <span className="toolbar-divider" aria-hidden="true" />
 
+        {busy && (
+          <span className="busy-label" role="status" aria-live="polite">
+            <span className="spinner" aria-hidden="true" />
+            {props.busyLabel ?? "Working…"}
+          </span>
+        )}
+
         <button
           className="icon-btn icon-only"
           onClick={props.onRefresh}
           disabled={busy}
           aria-label="Refresh"
-          title={busy ? "Working…" : "Refresh"}
+          title={busy ? (props.busyLabel ?? "Working…") : "Refresh"}
         >
           <RefreshIcon />
+        </button>
+        <button
+          className="icon-btn"
+          onClick={props.onFetch}
+          disabled={fetchDisabled}
+          aria-label="Fetch"
+          title={fetchTitle}
+        >
+          <SyncIcon />
+          <span>Fetch</span>
         </button>
         <button
           className="icon-btn"

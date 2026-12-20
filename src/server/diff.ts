@@ -1,6 +1,6 @@
 // Diff generation, binary detection, and size capping.
 import { join } from "node:path";
-import { runGit, runGitCapped } from "./git";
+import { GitError, classifyGitError, runGit, runGitCapped } from "./git";
 import type { ChangeKind, DiffResult } from "../shared/types";
 
 const MAX_BYTES = 2 * 1024 * 1024; // ~2 MB
@@ -82,15 +82,33 @@ export async function getDiff(
         truncatedNote: `This untracked file is ${fmtSize(size)}; the diff is not shown here.`,
       };
     }
-    const r = await runGit(
+    // Same streaming byte/line caps as tracked diffs: a small file with
+    // hundreds of thousands of short lines must not flood the browser.
+    const r = await runGitCapped(
       repoPath,
       ["diff", "--no-index", "--no-color", "--", "/dev/null", filePath],
       {
-        readOnly: true,
+        maxBytes: MAX_BYTES,
+        maxLines: MAX_LINES,
         timeoutMs: 20000,
       },
     );
+    if (r.missingGit) throw new GitError("Git is not installed.");
+    if (r.timedOut) throw new GitError("Reading the file's diff timed out.");
+    if (r.truncated) {
+      const { added, removed } = countDiffStats(r.stdout);
+      return {
+        ...base,
+        diff: r.stdout,
+        added,
+        removed,
+        truncated: true,
+        truncatedNote: `Diff truncated to the first ${MAX_LINES} lines (${fmtSize(MAX_BYTES)} cap). Open the file in an editor to see the rest.`,
+      };
+    }
     // git diff --no-index exits 1 when files differ; that is expected.
+    if (r.code > 1)
+      throw new GitError(classifyGitError(["diff"], r.stderr, r.code));
     const diff = r.stdout;
     const { added, removed } = countDiffStats(diff);
     return { ...base, diff, added, removed };
@@ -104,6 +122,10 @@ export async function getDiff(
     readOnly: true,
     timeoutMs: 20000,
   });
+  if (ns.missingGit) throw new GitError("Git is not installed.");
+  if (ns.timedOut) throw new GitError("Reading diff stats timed out.");
+  if (ns.code !== 0)
+    throw new GitError(classifyGitError(["diff"], ns.stderr, ns.code));
 
   let added = 0;
   let removed = 0;
@@ -156,6 +178,8 @@ export async function getDiff(
   });
   let diff = r.stdout;
 
+  if (r.missingGit) throw new GitError("Git is not installed.");
+  if (r.timedOut) throw new GitError("Reading the diff timed out.");
   if (r.truncated) {
     return {
       ...base,
@@ -166,6 +190,8 @@ export async function getDiff(
       truncatedNote: `Diff truncated to the first ${MAX_LINES} lines (${fmtSize(MAX_BYTES)} cap). Open the file in an editor to see the rest.`,
     };
   }
+  if (r.code !== 0)
+    throw new GitError(classifyGitError(["diff"], r.stderr, r.code));
 
   return { ...base, diff, added, removed };
 }

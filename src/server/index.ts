@@ -60,12 +60,21 @@ interface LockData {
   instanceId: string;
 }
 
-function readLock(): LockData | null {
+function parseLock(raw: string | null): LockData | null {
+  if (raw == null) return null;
   try {
-    const raw = readFileSync(lockPath(), "utf8");
     const data = JSON.parse(raw);
     if (typeof data.pid === "number" && typeof data.port === "number")
       return data as LockData;
+  } catch {
+    /* corrupt lock */
+  }
+  return null;
+}
+
+function readLock(): LockData | null {
+  try {
+    return parseLock(readFileSync(lockPath(), "utf8"));
   } catch {
     /* no lock */
   }
@@ -75,6 +84,9 @@ function readLock(): LockData | null {
 async function isInstanceAlive(lock: LockData): Promise<boolean> {
   // PID must still be alive.
   if (!existsSync(`/proc/${lock.pid}`)) return false;
+  // port 0 means the owning instance is still starting up (it writes the real
+  // port once its server binds) — alive as long as its process exists.
+  if (lock.port === 0) return true;
   // Port must answer the public health endpoint.
   try {
     const ctrl = new AbortController();
@@ -89,15 +101,84 @@ async function isInstanceAlive(lock: LockData): Promise<boolean> {
   }
 }
 
-function writeLock(data: LockData): void {
-  const dir = lockDir();
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(lockPath(), JSON.stringify(data));
+/** The instanceId of the lock this process currently holds (if any). */
+let heldLockId: string | null = null;
+
+/**
+ * Atomically acquire the lock via exclusive creation (`wx`): only one process
+ * can create the file, so two simultaneous launches can never both pass a
+ * check-then-write sequence. Stale locks (dead pid / unreadable content) are
+ * removed — but only when the file still holds exactly the content we read,
+ * so a lock freshly created by another process is never deleted.
+ * Returns false when a live instance already owns the lock.
+ */
+async function acquireLock(data: LockData): Promise<boolean> {
+  const path = lockPath();
+  try {
+    mkdirSync(lockDir(), { recursive: true });
+  } catch {
+    /* exists */
+  }
+  for (let attempt = 0; attempt < 8; attempt++) {
+    let raw: string | null = null;
+    try {
+      raw = readFileSync(path, "utf8");
+    } catch {
+      raw = null; // no lock yet
+    }
+    try {
+      writeFileSync(path, JSON.stringify(data), { flag: "wx" });
+      heldLockId = data.instanceId;
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+      const existing = parseLock(raw);
+      if (existing && (await isInstanceAlive(existing))) return false;
+      // Stale or unreadable lock: remove it only if unchanged since we read it.
+      try {
+        const current = readFileSync(path, "utf8");
+        if (current === raw) rmSync(path, { force: true });
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+  return false;
 }
 
+/** Publish the bound port into the lock we own, verifying it is still ours. */
+function finalizeLock(data: LockData): void {
+  try {
+    const existing = readLock();
+    if (existing && existing.instanceId !== data.instanceId) {
+      process.stderr.write(
+        "Warning: another instance replaced the lock; not publishing port.\n",
+      );
+      return;
+    }
+    writeFileSync(lockPath(), JSON.stringify(data));
+  } catch {
+    /* best effort */
+  }
+}
+
+/** Wait briefly for a starting instance to publish its port. */
+async function waitForOwnerPort(): Promise<LockData | null> {
+  for (let i = 0; i < 20; i++) {
+    const lock = readLock();
+    if (lock && lock.port > 0) return lock;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return readLock();
+}
+
+/** Remove the lock on shutdown, but only if it still belongs to this process. */
 function removeLock(): void {
   try {
-    rmSync(lockPath(), { force: true });
+    const existing = readLock();
+    if (existing && heldLockId && existing.instanceId === heldLockId) {
+      rmSync(lockPath(), { force: true });
+    }
   } catch {
     /* ignore */
   }
@@ -151,20 +232,34 @@ async function main(): Promise<number> {
     return printHealth();
   }
 
-  const existing = readLock();
-  if (existing && (await isInstanceAlive(existing))) {
+  // Start a fresh server.
+  const token = generateToken();
+  const session = generateToken();
+  const instanceId = token.slice(0, 12);
+
+  // Atomically claim the single-instance lock before booting the server: the
+  // exclusive create guarantees only one of two simultaneous launches wins.
+  const acquired = await acquireLock({
+    pid: process.pid ?? 0,
+    port: 0,
+    instanceId,
+  });
+  if (!acquired) {
+    // A live instance owns the lock — defer to it.
     if (args.noOpen) {
       // Another instance is running; nothing to do.
       return 0;
     }
-    // Defer to the running instance.
-    openBrowser(`http://127.0.0.1:${existing.port}/`);
-    return 0;
+    const owner = await waitForOwnerPort();
+    if (owner && owner.port > 0) {
+      await openBrowser(`http://127.0.0.1:${owner.port}/`);
+      return 0;
+    }
+    process.stderr.write(
+      "Another Git Client instance is starting; try again shortly.\n",
+    );
+    return 1;
   }
-
-  // Start a fresh server.
-  const token = generateToken();
-  const session = generateToken();
   const devMode = args.dev || process.env.GIT_CLIENT_DEV === "1";
   if (devMode) {
     console.warn(
@@ -197,8 +292,8 @@ async function main(): Promise<number> {
   });
   const port = server.port ?? 0;
 
-  const instanceId = token.slice(0, 12);
-  writeLock({ pid: process.pid ?? 0, port, instanceId });
+  // Publish the bound port into the lock we already own.
+  finalizeLock({ pid: process.pid ?? 0, port, instanceId });
 
   console.log(
     `Git Client is running at http://127.0.0.1:${port}/?token=${token}`,

@@ -9,6 +9,7 @@ import { runGit } from "../server/git";
 import {
   cleanup,
   commitFile,
+  git,
   initRepo,
   makeBareRemote,
   makeClient,
@@ -207,21 +208,34 @@ describe("push guard + push", () => {
     let status = (await (await c.get("/api/status")).json()) as {
       push: { allowed: boolean; reason?: string; defaultBranch?: string };
       defaultRemote?: string;
+      remoteDefaultBranch?: string;
     };
     expect(status.push.allowed).toBe(false);
 
-    // Add the remote and push (allowed on the default branch "main").
+    // Add the remote. Nothing has been fetched yet, so the remote's default
+    // branch is unknown — push stays disabled instead of guessing "main".
     await runGit(repo, ["remote", "add", "origin", remote], {
       timeoutMs: 30000,
     });
     // Re-open to refresh cached repo metadata after the external remote add.
     await openRepo(c, repo);
     status = (await (await c.get("/api/status")).json()) as {
-      push: { allowed: boolean; defaultBranch?: string };
+      push: { allowed: boolean; defaultBranch?: string; reason?: string };
       defaultRemote: string;
+      remoteDefaultBranch?: string;
     };
+    expect(status.push.allowed).toBe(false);
+    expect(status.push.reason ?? "").toContain("Fetch");
+    expect(status.remoteDefaultBranch).toBeUndefined();
+
+    // A fetch resolves the default branch (the remote is empty, so the first
+    // push establishes it — the current branch is used as the target).
+    const fetched = await c.post("/api/fetch", {});
+    expect(fetched.status).toBe(200);
+    status = (await fetched.json()) as typeof status;
     expect(status.push.allowed).toBe(true);
     expect(status.defaultRemote).toBe("origin");
+    expect(status.remoteDefaultBranch).toBe("main");
 
     let r = await c.post("/api/push", {});
     expect(r.status).toBe(200);
@@ -265,6 +279,10 @@ describe("push targets the default remote", () => {
     // Re-open to refresh cached repo metadata after the external remote adds.
     await openRepo(c, repo);
     await runGit(repo, ["push", "-u", "origin", "main"], { timeoutMs: 30000 });
+    // Resolve origin's default branch through the app (fetch → set-head), as a
+    // user would after adding a remote externally.
+    const fetched = await c.post("/api/fetch", {});
+    expect(fetched.status).toBe(200);
     // Repoint the branch's upstream at the fork, not origin.
     await runGit(repo, ["branch", "--set-upstream-to", "fork/main"], {
       timeoutMs: 30000,
@@ -380,5 +398,118 @@ describe("clone", () => {
     cleanup(remote);
     cleanup(src);
     cleanup(dest);
+  });
+});
+
+describe("literal pathspecs", () => {
+  it("stages a file whose name looks like a glob without touching others", async () => {
+    const repo = tmpDir("gc-glob-");
+    await initRepo(repo);
+    await commitFile(repo, "base.txt", "base\n");
+    // "report[1].txt" is a pathspec-looking name: without --literal-pathspecs
+    // `git add -A -- 'report[1].txt'` would also stage "report1.txt".
+    writeFileSync(join(repo, "report[1].txt"), "one\n");
+    writeFileSync(join(repo, "report1.txt"), "two\n");
+
+    const ctx = makeCtx();
+    const c = client(ctx);
+    await openRepo(c, repo);
+
+    const r = await c.post("/api/stage", { path: "report[1].txt" });
+    expect(r.status).toBe(200);
+    const status = (await r.json()) as {
+      stagedCount: number;
+      files: { path: string; section: string }[];
+    };
+    expect(status.stagedCount).toBe(1);
+    const staged = status.files
+      .filter((f) => f.section === "staged")
+      .map((f) => f.path);
+    expect(staged).toEqual(["report[1].txt"]);
+    const unstaged = status.files
+      .filter((f) => f.section === "unstaged")
+      .map((f) => f.path);
+    expect(unstaged).toContain("report1.txt");
+
+    // The diff endpoint resolves the exact file, not the glob.
+    const diffRes = await c.get(
+      `/api/diff?path=${encodeURIComponent("report[1].txt")}&staged=1`,
+    );
+    expect(diffRes.status).toBe(200);
+    const diff = (await diffRes.json()) as { path: string; diff: string };
+    expect(diff.path).toBe("report[1].txt");
+    expect(diff.diff).toContain("+one");
+    cleanup(repo);
+  });
+});
+
+describe("remote default-branch detection", () => {
+  it("resolves a non-main default branch via fetch and guards push until then", async () => {
+    // Bare remote whose HEAD points at master.
+    const remote = tmpDir("gc-master-remote-");
+    await git(remote, ["init", "--bare", "-q"]);
+    await git(remote, ["symbolic-ref", "HEAD", "refs/heads/master"]);
+
+    // Seed the remote with a master branch so its HEAD is determinable.
+    const seed = tmpDir("gc-seed-");
+    await initRepo(seed);
+    await git(seed, ["checkout", "-q", "-b", "master"]);
+    await commitFile(seed, "a.txt", "v1\n");
+    await git(seed, ["remote", "add", "origin", remote]);
+    await git(seed, ["push", "-q", "origin", "master"]);
+
+    // Fresh local repository on main with the same remote.
+    const repo = tmpDir("gc-master-");
+    await initRepo(repo);
+    await commitFile(repo, "a.txt", "v1\n");
+    await git(repo, ["remote", "add", "origin", remote]);
+
+    const ctx = makeCtx();
+    const c = client(ctx);
+    await openRepo(c, repo);
+
+    // Not fetched yet: the default branch is unknown, so push is disabled —
+    // never guessed as "main".
+    let status = (await (await c.get("/api/status")).json()) as {
+      remoteDefaultBranch?: string;
+      push: { allowed: boolean; reason?: string; defaultBranch?: string };
+    };
+    expect(status.remoteDefaultBranch).toBeUndefined();
+    expect(status.push.allowed).toBe(false);
+    expect(status.push.reason ?? "").toContain("Fetch");
+
+    // Fetch resolves it from the remote's own HEAD.
+    const fetched = await c.post("/api/fetch", {});
+    expect(fetched.status).toBe(200);
+    status = (await fetched.json()) as typeof status;
+    expect(status.remoteDefaultBranch).toBe("master");
+    expect(status.push.defaultBranch).toBe("master");
+    expect(status.push.allowed).toBe(false);
+    expect(status.push.reason ?? "").toContain("master");
+
+    // Pushing main is blocked...
+    expect((await c.post("/api/push", {})).status).toBe(409);
+
+    // ...but allowed once the local branch matches the remote default.
+    await git(repo, ["checkout", "-q", "-b", "master"]);
+    const pushed = await c.post("/api/push", {});
+    expect(pushed.status).toBe(200);
+
+    cleanup(repo);
+    cleanup(seed);
+    cleanup(remote);
+  });
+
+  it("rejects fetch when no remote is configured", async () => {
+    const repo = tmpDir("fetch-norem-");
+    await initRepo(repo);
+    await commitFile(repo, "a.txt", "v1\n");
+    const ctx = makeCtx();
+    const c = client(ctx);
+    await openRepo(c, repo);
+    const r = await c.post("/api/fetch", {});
+    expect(r.status).toBe(409);
+    expect((await r.json()).code).toBe("no_remote");
+    cleanup(repo);
   });
 });
