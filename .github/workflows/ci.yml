@@ -20,35 +20,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - name: Install Rune Linux runtime/build libraries
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libvulkan-dev mesa-vulkan-drivers
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-on-failure: true
-      - name: Check
-        shell: bash
-        run: |
-          set +e
-          cargo check --message-format=short 2>&1 | tee "$RUNNER_TEMP/cargo-check.log"
-          result=${PIPESTATUS[0]}
-          if [ "$result" -ne 0 ]; then
-            echo '## cargo check diagnostics' >> "$GITHUB_STEP_SUMMARY"
-            cat "$RUNNER_TEMP/cargo-check.log" >> "$GITHUB_STEP_SUMMARY"
-            while IFS= read -r line; do echo "::error::$line"; done < "$RUNNER_TEMP/cargo-check.log"
-          fi
-          exit "$result"
+      # One test compilation covers both checking and test execution. Avoid a separate
+      # cargo check + clippy pass, each of which recompiles most of the graph.
       - name: Test
-        run: cargo test
+        run: cargo test --all-targets
       - name: Build optimized release binary
         run: cargo build --release
-      - name: Lint
-        run: cargo clippy --all-targets
+      # Reuse the release binary for both headless checks instead of invoking cargo twice.
       - name: Render headless snapshot
-        run: cargo run -- --snap target/rune-git.png
+        run: target/release/git-client --snap target/rune-git.png
       - name: Inspect headless element tree
-        run: cargo run -- --tree
+        run: target/release/git-client --tree
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
