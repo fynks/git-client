@@ -4,4 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+# Rune's documented integration contract is to pin a single resolved dev commit.
 rune = { git = "https://github.com/anomalyco/rune", rev = "916a158fc4b5f99784fc7a3c992f4734f0e991bd" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
