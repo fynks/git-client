@@ -23,12 +23,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-on-failure: true
-      # Test already compiles the crate; a separate cargo check and clippy pass repeat
-      # most of that work. Keep the required executable build optimized but quick (no LTO).
+      # Test compiles the dependency graph; build the regular executable with the same
+      # dev profile to reuse those cached artifacts. Avoid redundant check/clippy/release builds.
       - name: Test
         run: cargo test --all-targets
-      - name: Build CI binary
-        run: cargo build --profile ci
+      - name: Build executable
+        run: cargo build
 
   headless:
     name: Rune headless smoke tests
