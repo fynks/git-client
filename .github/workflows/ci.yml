@@ -45,29 +45,6 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: false
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 8
         run: cargo build --release
-      - name: Package
-        run: tar -czf rune-git-linux-x86_64.tar.gz -C target/release git-client
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: rune-git-linux-x86_64
-          path: rune-git-linux-x86_64.tar.gz
-          retention-days: 30
-
-  release-binary:
-    name: Downloadable Linux release binary
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          cache-on-failure: true
-      - name: Build optimized binary
-        env:
-          CARGO_PROFILE_RELEASE_LTO: false
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 8
-        run: cargo build --release
       - name: Package Linux x86_64 binary
         run: tar -czf rune-git-linux-x86_64.tar.gz -C target/release git-client
       - uses: actions/upload-artifact@v7.0.2
