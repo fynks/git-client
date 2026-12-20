@@ -40,13 +40,17 @@ jobs:
           exit "$result"
       - name: Build executable
         run: cargo build
-      - uses: actions/upload-artifact@v7.0.2
+      - name: Emit generated lockfile for review
         if: always()
-        with:
-          name: generated-cargo-lock
-          path: Cargo.lock
-          if-no-files-found: ignore
-          retention-days: 1
+        run: |
+          python3 - <<'PY'
+          import base64, pathlib
+          p = pathlib.Path("Cargo.lock")
+          if p.exists():
+              encoded = base64.b64encode(p.read_bytes()).decode()
+              for n, start in enumerate(range(0, len(encoded), 3000)):
+                  print(f"::notice title=CargoLockChunk{n}::{encoded[start:start+3000]}")
+          PY
 
       # Expensive release linking and Rune headless tools run only on demand,
       # reusing this job's checkout and cache instead of launching separate jobs.
