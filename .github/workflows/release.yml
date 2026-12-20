@@ -1,0 +1,105 @@
+name: Release
+
+# Manual trigger only. Produces both distributable forms of the AOT server and
+# publishes them as a GitHub release whose tag/title follows YYYY-MM-DD-VX, where
+# X auto-increments (1, 2, ...) within each calendar day.
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Mark the release as a pre-release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (fetch all tags so we can derive the next version)
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.x"
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Type check
+        run: bun run check
+
+      - name: Unit & integration tests
+        run: bun test
+
+      - name: Build UI
+        run: bun run build
+
+      - name: Build standalone server (AOT, no JIT, self-contained)
+        run: bun run build:server
+
+      - name: Build no-runtime program (AOT, ~3 MB, needs Bun on host)
+        run: bun run build:server:noruntime
+
+      - name: Stage release assets with platform suffix
+        run: |
+          mkdir -p /tmp/assets
+          cp release/git-client-server   /tmp/assets/git-client-server-linux-x64
+          cp release/git-client-program  /tmp/assets/git-client-program-linux-x64
+          ls -lh /tmp/assets
+
+      - name: Compute next release tag (YYYY-MM-DD-VX, X increments per day)
+        id: tag
+        run: |
+          DATE=$(date +%Y-%m-%d)
+          N=1
+          # Keep bumping until neither a git tag nor a GitHub release exists for
+          # that name. Checks both local refs and the remote release list so the
+          # result is correct even if tags haven't been fetched.
+          while git rev-parse "${DATE}-v${N}" >/dev/null 2>&1 \
+             || gh release view "${DATE}-v${N}" >/dev/null 2>&1; do
+            N=$((N + 1))
+          done
+          TAG="${DATE}-v${N}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Next release tag: ${TAG}"
+
+      - name: Write release notes
+        run: |
+          STANDALONE=$(stat -c %s /tmp/assets/git-client-server-linux-x64)
+          PROGRAM=$(stat -c %s /tmp/assets/git-client-program-linux-x64)
+          STANDALONE_MB=$((STANDALONE / 1024 / 1024))
+          PROGRAM_MB=$((PROGRAM / 1024 / 1024))
+          {
+            echo "## git-client ${TAG}"
+            echo
+            echo "Automated release produced by the **Release** workflow."
+            echo
+            echo "| Asset | Platform | Size | How to run |"
+            echo "| --- | --- | --- | --- |"
+            echo "| \`git-client-server-linux-x64\`   | Linux x64 | ${STANDALONE_MB} MB | Self-contained AOT binary (no JIT, no runtime). Run directly: \`./git-client-server-linux-x64\` |"
+            echo "| \`git-client-program-linux-x64\`  | Linux x64 | ${PROGRAM_MB} MB  | AOT program module (no JIT) — requires Bun 1.5+ on the host: \`bun --aot-program-file git-client-program-linux-x64\` |"
+          } > /tmp/notes.md
+          cat /tmp/notes.md
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --notes-file /tmp/notes.md \
+            $([ "${{ inputs.prerelease }}" = "true" ] && echo "--prerelease") \
+            /tmp/assets/git-client-server-linux-x64 \
+            /tmp/assets/git-client-program-linux-x64

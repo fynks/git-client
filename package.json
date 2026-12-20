@@ -8,6 +8,7 @@
     "dev": "bun run scripts/dev.ts",
     "build": "vite build",
     "build:server": "mkdir -p release && bun build ./src/server/index.ts --compile --aot --minify --asset ./dist --trim-locales en --no-compile-function-source --no-compile-autoload-dotenv --no-compile-autoload-bunfig --outfile ./release/git-client-server",
+    "build:server:noruntime": "mkdir -p release && bun build ./src/server/index.ts --compile --aot --minify --asset ./dist --no-compile-runtime --no-compile-function-source --no-compile-autoload-dotenv --no-compile-autoload-bunfig --outfile ./release/git-client-program",
     "check": "bun check",
     "lint": "bun check",
     "fmt": "bun fmt",
