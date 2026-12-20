@@ -1,8 +1,10 @@
 name: CI
 
 on:
+  # PRs are the only CI trigger for feature branches; don't build the same commit
+  # again on the branch push. Main still gets a post-merge verification.
   push:
-    branches: [main, "arena/**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
