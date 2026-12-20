@@ -119,7 +119,7 @@ fn file_section(s: &State, staged: bool) -> El {
         .child(
             row()
                 .w_full()
-                .padding([8.0, 4.0])
+                .padding(8.0)
                 .child(text(title).font(type_::SECTION).color(theme.text_secondary))
                 .child(el().w_full())
                 .child(text(count.to_string()).font(type_::LABEL).color(theme.text_secondary)),
@@ -154,7 +154,7 @@ fn diff_view(s: &State) -> El {
                 row()
                     .key(format!("diff-line-{n}"))
                     .w_full()
-                    .padding([2.0, 6.0])
+                    .padding(2.0)
                     .fill(theme.bg)
                     .child(text(line.to_owned()).font(type_::MONO_CAPTION).color(color)),
             );
@@ -203,6 +203,7 @@ fn view(s: &State, _cx: &mut Cx<State>) -> El {
             .child(text("Your work, in view.").font(type_::TITLE).color(theme.text))
             .child(text("Open a Git repository to review and stage changes.").color(theme.text_secondary))
             .child(button("Open repository", open, true))
+            .into()
     } else {
         row()
             .w_full()
@@ -218,6 +219,7 @@ fn view(s: &State, _cx: &mut Cx<State>) -> El {
                     .child(file_section(s, true)),
             )
             .child(diff_view(s))
+            .into()
     };
 
     let footer = if s.repo.is_some() {

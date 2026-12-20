@@ -26,7 +26,15 @@ jobs:
       # Test compiles the dependency graph; build the regular executable with the same
       # dev profile to reuse those cached artifacts. Avoid redundant check/clippy/release builds.
       - name: Test
-        run: cargo test --all-targets
+        shell: bash
+        run: |
+          set +e
+          cargo test --all-targets 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
+          result=${PIPESTATUS[0]}
+          if [ "$result" -ne 0 ]; then
+            grep -E '(^error|^[[:space:]]+-->)' "$RUNNER_TEMP/cargo-test.log" | while IFS= read -r line; do echo "::error::$line"; done
+          fi
+          exit "$result"
       - name: Build executable
         run: cargo build
 
