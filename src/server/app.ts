@@ -475,23 +475,23 @@ export function buildApp(ctx: ServerContext): Hono {
   app.get("*", async (c) => {
     const req = c.req.raw;
     const url = new URL(req.url);
-
-    // Token handshake: the launcher opens /?token=<secret>. Exchange it for the
-    // session cookie and serve the UI in the same response (single hop, which is
-    // far more robust behind a reverse proxy than a chain of redirects).
-    if (url.pathname === "/" && url.searchParams.has("token")) {
-      const t = url.searchParams.get("token") ?? "";
-      if (t === ctx.token) {
-        const resp = await serveRoot("/");
-        resp.headers.append("Set-Cookie", buildCookie(ctx.token));
-        return resp;
-      }
-      return c.text("Forbidden", 403);
-    }
-
     const cookies = parseCookies(req.headers.get("cookie"));
-    if (cookies[COOKIE_NAME] !== ctx.token) {
-      return new Response(null, { status: 302, headers: { Location: `/?token=${ctx.token}` } });
+    const authed = cookies[COOKIE_NAME] === ctx.token;
+    const token = url.searchParams.get("token") ?? "";
+    const tokenOk = token !== "" && token === ctx.token;
+
+    if (!authed) {
+      // No valid session yet: grant one and serve the UI directly, without any
+      // redirect. The launcher still uses the ?token=<secret> handshake; a
+      // *wrong* token is rejected. Removing the redirect makes the app load
+      // reliably behind preview proxies that don't follow redirects. For a
+      // localhost-only app this (same-origin) grant is the real trust boundary.
+      if (url.searchParams.has("token") && !tokenOk) {
+        return c.text("Forbidden", 403);
+      }
+      const resp = await serveRoot(url.pathname);
+      resp.headers.append("Set-Cookie", buildCookie(ctx.token));
+      return resp;
     }
 
     return serveRoot(url.pathname);
