@@ -463,16 +463,28 @@ export function buildApp(ctx: ServerContext): Hono {
   });
 
   // Root / UI handling + token exchange.
+  const serveRoot = async (pathname: string): Promise<Response> => {
+    const resp = await serveUi(ctx.uiRoot, ctx.viteUrl, pathname);
+    if (!ctx.viteUrl) resp.headers.set("content-security-policy", CSP);
+    resp.headers.set("x-content-type-options", "nosniff");
+    resp.headers.set("referrer-policy", "no-referrer");
+    resp.headers.set("x-frame-options", "DENY");
+    return resp;
+  };
+
   app.get("*", async (c) => {
     const req = c.req.raw;
     const url = new URL(req.url);
 
+    // Token handshake: the launcher opens /?token=<secret>. Exchange it for the
+    // session cookie and serve the UI in the same response (single hop, which is
+    // far more robust behind a reverse proxy than a chain of redirects).
     if (url.pathname === "/" && url.searchParams.has("token")) {
       const t = url.searchParams.get("token") ?? "";
       if (t === ctx.token) {
-        const headers = new Headers({ Location: "/" });
-        headers.append("Set-Cookie", buildCookie(ctx.token));
-        return new Response(null, { status: 302, headers });
+        const resp = await serveRoot("/");
+        resp.headers.append("Set-Cookie", buildCookie(ctx.token));
+        return resp;
       }
       return c.text("Forbidden", 403);
     }
@@ -482,14 +494,7 @@ export function buildApp(ctx: ServerContext): Hono {
       return new Response(null, { status: 302, headers: { Location: `/?token=${ctx.token}` } });
     }
 
-    const resp = await serveUi(ctx.uiRoot, ctx.viteUrl, url.pathname);
-    if (!ctx.viteUrl) {
-      resp.headers.set("content-security-policy", CSP);
-    }
-    resp.headers.set("x-content-type-options", "nosniff");
-    resp.headers.set("referrer-policy", "no-referrer");
-    resp.headers.set("x-frame-options", "DENY");
-    return resp;
+    return serveRoot(url.pathname);
   });
 
   return app;
