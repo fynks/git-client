@@ -40,15 +40,26 @@ never as a shell string. No libgit2, no simple-git.
 
 ## Security model
 
-The app binds **only** to `127.0.0.1`. On startup it mints a random token and
-redirects the browser to `/?token=...`; exchanging the token sets an
-`HttpOnly`, `SameSite=Strict` session cookie (never written to disk).
+The app binds **only** to `127.0.0.1`. On startup it mints a random launcher
+token and opens the system browser at `/?token=...`. The first request carrying
+that token exchanges it for an `HttpOnly`, `SameSite=Strict` session cookie and
+then the launcher token is rotated, so the URL cannot be replayed from browser
+history. The token is never placed in a redirect or any response.
 
 - Every `/api/*` call requires the session cookie.
-- Mutating requests require a matching `Origin` header (same-origin).
+- Unauthenticated requests without a valid token are refused (401).
+- Mutating requests require a matching `Origin` header (same-origin); a missing
+  `Origin` on a mutation is rejected.
 - A strict `Content-Security-Policy` is applied to served UI.
 - Path traversal in asset/fs requests is rejected.
 - `GIT_TERMINAL_PROMPT=0` prevents the backend from hanging on credentials.
+
+### Development / preview mode
+
+`--dev` (alias `--no-auth`) disables authentication and origin checks. It exists
+**only** so the UI can be exercised behind a preview proxy that cannot carry the
+launcher token; it is never enabled by default and prints a warning at startup.
+Never run it on an untrusted network.
 
 ## Requirements
 
@@ -75,13 +86,14 @@ bun build ./src/server/index.ts --compile --aot --minify --asset ./dist \
 `--trim` drops the Bun/Node APIs the app never calls, cutting the binary from
 ~71 MB to ~43 MB.
 
-The resulting `release/git-client-server` is a self-contained binary (~74 MB)
-with the UI embedded. Run it:
+The resulting `release/git-client-server` is a self-contained binary (~43 MB on
+disk, ~18 MB as the gzip-compressed CI artifact) with the UI embedded. Run it:
 
 ```sh
 ./release/git-client-server          # opens your browser automatically
 ./release/git-client-server --no-open # don't launch a browser
 ./release/git-client-server --healthcheck # one-shot health check (exit code)
+./release/git-client-server --dev    # dev/preview only: disable auth + origin checks
 ```
 
 ## Development

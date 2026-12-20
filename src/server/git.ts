@@ -133,6 +133,131 @@ export async function runGit(
   return { code, stdout, stderr, timedOut, missingGit: false };
 }
 
+export interface CappedOptions {
+  maxBytes: number;
+  maxLines: number;
+  timeoutMs?: number;
+}
+
+export interface CappedResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+  timedOut: boolean;
+  missingGit: boolean;
+}
+
+/**
+ * Runs git and streams stdout, stopping as soon as either the byte or line
+ * budget is exceeded (and killing the process). This bounds memory for large
+ * diffs instead of buffering the entire output before truncating.
+ */
+export async function runGitCapped(
+  cwd: string,
+  args: string[],
+  opts: CappedOptions,
+): Promise<CappedResult> {
+  if (!GIT_BIN) {
+    return {
+      code: 127,
+      stdout: "",
+      stderr: "git not found",
+      truncated: false,
+      timedOut: false,
+      missingGit: true,
+    };
+  }
+
+  const env = baseEnv();
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (opts.timeoutMs && opts.timeoutMs > 0) {
+    timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+  }
+
+  let proc: Subprocess<"ignore", "pipe", "pipe">;
+  try {
+    proc = spawn([GIT_BIN, ...args], {
+      cwd,
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+      stdin: "ignore",
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timer) clearTimeout(timer);
+    if (
+      err &&
+      (err as any)?.message &&
+      /ENOENT|spawn|not found|no such file/i.test(String((err as any).message))
+    ) {
+      return {
+        code: 127,
+        stdout: "",
+        stderr: "git not found",
+        truncated: false,
+        timedOut: false,
+        missingGit: true,
+      };
+    }
+    throw err;
+  }
+
+  let stdout = "";
+  let truncated = false;
+  let bytes = 0;
+  let lines = 0;
+  const decoder = new TextDecoder();
+
+  try {
+    const reader = proc.stdout.getReader();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      bytes += value.byteLength;
+      // Count newlines (single byte 0x0A) directly on the raw chunk.
+      for (let i = 0; i < value.length; i++) {
+        if (value[i] === 10) lines++;
+      }
+      if (bytes > opts.maxBytes || lines > opts.maxLines) {
+        truncated = true;
+        try {
+          proc.kill();
+        } catch {
+          /* already gone */
+        }
+        break;
+      }
+      stdout += decoder.decode(value, { stream: true });
+    }
+    stdout += decoder.decode();
+  } catch {
+    /* stream torn down on abort */
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+
+  let stderr = "";
+  try {
+    stderr = await new Response(proc.stderr).text();
+  } catch {
+    /* ignore */
+  }
+
+  let code = -1;
+  try {
+    code = await proc.exited;
+  } catch {
+    code = -1;
+  }
+
+  const timedOut = controller.signal.aborted && code !== 0;
+  return { code, stdout, stderr, truncated, timedOut, missingGit: false };
+}
+
 // ---------------------------------------------------------------------------
 // Per-repository operation queue: never run overlapping stage/commit/pull/push
 // operations against the same working tree.

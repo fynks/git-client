@@ -151,9 +151,12 @@ export function App() {
     (file: FileChange) => {
       if (busy) return;
       if (file.section === "staged") {
-        runOp(() => unstageFile(file.path), `Unstaged ${file.path}`);
+        runOp(
+          () => unstageFile(file.path, file.oldPath),
+          `Unstaged ${file.path}`,
+        );
       } else {
-        runOp(() => stageFile(file.path), `Staged ${file.path}`);
+        runOp(() => stageFile(file.path, file.oldPath), `Staged ${file.path}`);
       }
     },
     [busy, runOp],

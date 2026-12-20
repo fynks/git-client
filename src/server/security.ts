@@ -53,9 +53,13 @@ export function expectedOrigin(request: Request): string {
   return new URL(request.url).origin;
 }
 
-/** For mutating requests, the Origin header must equal our own origin. */
-export function originOk(request: Request): boolean {
+/**
+ * For same-origin navigations the browser often omits Origin (allowMissing);
+ * for mutating requests it must be present and equal our own origin. A missing
+ * Origin on a mutation is rejected, since the launcher/browser always sends it.
+ */
+export function originOk(request: Request, allowMissing = true): boolean {
   const origin = request.headers.get("origin");
-  if (!origin) return true; // Some same-origin navigations omit Origin; allow.
+  if (!origin) return allowMissing;
   return origin === expectedOrigin(request);
 }

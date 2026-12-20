@@ -109,4 +109,34 @@ describe("parseStatus - porcelain v2 -z", () => {
     const r = parseStatus(raw);
     expect(r.files.some((f) => f.kind === "unmerged")).toBe(true);
   });
+
+  it("preserves consecutive spaces in a path", () => {
+    const raw = `1 M. N... 100644 100644 100644 0 0 a b  c.txt${NUL}`;
+    const r = parseStatus(raw);
+    expect(r.files[0].path).toBe("a b  c.txt");
+  });
+
+  it("preserves tabs and newlines in a path", () => {
+    const raw = `1 M. N... 100644 100644 100644 0 0 a\tb\nc.txt${NUL}`;
+    const r = parseStatus(raw);
+    expect(r.files[0].path).toBe("a\tb\nc.txt");
+  });
+
+  it("preserves a path that begins with a dash", () => {
+    const raw = `1 A. N... 100644 100644 100644 0 0 -weird.txt${NUL}`;
+    const r = parseStatus(raw);
+    expect(r.files[0].path).toBe("-weird.txt");
+  });
+
+  it("preserves a renamed path that contains consecutive spaces", () => {
+    const raw = `2 RM N... 100644 100644 100644 h1 h2 R100 new  file.txt${NUL}old  file.txt${NUL}`;
+    const r = parseStatus(raw);
+    const staged = r.files.find((f) => f.section === "staged");
+    expect(staged).toMatchObject({
+      kind: "renamed",
+      path: "new  file.txt",
+      oldPath: "old  file.txt",
+      similarity: 100,
+    });
+  });
 });

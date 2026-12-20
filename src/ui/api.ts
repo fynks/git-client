@@ -37,17 +37,23 @@ export async function closeRepo(): Promise<RepoStatus> {
   return request<RepoStatus>("/api/close", { method: "POST" });
 }
 
-export async function stageFile(path: string): Promise<RepoStatus> {
+export async function stageFile(
+  path: string,
+  oldPath?: string,
+): Promise<RepoStatus> {
   return request<RepoStatus>("/api/stage", {
     method: "POST",
-    body: JSON.stringify({ path }),
+    body: JSON.stringify({ path, oldPath }),
   });
 }
 
-export async function unstageFile(path: string): Promise<RepoStatus> {
+export async function unstageFile(
+  path: string,
+  oldPath?: string,
+): Promise<RepoStatus> {
   return request<RepoStatus>("/api/unstage", {
     method: "POST",
-    body: JSON.stringify({ path }),
+    body: JSON.stringify({ path, oldPath }),
   });
 }
 

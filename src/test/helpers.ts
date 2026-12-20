@@ -1,9 +1,10 @@
 // Test helpers: temporary Git repositories and a thin in-process API client.
 import { runGit } from "../server/git";
+import { buildApp } from "../server/app";
+import type { ServerContext } from "../server/app";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ServerContext } from "../server/app";
 
 // Use a fixed author identity so cloned/secondary repos can commit without
 // consulting the (unconfigured) global git identity.
@@ -69,10 +70,12 @@ export async function makeBareRemote(dir: string): Promise<string> {
 export function makeCtx(repoPath: string | null = null): ServerContext {
   return {
     token: "test-token",
+    session: "test-token",
     viteUrl: null,
     uiRoot: null,
     defaultRemote: "origin",
     repoPath,
+    devMode: false,
   };
 }
 
@@ -93,9 +96,6 @@ export function makeClient(
   ctx: ServerContext,
   opts: ClientOptions = {},
 ): Client {
-  // Lazy import to avoid a circular reference at module init.
-  const { buildApp } =
-    require("../server/app") as typeof import("../server/app");
   const app = buildApp(ctx);
 
   const base = "http://127.0.0.1:1";

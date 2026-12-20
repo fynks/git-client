@@ -38,6 +38,21 @@ function isNoChange(code: string): boolean {
   return code === "." || code === " ";
 }
 
+/**
+ * porcelain v2 -z records are space-delimited for the first N fixed fields, after
+ * which the path is "the remainder of the record". Take the raw tail after the
+ * Nth space so paths with consecutive spaces, tabs, or newlines survive intact.
+ */
+function remainderAfter(token: string, spaces: number): string {
+  let idx = -1;
+  for (let k = 0; k < spaces; k++) {
+    const next = token.indexOf(" ", idx + 1);
+    if (next === -1) return "";
+    idx = next;
+  }
+  return token.slice(idx + 1);
+}
+
 export function parseStatus(raw: string): ParsedStatus {
   const branch: BranchInfo = { head: null, unborn: false, detached: false };
   const files: FileChange[] = [];
@@ -102,7 +117,7 @@ export function parseStatus(raw: string): ParsedStatus {
       const xy = parts[1] ?? "..";
       const x = xy[0];
       const y = xy[1];
-      const path = parts.slice(8).join(" ");
+      const path = remainderAfter(token, 8);
       if (!isNoChange(x)) {
         stagedCount++;
         files.push({
@@ -131,7 +146,7 @@ export function parseStatus(raw: string): ParsedStatus {
       const x = xy[0];
       const y = xy[1];
       const xscore = parts[8] ?? "R100";
-      const path = parts.slice(9).join(" ");
+      const path = remainderAfter(token, 9);
       const oldPath = tokens[++i] ?? path;
       const score = parseInt(xscore.replace(/^[RC]/, ""), 10);
       const stagedKind: ChangeKind = x === "C" ? "copied" : "renamed";
@@ -163,7 +178,7 @@ export function parseStatus(raw: string): ParsedStatus {
     }
 
     if (type === "u") {
-      const path = parts.slice(10).join(" ");
+      const path = remainderAfter(token, 10);
       // Unmerged: surface under Changes. No conflict-resolution UI.
       unstagedCount++;
       files.push({

@@ -2,9 +2,10 @@
 // commit, push-guard, push, pull, clone) against a real Git repository using
 // the in-process Hono app. These exercise the real git CLI via Bun.spawn.
 import { describe, expect, it } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildApp, type ServerContext } from "../server/app";
+import { runGit } from "../server/git";
 import {
   cleanup,
   commitFile,
@@ -158,6 +159,36 @@ describe("stage / unstage / commit", () => {
     expect(r.status).toBe(422);
     cleanup(repo);
   });
+
+  it("stages a rename so Git records it as R100 old -> new", async () => {
+    const repo = tmpDir("gc-rename-");
+    await initRepo(repo);
+    await commitFile(repo, "a.txt", "v1\n");
+    // Manual rename in the working tree (not `git mv`): old deleted, new added.
+    writeFileSync(join(repo, "b.txt"), "v1\n");
+    rmSync(join(repo, "a.txt"));
+    const ctx = makeCtx();
+    const c = client(ctx);
+    await openRepo(c, repo);
+
+    const status = (await (await c.get("/api/status")).json()) as {
+      unstagedCount: number;
+    };
+    // git status porcelain v2 does not collapse the rename, so the working tree
+    // shows a deletion (a.txt) and an addition (b.txt) as separate entries.
+    expect(status.unstagedCount).toBeGreaterThanOrEqual(1);
+
+    const r = await c.post("/api/stage", { path: "b.txt", oldPath: "a.txt" });
+    expect(r.status).toBe(200);
+
+    const ns = await runGit(repo, ["diff", "--cached", "--name-status"], {
+      readOnly: true,
+    });
+    expect(ns.stdout).toContain("R100");
+    expect(ns.stdout).toContain("a.txt");
+    expect(ns.stdout).toContain("b.txt");
+    cleanup(repo);
+  });
 });
 
 describe("push guard + push", () => {
@@ -180,7 +211,6 @@ describe("push guard + push", () => {
     expect(status.push.allowed).toBe(false);
 
     // Add the remote and push (allowed on the default branch "main").
-    const { runGit } = await import("../server/git");
     await runGit(repo, ["remote", "add", "origin", remote], {
       timeoutMs: 30000,
     });
@@ -212,6 +242,68 @@ describe("push guard + push", () => {
   });
 });
 
+describe("push targets the default remote", () => {
+  it("pushes to origin even when upstream points at a fork", async () => {
+    const origin = tmpDir("gc-origin-");
+    await makeBareRemote(origin);
+    const fork = tmpDir("gc-fork-");
+    await makeBareRemote(fork);
+    const repo = tmpDir("gc-repo-");
+    await initRepo(repo);
+    await commitFile(repo, "a.txt", "v1\n");
+
+    const ctx = makeCtx();
+    const c = client(ctx);
+    await openRepo(c, repo);
+
+    await runGit(repo, ["remote", "add", "origin", origin], {
+      timeoutMs: 30000,
+    });
+    await runGit(repo, ["remote", "add", "fork", fork], { timeoutMs: 30000 });
+    await runGit(repo, ["push", "-u", "origin", "main"], { timeoutMs: 30000 });
+    // Repoint the branch's upstream at the fork, not origin.
+    await runGit(repo, ["branch", "--set-upstream-to", "fork/main"], {
+      timeoutMs: 30000,
+    });
+
+    const beforeFork = (
+      await runGit(repo, ["rev-parse", "fork/main"], {
+        readOnly: true,
+        timeoutMs: 5000,
+      })
+    ).stdout.trim();
+
+    const r = await c.post("/api/push", {});
+    expect(r.status).toBe(200);
+
+    const afterOrigin = (
+      await runGit(repo, ["rev-parse", "origin/main"], {
+        readOnly: true,
+        timeoutMs: 5000,
+      })
+    ).stdout.trim();
+    const afterFork = (
+      await runGit(repo, ["rev-parse", "fork/main"], {
+        readOnly: true,
+        timeoutMs: 5000,
+      })
+    ).stdout.trim();
+    const local = (
+      await runGit(repo, ["rev-parse", "main"], {
+        readOnly: true,
+        timeoutMs: 5000,
+      })
+    ).stdout.trim();
+
+    // Local commit reached origin, but the fork upstream was left untouched.
+    expect(afterOrigin).toBe(local);
+    expect(afterFork).toBe(beforeFork);
+    cleanup(repo);
+    cleanup(origin);
+    cleanup(fork);
+  });
+});
+
 describe("pull --ff-only", () => {
   it("pulls a fast-forward update from the remote", async () => {
     const remote = tmpDir("gc-remote-");
@@ -219,7 +311,6 @@ describe("pull --ff-only", () => {
     const repo = tmpDir("gc-pull-");
     await initRepo(repo);
     await commitFile(repo, "a.txt", "v1\n");
-    const { runGit } = await import("../server/git");
     await runGit(repo, ["remote", "add", "origin", remote], {
       timeoutMs: 30000,
     });
@@ -261,7 +352,6 @@ describe("clone", () => {
     const src = tmpDir("gc-src-");
     await initRepo(src);
     await commitFile(src, "x.txt", "data\n");
-    const { runGit } = await import("../server/git");
     await runGit(src, ["remote", "add", "origin", remote], {
       timeoutMs: 30000,
     });

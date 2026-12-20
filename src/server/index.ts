@@ -21,6 +21,7 @@ interface CliFlags {
   healthcheck: boolean;
   noOpen: boolean;
   openOnly: boolean;
+  dev: boolean;
 }
 
 function parseArgs(argv: string[]): CliFlags {
@@ -29,12 +30,14 @@ function parseArgs(argv: string[]): CliFlags {
     healthcheck: false,
     noOpen: false,
     openOnly: false,
+    dev: false,
   };
   for (const a of argv) {
     if (a === "--version" || a === "-v") flags.version = true;
     else if (a === "--healthcheck") flags.healthcheck = true;
     else if (a === "--no-open") flags.noOpen = true;
     else if (a === "--open-only") flags.openOnly = true;
+    else if (a === "--dev" || a === "--no-auth") flags.dev = true;
   }
   return flags;
 }
@@ -100,15 +103,26 @@ function removeLock(): void {
   }
 }
 
-function openBrowser(url: string): void {
-  for (const cmd of ["xdg-open", "kde-open", "kioclient exec"]) {
+async function openBrowser(url: string): Promise<void> {
+  const candidates = ["xdg-open", "kde-open", "kioclient exec"];
+  for (const cmd of candidates) {
+    const parts = cmd.split(" ");
+    // Bun.spawn does not throw when the binary is missing; it returns a process
+    // that exits with a nonzero code. Probe with Bun.which first.
+    const bin = Bun.which(parts[0]);
+    if (!bin) continue;
     try {
-      const parts = cmd.split(" ");
-      Bun.spawn([parts[0], ...parts.slice(1), url], {
+      const proc = Bun.spawn([bin, ...parts.slice(1), url], {
         stdout: "ignore",
         stderr: "ignore",
       });
-      return;
+      // A successful launch returns 0 (or keeps running); an immediate nonzero
+      // exit (e.g. no display) means this handler can't open it — try the next.
+      const code = await Promise.race([
+        proc.exited,
+        new Promise<number>((res) => setTimeout(() => res(-1), 1500)),
+      ]);
+      if (code === 0 || code === -1) return;
     } catch {
       /* try next */
     }
@@ -150,13 +164,22 @@ async function main(): Promise<number> {
 
   // Start a fresh server.
   const token = generateToken();
+  const session = generateToken();
+  const devMode = args.dev || process.env.GIT_CLIENT_DEV === "1";
+  if (devMode) {
+    console.warn(
+      "WARNING: dev mode is on — authentication and origin checks are disabled.",
+    );
+  }
   const prefs = readPreferences();
   const ctx: ServerContext = {
     token,
+    session,
     viteUrl: process.env.GIT_CLIENT_VITE_URL || null,
     uiRoot: process.env.GIT_CLIENT_UI_DIR || embeddedUiRoot(),
     defaultRemote: "origin",
     repoPath: prefs.lastRepositoryPath ?? null,
+    devMode,
   };
 
   const app = buildApp(ctx);
@@ -194,7 +217,7 @@ async function main(): Promise<number> {
   process.on("exit", removeLock);
 
   if (args.openOnly || !args.noOpen) {
-    openBrowser(`http://127.0.0.1:${port}/?token=${token}`);
+    void openBrowser(`http://127.0.0.1:${port}/?token=${token}`);
   }
 
   // Keep the event loop alive.

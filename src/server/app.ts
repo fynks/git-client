@@ -22,6 +22,7 @@ import {
   COOKIE_NAME,
   CSP,
   buildCookie,
+  generateToken,
   originOk,
   parseCookies,
 } from "./security";
@@ -34,11 +35,16 @@ import { homedir } from "node:os";
 import { APP_VERSION } from "./version";
 
 export interface ServerContext {
+  /** Launcher handshake token, embedded in the browser-launch URL. */
   token: string;
+  /** Session secret stored in the HttpOnly cookie. Rotates independently. */
+  session: string;
   viteUrl: string | null;
   uiRoot: string | null;
   defaultRemote: string;
   repoPath: string | null;
+  /** Development/preview mode: skip auth + origin checks (never the default). */
+  devMode: boolean;
 }
 
 export interface StatusBody {
@@ -195,20 +201,36 @@ export function computePushInfo(
   return push;
 }
 
-async function doStage(repoPath: string, path: string): Promise<void> {
-  const r = await runGit(repoPath, ["add", "--", path], { timeoutMs: 30000 });
+async function doStage(
+  repoPath: string,
+  path: string,
+  oldPath?: string,
+): Promise<void> {
+  // For a rename the working tree holds "new added + old deleted"; staging only
+  // the new path leaves the deletion unstaged. Stage both so Git records R100.
+  const args = ["add", "-A", "--"];
+  if (oldPath) args.push(oldPath);
+  args.push(path);
+  const r = await runGit(repoPath, args, { timeoutMs: 30000 });
   if (r.code !== 0)
     throw new GitError(classifyGitError(["add", path], r.stderr, r.code));
 }
 
-async function doUnstage(repoPath: string, path: string): Promise<void> {
-  const restore = await runGit(repoPath, ["restore", "--staged", "--", path], {
-    timeoutMs: 30000,
-  });
+async function doUnstage(
+  repoPath: string,
+  path: string,
+  oldPath?: string,
+): Promise<void> {
+  const args = ["restore", "--staged", "--"];
+  if (oldPath) args.push(oldPath);
+  args.push(path);
+  const restore = await runGit(repoPath, args, { timeoutMs: 30000 });
   if (restore.code === 0) return;
-  const rm = await runGit(repoPath, ["rm", "--cached", "--", path], {
-    timeoutMs: 30000,
-  });
+  // Fallback for git versions without `restore`.
+  const rmArgs = ["rm", "--cached", "--"];
+  if (oldPath) rmArgs.push(oldPath);
+  rmArgs.push(path);
+  const rm = await runGit(repoPath, rmArgs, { timeoutMs: 30000 });
   if (rm.code !== 0) {
     throw new GitError(
       classifyGitError(
@@ -255,7 +277,12 @@ async function doPush(
   branchName: string,
   hasUpstream: boolean,
 ): Promise<void> {
-  const args = hasUpstream ? ["push"] : ["push", "-u", remote, branchName];
+  // Always target the explicit default remote + branch so a branch whose
+  // upstream points at a fork is never pushed there. Set upstream (-u) only
+  // when none exists yet.
+  const args = hasUpstream
+    ? ["push", remote, branchName]
+    : ["push", "-u", remote, branchName];
   const r = await runGit(repoPath, args, { timeoutMs: 180000 });
   if (r.code !== 0)
     throw new GitError(classifyGitError(args, r.stderr, r.code));
@@ -297,18 +324,22 @@ function apiError(message: string, status = 400, code?: string): Response {
   return apiJson(body, status);
 }
 
-function requireAuth(c: Context, token: string): boolean {
+function requireAuth(c: Context, session: string, devMode: boolean): boolean {
+  if (devMode) return true;
   const cookies = parseCookies(c.req.header("cookie") ?? null);
-  return cookies[COOKIE_NAME] === token;
+  return cookies[COOKIE_NAME] === session;
 }
 
 export function buildApp(ctx: ServerContext): Hono {
   const app = new Hono();
 
   const mutateGuard = (c: Context): Response | null => {
-    if (!requireAuth(c, ctx.token))
+    if (ctx.devMode) return null;
+    if (!requireAuth(c, ctx.session, ctx.devMode))
       return apiError("Authentication required.", 401, "unauthorized");
-    if (!originOk(c.req.raw))
+    // Mutations must carry a matching Origin; same-origin GETs may omit it.
+    const isMutation = c.req.method !== "GET";
+    if (!originOk(c.req.raw, !isMutation))
       return apiError("Cross-origin request rejected.", 403, "bad_origin");
     return null;
   };
@@ -372,9 +403,12 @@ export function buildApp(ctx: ServerContext): Hono {
       return apiError("No repository is open.", 409, "no_repo");
     const body = await readJson(c);
     const path = typeof body.path === "string" ? body.path : "";
+    const oldPath = typeof body.oldPath === "string" ? body.oldPath : undefined;
     if (!path) return apiError("A file path is required.", 422, "no_path");
     try {
-      await withRepoLock(ctx.repoPath, () => doStage(ctx.repoPath!, path));
+      await withRepoLock(ctx.repoPath, () =>
+        doStage(ctx.repoPath!, path, oldPath),
+      );
     } catch (e) {
       return apiError((e as Error).message, 400);
     }
@@ -388,9 +422,12 @@ export function buildApp(ctx: ServerContext): Hono {
       return apiError("No repository is open.", 409, "no_repo");
     const body = await readJson(c);
     const path = typeof body.path === "string" ? body.path : "";
+    const oldPath = typeof body.oldPath === "string" ? body.oldPath : undefined;
     if (!path) return apiError("A file path is required.", 422, "no_path");
     try {
-      await withRepoLock(ctx.repoPath, () => doUnstage(ctx.repoPath!, path));
+      await withRepoLock(ctx.repoPath, () =>
+        doUnstage(ctx.repoPath!, path, oldPath),
+      );
     } catch (e) {
       return apiError((e as Error).message, 400);
     }
@@ -598,25 +635,32 @@ export function buildApp(ctx: ServerContext): Hono {
     const req = c.req.raw;
     const url = new URL(req.url);
     const cookies = parseCookies(req.headers.get("cookie"));
-    const authed = cookies[COOKIE_NAME] === ctx.token;
+    const authed = cookies[COOKIE_NAME] === ctx.session;
     const token = url.searchParams.get("token") ?? "";
-    const tokenOk = token !== "" && token === ctx.token;
 
-    if (!authed) {
-      // No valid session yet: grant one and serve the UI directly, without any
-      // redirect. The launcher still uses the ?token=<secret> handshake; a
-      // *wrong* token is rejected. Removing the redirect makes the app load
-      // reliably behind preview proxies that don't follow redirects. For a
-      // localhost-only app this (same-origin) grant is the real trust boundary.
-      if (url.searchParams.has("token") && !tokenOk) {
-        return c.text("Forbidden", 403);
-      }
+    // Development/preview mode: serve directly and drop a session cookie. This is
+    // an explicit escape hatch (--dev / GIT_CLIENT_DEV) used only for the in-
+    // session preview and is never enabled by default.
+    if (ctx.devMode) {
       const resp = await serveRoot(url.pathname);
-      resp.headers.append("Set-Cookie", buildCookie(ctx.token));
+      resp.headers.append("Set-Cookie", buildCookie(ctx.session));
       return resp;
     }
 
-    return serveRoot(url.pathname);
+    if (authed) return serveRoot(url.pathname);
+
+    // First contact must carry the launcher token. Exchange it for a session
+    // cookie (HttpOnly / SameSite=Strict) and then rotate the launcher token so
+    // the URL cannot be replayed from browser history. The token is never placed
+    // in a redirect or any response, so a local snooper cannot harvest it.
+    if (token && token === ctx.token) {
+      const resp = await serveRoot(url.pathname);
+      resp.headers.append("Set-Cookie", buildCookie(ctx.session));
+      ctx.token = generateToken();
+      return resp;
+    }
+
+    return c.text("Open Git Client from the launcher.", 401);
   });
 
   return app;

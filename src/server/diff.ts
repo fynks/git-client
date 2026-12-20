@@ -1,6 +1,6 @@
 // Diff generation, binary detection, and size capping.
 import { join } from "node:path";
-import { runGit } from "./git";
+import { runGit, runGitCapped } from "./git";
 import type { ChangeKind, DiffResult } from "../shared/types";
 
 const MAX_BYTES = 2 * 1024 * 1024; // ~2 MB
@@ -132,21 +132,24 @@ export async function getDiff(
         filePath,
       ]
     : ["diff", "--no-ext-diff", "--no-color", "--unified=3", "--", filePath];
-  const r = await runGit(repoPath, args, { readOnly: true, timeoutMs: 30000 });
+
+  // Stream the diff and stop at the byte/line budget so a multi-hundred-MB diff
+  // can never be buffered into memory before truncation.
+  const r = await runGitCapped(repoPath, args, {
+    maxBytes: MAX_BYTES,
+    maxLines: MAX_LINES,
+    timeoutMs: 30000,
+  });
   let diff = r.stdout;
 
-  const bytes = Buffer.byteLength(diff, "utf8");
-  const lineCount = diff.split("\n").length;
-
-  if (bytes > MAX_BYTES || lineCount > MAX_LINES) {
-    const trimmed = diff.split("\n").slice(0, MAX_LINES).join("\n");
+  if (r.truncated) {
     return {
       ...base,
-      diff: trimmed,
+      diff,
       added,
       removed,
       truncated: true,
-      truncatedNote: `Diff truncated to the first ${MAX_LINES} lines (${fmtSize(bytes)} / ${lineCount} lines). Open the file in an editor to see the rest.`,
+      truncatedNote: `Diff truncated to the first ${MAX_LINES} lines (${fmtSize(MAX_BYTES)} cap). Open the file in an editor to see the rest.`,
     };
   }
 
