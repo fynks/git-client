@@ -13,3 +13,9 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
+
+# Fast optimized binary for regular CI. Keep heavy LTO for actual release artifacts.
+[profile.ci]
+inherits = "dev"
+opt-level = 1
+incremental = true

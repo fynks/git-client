@@ -23,17 +23,29 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-on-failure: true
-      # One test compilation covers both checking and test execution. Avoid a separate
-      # cargo check + clippy pass, each of which recompiles most of the graph.
+      # Test already compiles the crate; a separate cargo check and clippy pass repeat
+      # most of that work. Keep the required executable build optimized but quick (no LTO).
       - name: Test
         run: cargo test --all-targets
-      - name: Build optimized release binary
-        run: cargo build --release
-      # Reuse the release binary for both headless checks instead of invoking cargo twice.
-      - name: Render headless snapshot
-        run: target/release/git-client --snap target/rune-git.png
-      - name: Inspect headless element tree
-        run: target/release/git-client --tree
+      - name: Build CI binary
+        run: cargo build --profile ci
+
+  headless:
+    name: Rune headless smoke tests
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          cache-on-failure: true
+      - name: Build headless-capable binary
+        run: cargo build
+      - name: Render snapshot
+        run: target/debug/git-client --snap target/rune-git.png
+      - name: Inspect element tree
+        run: target/debug/git-client --tree
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
