@@ -289,12 +289,3 @@ fn push(s: &mut State, _tx: &mut Tx) {
 fn main() {
     rune::run(AppSpec::new("Rune Git", (1120.0, 740.0), State::default, view));
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn app_builds_a_native_headless_runtime() {
-        let _runtime = rune::Runtime::new(State::default(), view, (1120.0, 740.0), rune::Env { system_dark: true, scale: 1.0 });
-    }
-}

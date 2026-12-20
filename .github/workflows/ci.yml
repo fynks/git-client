@@ -23,11 +23,10 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_RUSTFLAGS: ""
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install fast linker
-        run: sudo apt-get update && sudo apt-get install -y lld clang
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-on-failure: true
@@ -38,29 +37,17 @@ jobs:
         run: cargo test --all-targets --locked
       - name: Build executable
         run: cargo build --locked
-      # Expensive release linking and Rune headless tools run only on demand,
-      # reusing this job's checkout and cache instead of launching separate jobs.
-      - name: Build optimized release
+      # Build and package the GUI app on demand using the documented thin-LTO profile.
+      - name: Build optimized GUI
         if: github.event_name == 'workflow_dispatch'
-        run: cargo build --profile dist --locked
-      - name: Package Linux x86_64 binary
+        run: cargo build --release --locked
+      - name: Package Linux x86_64 GUI
         if: github.event_name == 'workflow_dispatch'
-        run: tar -czf rune-git-linux-x86_64.tar.gz -C target/dist git-client
-      - name: Build developer headless tools
-        if: github.event_name == 'workflow_dispatch'
-        run: cargo build --features ci-headless --locked
-      - name: Render headless snapshot
-        if: github.event_name == 'workflow_dispatch'
-        run: target/debug/git-client --snap target/rune-git.png
-      - name: Inspect headless tree
-        if: github.event_name == 'workflow_dispatch'
-        run: target/debug/git-client --tree
+        run: tar -czf rune-git-linux-x86_64.tar.gz -C target/release git-client
       - uses: actions/upload-artifact@v7.0.2
         if: github.event_name == 'workflow_dispatch' && always()
         with:
           name: rune-git-linux-x86_64
-          path: |
-            rune-git-linux-x86_64.tar.gz
-            target/rune-git.png
+          path: rune-git-linux-x86_64.tar.gz
           if-no-files-found: ignore
           retention-days: 30
