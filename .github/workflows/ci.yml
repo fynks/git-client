@@ -19,9 +19,15 @@ jobs:
   linux:
     name: Linux · stable Rust
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install fast linker
+        run: sudo apt-get update && sudo apt-get install -y lld clang
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-on-failure: true
