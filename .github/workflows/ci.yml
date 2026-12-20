@@ -28,7 +28,17 @@ jobs:
         with:
           cache-on-failure: true
       - name: Check
-        run: cargo check
+        shell: bash
+        run: |
+          set +e
+          cargo check --message-format=short 2>&1 | tee "$RUNNER_TEMP/cargo-check.log"
+          result=${PIPESTATUS[0]}
+          if [ "$result" -ne 0 ]; then
+            echo '## cargo check diagnostics' >> "$GITHUB_STEP_SUMMARY"
+            cat "$RUNNER_TEMP/cargo-check.log" >> "$GITHUB_STEP_SUMMARY"
+            while IFS= read -r line; do echo "::error::$line"; done < "$RUNNER_TEMP/cargo-check.log"
+          fi
+          exit "$result"
       - name: Test
         run: cargo test
       - name: Build optimized release binary
