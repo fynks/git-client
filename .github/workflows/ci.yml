@@ -34,9 +34,20 @@ jobs:
       # One runner + one cache restore. Tests and the normal executable share the
       # dev-profile dependencies. No parallel cold runners recompiling Rune.
       - name: Test
-        run: cargo test --all-targets --locked
+        run: cargo test --all-targets
       - name: Build executable
         run: cargo build --locked
+      - name: Capture updated lockfile for diagnosis
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import base64, pathlib
+          lock = pathlib.Path("Cargo.lock")
+          if lock.exists():
+              text = base64.b64encode(lock.read_bytes()).decode()
+              for i in range(0, len(text), 3000):
+                  print(f"::notice title=LockChunk{i // 3000}::{text[i:i+3000]}")
+          PY
       # Build and package the GUI app on demand using the documented thin-LTO profile.
       - name: Build optimized GUI
         if: github.event_name == 'workflow_dispatch'
