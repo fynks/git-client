@@ -252,7 +252,7 @@ fn view(s: &State, _cx: &mut Cx<State>) -> El {
         .child(footer)
 }
 
-fn open(s: &mut State, tx: &mut Tx) {
+fn open(_s: &mut State, tx: &mut Tx) {
     let options = rune::FileDialogOptions { title: "Open Git repository".into(), ..Default::default() };
     tx.open_folder(options, |s: &mut State, answer, _tx| match answer {
         Ok(Some(path)) => match git::status(&path) {
