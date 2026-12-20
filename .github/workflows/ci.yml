@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.x"
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Type check
+        run: bun run check
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Unit & integration tests
+        run: bun test
+
+      - name: Build UI
+        run: bun run build
+
+      - name: Build server (AOT, no JIT)
+        run: bun run build:server
+
+      - name: Smoke test the AOT binary
+        run: |
+          ./release/git-client-server --no-open > /tmp/gc.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 40); do
+            PORT=$(grep -oE '127\.0\.0\.1:[0-9]+' /tmp/gc.log | head -1 | grep -oE '[0-9]+$')
+            [ -n "$PORT" ] && break
+            sleep 0.25
+          done
+          echo "Server port: $PORT"
+          curl -fsS "http://127.0.0.1:$PORT/api/health"
+          TOKEN=$(curl -s -o /dev/null -D - "http://127.0.0.1:$PORT/" | grep -i '^location:' | grep -oE 'token=[a-f0-9]+' | cut -d= -f2)
+          echo "Token length: ${#TOKEN}"
+          [ -n "$TOKEN" ]
+          curl -fsS -o /dev/null -w "exchanged status: %{http_code}\n" "http://127.0.0.1:$PORT/?token=$TOKEN"
+          kill "$SRV"
+
+      - name: Upload AOT binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: git-client-server-linux-x64
+          path: release/git-client-server
+          if-no-files-found: error

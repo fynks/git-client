@@ -1,0 +1,261 @@
+// Integration tests: drive the full API surface (auth, status, stage, diff,
+// commit, push-guard, push, pull, clone) against a real Git repository using
+// the in-process Hono app. These exercise the real git CLI via Bun.spawn.
+import { describe, expect, it } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildApp, type ServerContext } from "../server/app";
+import {
+  cleanup,
+  commitFile,
+  initRepo,
+  makeBareRemote,
+  makeClient,
+  makeCtx,
+  tmpDir,
+  type Client,
+} from "./helpers";
+
+function client(ctx: ServerContext): Client {
+  return makeClient(ctx);
+}
+
+async function openRepo(c: Client, path: string): Promise<void> {
+  const r = await c.post("/api/open", { path });
+  expect(r.status).toBe(200);
+}
+
+describe("auth + origin guard", () => {
+  it("rejects API calls without the session cookie", async () => {
+    const ctx = makeCtx();
+    const app = buildApp(ctx);
+    const res = await app.fetch(new Request("http://127.0.0.1:1/api/status", { method: "GET" }));
+    expect(res.status).toBe(401);
+  });
+
+  it("rejects API calls with the wrong token", async () => {
+    const ctx = makeCtx();
+    const c = client(ctx);
+    const res = await c.get("/api/status"); // correct cookie by default
+    expect(res.status).toBe(200);
+    const bad = await (await import("./helpers")).makeClient(ctx, { cookieToken: "nope" }).get("/api/status");
+    expect(bad.status).toBe(401);
+  });
+
+  it("rejects cross-origin mutating requests", async () => {
+    const ctx = makeCtx();
+    const c = (await import("./helpers")).makeClient(ctx, { origin: "http://evil.example.com" });
+    const res = await c.post("/api/close", {});
+    expect(res.status).toBe(403);
+  });
+});
+
+describe("open + status lifecycle", () => {
+  it("shows a welcome state with no repository open", async () => {
+    const ctx = makeCtx();
+    const c = client(ctx);
+    const res = await c.get("/api/status");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { open: boolean };
+    expect(body.open).toBe(false);
+  });
+
+  it("rejects opening a non-repository path", async () => {
+    const dir = tmpDir("gc-nonrepo-");
+    const ctx = makeCtx();
+    const c = client(ctx);
+    const res = await c.post("/api/open", { path: dir });
+    expect(res.status).toBe(422);
+    cleanup(dir);
+  });
+
+  it("opens a real repository and reports its status", async () => {
+    const repo = tmpDir("gc-repo-");
+    await initRepo(repo);
+    await commitFile(repo, "README.md", "# hi\n");
+    const ctx = makeCtx();
+    const c = client(ctx);
+    await openRepo(c, repo);
+    const body = (await (await c.get("/api/status")).json()) as {
+      open: boolean;
+      repoPath: string;
+      stagedCount: number;
+      unstagedCount: number;
+    };
+    expect(body.open).toBe(true);
+    expect(body.repoPath).toBe(repo);
+    expect(body.stagedCount).toBe(0);
+    expect(body.unstagedCount).toBe(0);
+    cleanup(repo);
+  });
+});
+
+describe("stage / unstage / commit", () => {
+  it("stages a modified file, unstages it, then commits it", async () => {
+    const repo = tmpDir("gc-stage-");
+    await initRepo(repo);
+    await commitFile(repo, "a.txt", "v1\n");
+
+    writeFileSync(join(repo, "a.txt"), "v2\n");
+    const ctx = makeCtx();
+    const c = client(ctx);
+    await openRepo(c, repo);
+
+    // Modified file shows as unstaged.
+    let status = (await (await c.get("/api/status")).json()) as {
+      stagedCount: number;
+      unstagedCount: number;
+    };
+    expect(status.unstagedCount).toBe(1);
+
+    // Stage it.
+    let r = await c.post("/api/stage", { path: "a.txt" });
+    expect(r.status).toBe(200);
+    status = (await r.json()) as { stagedCount: number; unstagedCount: number };
+    expect(status.stagedCount).toBe(1);
+    expect(status.unstagedCount).toBe(0);
+
+    // Diff is available for the staged file.
+    const diffRes = await c.get("/api/diff?path=a.txt&staged=1");
+    expect(diffRes.status).toBe(200);
+    const diff = (await diffRes.json()) as { diff: string };
+    expect(diff.diff).toContain("v2");
+
+    // Unstage it again.
+    r = await c.post("/api/unstage", { path: "a.txt" });
+    expect(r.status).toBe(200);
+    status = (await r.json()) as { stagedCount: number; unstagedCount: number };
+    expect(status.stagedCount).toBe(0);
+
+    // Stage and commit.
+    await c.post("/api/stage", { path: "a.txt" });
+    r = await c.post("/api/commit", { message: "bump a" });
+    expect(r.status).toBe(200);
+    status = (await r.json()) as { stagedCount: number; unstagedCount: number };
+    expect(status.stagedCount).toBe(0);
+    expect(status.unstagedCount).toBe(0);
+    cleanup(repo);
+  });
+
+  it("rejects an empty commit message", async () => {
+    const repo = tmpDir("gc-commit-");
+    await initRepo(repo);
+    await commitFile(repo, "a.txt", "v1\n");
+    writeFileSync(join(repo, "a.txt"), "v2\n");
+    const ctx = makeCtx();
+    const c = client(ctx);
+    await openRepo(c, repo);
+    await c.post("/api/stage", { path: "a.txt" });
+    const r = await c.post("/api/commit", { message: "   " });
+    expect(r.status).toBe(422);
+    cleanup(repo);
+  });
+});
+
+describe("push guard + push", () => {
+  it("allows push on the remote default branch and blocks on others", async () => {
+    const remote = tmpDir("gc-remote-");
+    await makeBareRemote(remote);
+    const repo = tmpDir("gc-push-");
+    await initRepo(repo);
+    await commitFile(repo, "a.txt", "v1\n");
+
+    const ctx = makeCtx();
+    const c = client(ctx);
+    await openRepo(c, repo);
+
+    // No remote yet: push is blocked.
+    let status = (await (await c.get("/api/status")).json()) as {
+      push: { allowed: boolean; reason?: string; defaultBranch?: string };
+      defaultRemote?: string;
+    };
+    expect(status.push.allowed).toBe(false);
+
+    // Add the remote and push (allowed on the default branch "main").
+    const { runGit } = await import("../server/git");
+    await runGit(repo, ["remote", "add", "origin", remote], { timeoutMs: 30000 });
+    status = (await (await c.get("/api/status")).json()) as {
+      push: { allowed: boolean; defaultBranch?: string };
+      defaultRemote: string;
+    };
+    expect(status.push.allowed).toBe(true);
+    expect(status.defaultRemote).toBe("origin");
+
+    let r = await c.post("/api/push", {});
+    expect(r.status).toBe(200);
+
+    // Create a non-default branch; push must now be blocked.
+    await runGit(repo, ["checkout", "-q", "-b", "feature"], { timeoutMs: 30000 });
+    status = (await (await c.get("/api/status")).json()) as { push: { allowed: boolean; reason?: string } };
+    expect(status.push.allowed).toBe(false);
+    expect(status.push.reason ?? "").toContain("main");
+
+    r = await c.post("/api/push", {});
+    expect(r.status).toBe(409);
+    expect((await r.json()).code).toBe("push_blocked");
+    cleanup(repo);
+    cleanup(remote);
+  });
+});
+
+describe("pull --ff-only", () => {
+  it("pulls a fast-forward update from the remote", async () => {
+    const remote = tmpDir("gc-remote-");
+    await makeBareRemote(remote);
+    const repo = tmpDir("gc-pull-");
+    await initRepo(repo);
+    await commitFile(repo, "a.txt", "v1\n");
+    const { runGit } = await import("../server/git");
+    await runGit(repo, ["remote", "add", "origin", remote], { timeoutMs: 30000 });
+    await runGit(repo, ["push", "-u", "origin", "main"], { timeoutMs: 30000 });
+
+    // Second clone pushes a new commit upstream.
+    const other = tmpDir("gc-other-");
+    await runGit(other, ["clone", "-q", remote, other], { timeoutMs: 30000 });
+    await commitFile(other, "b.txt", "hello\n");
+    await runGit(other, ["push", "-q", "origin", "main"], { timeoutMs: 30000 });
+
+    const ctx = makeCtx();
+    const c = client(ctx);
+    await openRepo(c, repo);
+
+    const status = (await (await c.get("/api/status")).json()) as { pull: { allowed: boolean } };
+    expect(status.pull.allowed).toBe(true);
+
+    const r = await c.post("/api/pull", {});
+    expect(r.status).toBe(200);
+
+    const has = await runGit(repo, ["ls-files", "b.txt"], { readOnly: true, timeoutMs: 5000 });
+    expect(has.stdout.trim()).toBe("b.txt");
+    cleanup(repo);
+    cleanup(other);
+    cleanup(remote);
+  });
+});
+
+describe("clone", () => {
+  it("clones a file:// repository", async () => {
+    const remote = tmpDir("gc-remote-");
+    await makeBareRemote(remote);
+    const src = tmpDir("gc-src-");
+    await initRepo(src);
+    await commitFile(src, "x.txt", "data\n");
+    const { runGit } = await import("../server/git");
+    await runGit(src, ["remote", "add", "origin", remote], { timeoutMs: 30000 });
+    await runGit(src, ["push", "-q", "origin", "main"], { timeoutMs: 30000 });
+
+    const dest = join(tmpDir("gc-dest-base-"), "clone-out");
+    const ctx = makeCtx();
+    const c = client(ctx);
+    const r = await c.post("/api/clone", { url: `file://${remote}`, destination: dest });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as { open: boolean; repoPath: string };
+    expect(body.open).toBe(true);
+    expect(body.repoPath).toBe(dest);
+    const ls = await runGit(dest, ["ls-files"], { readOnly: true, timeoutMs: 5000 });
+    expect(ls.stdout).toContain("x.txt");
+    cleanup(remote);
+    cleanup(src);
+    cleanup(dest);
+  });
+});
