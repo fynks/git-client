@@ -1,1 +1,18 @@
-# git-client
+# Rune Git
+
+A small native Git source-control desktop app built with Rune. It uses the installed `git` executable; no webview or embedded browser is involved.
+
+## Build
+
+Install Rust/Cargo, Git, and (on Linux) Wayland, xkbcommon, and a working GPU/software-renderer stack. Then run:
+
+```sh
+cargo run
+cargo test
+cargo run -- --snap target/rune-git.png
+cargo run -- --tree
+```
+
+Rune is pinned to upstream dev commit `916a158fc4b5f99784fc7a3c992f4734f0e991bd`.
+
+The current initial implementation supports opening a repository with Rune's native folder picker, listing changed paths, reviewing text diffs, per-path stage/unstage, commits, guarded fast-forward pull, and push restricted to the remote default branch. This project is an early functional slice; clone flow, persisted last-opened repository, asynchronous Git work, and richer split staged/unstaged status are not implemented yet.

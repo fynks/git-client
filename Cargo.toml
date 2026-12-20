@@ -1,0 +1,7 @@
+[package]
+name = "git-client"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "916a158fc4b5f99784fc7a3c992f4734f0e991bd" }
