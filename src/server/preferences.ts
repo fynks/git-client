@@ -2,14 +2,22 @@
 // We never store credentials.
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import type { Preferences } from "../shared/types";
 
 export const SCHEMA_VERSION = 1;
 
 export function configDir(): string {
   const xdg = process.env.XDG_CONFIG_HOME;
-  const base = xdg ? join(xdg, "git-client") : join(homedir(), ".config", "git-client");
+  const base = xdg
+    ? join(xdg, "git-client")
+    : join(homedir(), ".config", "git-client");
   return base;
 }
 
@@ -24,7 +32,10 @@ export function readPreferences(): Preferences {
     const parsed = JSON.parse(readFileSync(p, "utf8"));
     return {
       schemaVersion: SCHEMA_VERSION,
-      lastRepositoryPath: typeof parsed.lastRepositoryPath === "string" ? parsed.lastRepositoryPath : undefined,
+      lastRepositoryPath:
+        typeof parsed.lastRepositoryPath === "string"
+          ? parsed.lastRepositoryPath
+          : undefined,
     };
   } catch {
     return { schemaVersion: SCHEMA_VERSION };

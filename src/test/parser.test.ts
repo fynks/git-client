@@ -10,7 +10,11 @@ describe("parseStatus - porcelain v2 -z", () => {
     expect(r.files).toHaveLength(1);
     expect(r.stagedCount).toBe(1);
     expect(r.unstagedCount).toBe(0);
-    expect(r.files[0]).toMatchObject({ path: "file.txt", kind: "modified", section: "staged" });
+    expect(r.files[0]).toMatchObject({
+      path: "file.txt",
+      kind: "modified",
+      section: "staged",
+    });
   });
 
   it("keeps a file in both sections when it has staged and unstaged changes", () => {
@@ -19,17 +23,24 @@ describe("parseStatus - porcelain v2 -z", () => {
     expect(r.files).toHaveLength(2);
     expect(r.stagedCount).toBe(1);
     expect(r.unstagedCount).toBe(1);
-    expect(r.files.map((f) => f.section).sort()).toEqual(["staged", "unstaged"]);
+    expect(r.files.map((f) => f.section).sort()).toEqual([
+      "staged",
+      "unstaged",
+    ]);
     expect(new Set(r.files.map((f) => f.id)).size).toBe(2);
   });
 
   it("parses a rename appearing in both sections (staged R, unstaged M)", () => {
-    const raw =
-      `2 RM N... 100644 100644 100644 h1 h2 R100 new.txt${NUL}old.txt${NUL}`;
+    const raw = `2 RM N... 100644 100644 100644 h1 h2 R100 new.txt${NUL}old.txt${NUL}`;
     const r = parseStatus(raw);
     const staged = r.files.find((f) => f.section === "staged");
     const unstaged = r.files.find((f) => f.section === "unstaged");
-    expect(staged).toMatchObject({ kind: "renamed", path: "new.txt", oldPath: "old.txt", similarity: 100 });
+    expect(staged).toMatchObject({
+      kind: "renamed",
+      path: "new.txt",
+      oldPath: "old.txt",
+      similarity: 100,
+    });
     expect(unstaged).toMatchObject({ kind: "modified", path: "new.txt" });
   });
 
@@ -37,12 +48,15 @@ describe("parseStatus - porcelain v2 -z", () => {
     const raw = `! skip.txt${NUL}? keep.txt${NUL}`;
     const r = parseStatus(raw);
     expect(r.files).toHaveLength(1);
-    expect(r.files[0]).toMatchObject({ kind: "untracked", path: "keep.txt", section: "unstaged" });
+    expect(r.files[0]).toMatchObject({
+      kind: "untracked",
+      path: "keep.txt",
+      section: "unstaged",
+    });
   });
 
   it("parses deleted and added entries", () => {
-    const raw =
-      `1 D. N... 100644 100644 100644 a b gone.txt${NUL}1 A. N... 000000 100644 100644 0 abc new.txt${NUL}`;
+    const raw = `1 D. N... 100644 100644 100644 a b gone.txt${NUL}1 A. N... 000000 100644 100644 0 abc new.txt${NUL}`;
     const r = parseStatus(raw);
     const kinds = r.files.map((f) => f.kind);
     expect(kinds).toContain("deleted");
@@ -66,10 +80,14 @@ describe("parseStatus - porcelain v2 -z", () => {
   });
 
   it("parses branch headers with ahead/behind", () => {
-    const raw =
-      `# branch.oid abc123${NUL}# branch.head main${NUL}# branch.upstream origin/main${NUL}# branch.ab +3 -2${NUL}`;
+    const raw = `# branch.oid abc123${NUL}# branch.head main${NUL}# branch.upstream origin/main${NUL}# branch.ab +3 -2${NUL}`;
     const r = parseStatus(raw);
-    expect(r.branch).toMatchObject({ head: "main", upstream: "origin/main", ahead: 3, behind: 2 });
+    expect(r.branch).toMatchObject({
+      head: "main",
+      upstream: "origin/main",
+      ahead: 3,
+      behind: 2,
+    });
   });
 
   it("parses an unborn HEAD", () => {

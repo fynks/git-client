@@ -10,7 +10,10 @@ export function generateToken(): string {
   return randomBytes(TOKEN_BYTES).toString("hex");
 }
 
-export function buildCookie(token: string, maxAgeSec = 60 * 60 * 24 * 7): string {
+export function buildCookie(
+  token: string,
+  maxAgeSec = 60 * 60 * 24 * 7,
+): string {
   return [
     `${COOKIE_NAME}=${token}`,
     "HttpOnly",

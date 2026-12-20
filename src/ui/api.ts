@@ -1,9 +1,5 @@
 // Thin client for the backend API.
-import type {
-  DiffResult,
-  FsEntry,
-  RepoStatus,
-} from "../shared/types";
+import type { DiffResult, FsEntry, RepoStatus } from "../shared/types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -31,7 +27,10 @@ export function getStatus(): Promise<RepoStatus> {
 }
 
 export async function openRepo(path: string): Promise<RepoStatus> {
-  return request<RepoStatus>("/api/open", { method: "POST", body: JSON.stringify({ path }) });
+  return request<RepoStatus>("/api/open", {
+    method: "POST",
+    body: JSON.stringify({ path }),
+  });
 }
 
 export async function closeRepo(): Promise<RepoStatus> {
@@ -46,11 +45,17 @@ export async function stageFile(path: string): Promise<RepoStatus> {
 }
 
 export async function unstageFile(path: string): Promise<RepoStatus> {
-  return request<RepoStatus>("/api/unstage", { method: "POST", body: JSON.stringify({ path }) });
+  return request<RepoStatus>("/api/unstage", {
+    method: "POST",
+    body: JSON.stringify({ path }),
+  });
 }
 
 export async function commit(message: string): Promise<RepoStatus> {
-  return request<RepoStatus>("/api/commit", { method: "POST", body: JSON.stringify({ message }) });
+  return request<RepoStatus>("/api/commit", {
+    method: "POST",
+    body: JSON.stringify({ message }),
+  });
 }
 
 export async function fetchRemote(): Promise<RepoStatus> {
@@ -68,8 +73,14 @@ export async function push(): Promise<RepoStatus> {
 export interface CloneResult extends RepoStatus {
   needsBrowserPicker?: boolean;
 }
-export async function clone(url: string, destination: string): Promise<RepoStatus> {
-  return request<RepoStatus>("/api/clone", { method: "POST", body: JSON.stringify({ url, destination }) });
+export async function clone(
+  url: string,
+  destination: string,
+): Promise<RepoStatus> {
+  return request<RepoStatus>("/api/clone", {
+    method: "POST",
+    body: JSON.stringify({ url, destination }),
+  });
 }
 
 export interface PickerResult {
@@ -83,10 +94,19 @@ export async function pickFolder(startPath?: string): Promise<PickerResult> {
   });
 }
 
-export async function listFs(path: string): Promise<{ path: string; entries: FsEntry[] }> {
-  return request<{ path: string; entries: FsEntry[] }>(`/api/fs/list?path=${encodeURIComponent(path)}`);
+export async function listFs(
+  path: string,
+): Promise<{ path: string; entries: FsEntry[] }> {
+  return request<{ path: string; entries: FsEntry[] }>(
+    `/api/fs/list?path=${encodeURIComponent(path)}`,
+  );
 }
 
-export async function getDiff(path: string, staged: boolean): Promise<DiffResult> {
-  return request<DiffResult>(`/api/diff?path=${encodeURIComponent(path)}&staged=${staged ? "1" : "0"}`);
+export async function getDiff(
+  path: string,
+  staged: boolean,
+): Promise<DiffResult> {
+  return request<DiffResult>(
+    `/api/diff?path=${encodeURIComponent(path)}&staged=${staged ? "1" : "0"}`,
+  );
 }

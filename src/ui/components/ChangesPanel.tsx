@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { FileChange } from "../../shared/types";
+import { ChevronRightIcon } from "./Icons";
 import { FileRow } from "./FileRow";
 
 interface ChangesPanelProps {
@@ -29,7 +30,7 @@ function Section({
         aria-label={`${title}, ${count} files`}
       >
         <span className={`chevron${open ? " open" : ""}`} aria-hidden="true">
-          ▸
+          <ChevronRightIcon width={14} height={14} />
         </span>
         <span className="section-title">{title}</span>
         <span className="section-count">{count}</span>

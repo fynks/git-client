@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { CloseIcon } from "./Icons";
 
 export function Modal({
   title,
@@ -28,8 +29,12 @@ export function Modal({
       >
         <div className="modal-header">
           <h2>{title}</h2>
-          <button className="icon-btn" aria-label="Close dialog" onClick={onClose}>
-            ✕
+          <button
+            className="icon-btn"
+            aria-label="Close dialog"
+            onClick={onClose}
+          >
+            <CloseIcon width={16} height={16} />
           </button>
         </div>
         <div className="modal-body">{children}</div>

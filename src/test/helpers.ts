@@ -30,7 +30,9 @@ export function cleanup(dir: string): void {
 export async function git(cwd: string, args: string[]): Promise<void> {
   const r = await runGit(cwd, args, { timeoutMs: 30000 });
   if (r.code !== 0) {
-    throw new Error(`git ${args.join(" ")} failed (${r.code}): ${r.stderr.trim()}`);
+    throw new Error(
+      `git ${args.join(" ")} failed (${r.code}): ${r.stderr.trim()}`,
+    );
   }
 }
 
@@ -45,7 +47,12 @@ export async function initRepo(dir: string): Promise<string> {
   return dir;
 }
 
-export async function commitFile(dir: string, name: string, content: string, message?: string): Promise<string> {
+export async function commitFile(
+  dir: string,
+  name: string,
+  content: string,
+  message?: string,
+): Promise<string> {
   writeFileSync(join(dir, name), content);
   await git(dir, ["add", "-A", "--", name]);
   await git(dir, ["commit", "-q", "-m", message ?? `add ${name}`]);
@@ -82,9 +89,13 @@ export interface ClientOptions {
 }
 
 /** In-process API client that exercises auth + origin checks like the browser. */
-export function makeClient(ctx: ServerContext, opts: ClientOptions = {}): Client {
+export function makeClient(
+  ctx: ServerContext,
+  opts: ClientOptions = {},
+): Client {
   // Lazy import to avoid a circular reference at module init.
-  const { buildApp } = require("../server/app") as typeof import("../server/app");
+  const { buildApp } =
+    require("../server/app") as typeof import("../server/app");
   const app = buildApp(ctx);
 
   const base = "http://127.0.0.1:1";
@@ -102,7 +113,9 @@ export function makeClient(ctx: ServerContext, opts: ClientOptions = {}): Client
 
   return {
     async get(path: string) {
-      return app.fetch(new Request(base + path, { method: "GET", headers: headers() }));
+      return app.fetch(
+        new Request(base + path, { method: "GET", headers: headers() }),
+      );
     },
     async post(path: string, body?: unknown) {
       return app.fetch(

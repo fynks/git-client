@@ -1,18 +1,30 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckIcon } from "./Icons";
+import type { BranchInfo } from "../../shared/types";
+import { BranchIcon, CheckIcon } from "./Icons";
 
 interface CommitAreaProps {
   stagedCount: number;
+  branch: BranchInfo | null;
   busy: boolean;
   onCommit: (message: string) => void;
 }
 
-export function CommitArea({ stagedCount, busy, onCommit }: CommitAreaProps) {
+function branchLabel(branch: BranchInfo | null): string {
+  if (!branch || branch.unborn) return "unborn branch";
+  if (branch.detached) return "detached HEAD";
+  return branch.head ?? "HEAD";
+}
+
+export function CommitArea({
+  stagedCount,
+  branch,
+  busy,
+  onCommit,
+}: CommitAreaProps) {
   const [message, setMessage] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
 
-  // Clear the message after a successful commit is handled by the parent
-  // resetting stagedCount; we mirror that here.
+  // Clear the message once the staged set empties (i.e. after a commit).
   useEffect(() => {
     if (stagedCount === 0) setMessage("");
   }, [stagedCount]);
@@ -38,7 +50,7 @@ export function CommitArea({ stagedCount, busy, onCommit }: CommitAreaProps) {
       <textarea
         ref={ref}
         className="commit-message"
-        placeholder="Commit message"
+        placeholder="Commit message — describe what changed"
         rows={3}
         value={message}
         disabled={busy}
@@ -52,8 +64,14 @@ export function CommitArea({ stagedCount, busy, onCommit }: CommitAreaProps) {
         }}
       />
       <div className="commit-footer">
-        <span className="staged-count" aria-live="polite">
-          {stagedCount} staged
+        <span className="commit-context">
+          <span className="staged-count">
+            <b>{stagedCount}</b> {stagedCount === 1 ? "file" : "files"} staged
+          </span>
+          <span className="commit-branch">
+            <BranchIcon width={12} height={12} />
+            Committing to {branchLabel(branch)}
+          </span>
         </span>
         <button
           className="btn primary"

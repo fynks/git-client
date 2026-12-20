@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { listFs } from "../api";
 import type { FsEntry } from "../../shared/types";
+import { FolderIcon } from "./Icons";
 import { Modal } from "./Modal";
 
 interface FolderBrowserProps {
@@ -9,7 +10,11 @@ interface FolderBrowserProps {
   onClose: () => void;
 }
 
-export function FolderBrowser({ initialPath, onSelect, onClose }: FolderBrowserProps) {
+export function FolderBrowser({
+  initialPath,
+  onSelect,
+  onClose,
+}: FolderBrowserProps) {
   const [path, setPath] = useState(initialPath || "/");
   const [entries, setEntries] = useState<FsEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -39,23 +44,40 @@ export function FolderBrowser({ initialPath, onSelect, onClose }: FolderBrowserP
     <Modal title="Choose a folder" onClose={onClose}>
       <div className="folder-browser">
         <div className="fb-path" title={path}>
+          <FolderIcon width={14} height={14} />
           <span>{path}</span>
         </div>
-        {error && <div className="error-banner">{error}</div>}
+        {error && (
+          <div className="error-banner">
+            <span>{error}</span>
+          </div>
+        )}
         <ul className="fb-list" role="listbox" aria-label="Folders">
           <li>
-            <button className="fb-row up" onClick={() => setPath(parent)} aria-label="Go up one level">
-              ..
+            <button
+              className="fb-row up"
+              onClick={() => setPath(parent)}
+              aria-label="Go up one level"
+            >
+              <FolderIcon className="fb-icon" width={15} height={15} />
+              <span>..</span>
             </button>
           </li>
           {entries.map((e) => (
             <li key={e.path}>
-              <button className="fb-row" onClick={() => setPath(e.path)} aria-label={`Open ${e.name}`}>
-                {e.name}
+              <button
+                className="fb-row"
+                onClick={() => setPath(e.path)}
+                aria-label={`Open ${e.name}`}
+              >
+                <FolderIcon className="fb-icon" width={15} height={15} />
+                <span>{e.name}</span>
               </button>
             </li>
           ))}
-          {entries.length === 0 && !error && <li className="fb-empty">No subfolders.</li>}
+          {entries.length === 0 && !error && (
+            <li className="fb-empty">No subfolders.</li>
+          )}
         </ul>
         <div className="fb-manual">
           <input

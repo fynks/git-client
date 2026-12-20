@@ -56,11 +56,20 @@ interface FileRowProps {
   busy: boolean;
 }
 
-export function FileRow({ file, selected, onSelect, onToggle, busy }: FileRowProps) {
+export function FileRow({
+  file,
+  selected,
+  onSelect,
+  onToggle,
+  busy,
+}: FileRowProps) {
   const { name, dir } = splitPath(file.path);
   const isStaged = file.section === "staged";
   const toggleLabel = isStaged ? `Unstage ${file.path}` : `Stage ${file.path}`;
-  const renameHint = file.oldPath && file.kind === "renamed" ? `renamed from ${file.oldPath}` : "";
+  const renameHint =
+    file.oldPath && file.kind === "renamed"
+      ? `renamed from ${file.oldPath}`
+      : "";
 
   return (
     <div

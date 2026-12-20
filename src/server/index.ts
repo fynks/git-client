@@ -2,7 +2,13 @@
 // and system-browser launch.
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { APP_VERSION } from "./version";
 import { buildApp, type ServerContext } from "./app";
 import { generateToken } from "./security";
@@ -18,7 +24,12 @@ interface CliFlags {
 }
 
 function parseArgs(argv: string[]): CliFlags {
-  const flags: CliFlags = { version: false, healthcheck: false, noOpen: false, openOnly: false };
+  const flags: CliFlags = {
+    version: false,
+    healthcheck: false,
+    noOpen: false,
+    openOnly: false,
+  };
   for (const a of argv) {
     if (a === "--version" || a === "-v") flags.version = true;
     else if (a === "--healthcheck") flags.healthcheck = true;
@@ -29,7 +40,10 @@ function parseArgs(argv: string[]): CliFlags {
 }
 
 function lockDir(): string {
-  const base = process.env.XDG_RUNTIME_DIR || process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
+  const base =
+    process.env.XDG_RUNTIME_DIR ||
+    process.env.XDG_CACHE_HOME ||
+    join(homedir(), ".cache");
   return base;
 }
 
@@ -47,7 +61,8 @@ function readLock(): LockData | null {
   try {
     const raw = readFileSync(lockPath(), "utf8");
     const data = JSON.parse(raw);
-    if (typeof data.pid === "number" && typeof data.port === "number") return data as LockData;
+    if (typeof data.pid === "number" && typeof data.port === "number")
+      return data as LockData;
   } catch {
     /* no lock */
   }
@@ -61,7 +76,9 @@ async function isInstanceAlive(lock: LockData): Promise<boolean> {
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 800);
-    const res = await fetch(`http://127.0.0.1:${lock.port}/api/health`, { signal: ctrl.signal });
+    const res = await fetch(`http://127.0.0.1:${lock.port}/api/health`, {
+      signal: ctrl.signal,
+    });
     clearTimeout(t);
     return res.ok;
   } catch {
@@ -87,7 +104,10 @@ function openBrowser(url: string): void {
   for (const cmd of ["xdg-open", "kde-open", "kioclient exec"]) {
     try {
       const parts = cmd.split(" ");
-      Bun.spawn([parts[0], ...parts.slice(1), url], { stdout: "ignore", stderr: "ignore" });
+      Bun.spawn([parts[0], ...parts.slice(1), url], {
+        stdout: "ignore",
+        stderr: "ignore",
+      });
       return;
     } catch {
       /* try next */
@@ -143,7 +163,9 @@ async function main(): Promise<number> {
   // Default to the loopback only. GIT_CLIENT_HOST=0.0.0.0 may be set to expose
   // the server behind a local reverse proxy / preview tunnel; never the default.
   const host = process.env.GIT_CLIENT_HOST || "127.0.0.1";
-  const portArg = process.env.GIT_CLIENT_PORT ? Number.parseInt(process.env.GIT_CLIENT_PORT, 10) : 0;
+  const portArg = process.env.GIT_CLIENT_PORT
+    ? Number.parseInt(process.env.GIT_CLIENT_PORT, 10)
+    : 0;
   const server = Bun.serve({
     port: Number.isFinite(portArg) ? portArg : 0,
     hostname: host,
@@ -154,7 +176,9 @@ async function main(): Promise<number> {
   const instanceId = token.slice(0, 12);
   writeLock({ pid: process.pid ?? 0, port, instanceId });
 
-  console.log(`Git Client is running at http://127.0.0.1:${port}/?token=${token}`);
+  console.log(
+    `Git Client is running at http://127.0.0.1:${port}/?token=${token}`,
+  );
 
   const shutdown = () => {
     removeLock();

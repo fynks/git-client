@@ -9,10 +9,22 @@ import type {
   PullInfo,
   PushInfo,
 } from "../shared/types";
-import { GitError, classifyGitError, isGitAvailable, runGit, withRepoLock } from "./git";
+import {
+  GitError,
+  classifyGitError,
+  isGitAvailable,
+  runGit,
+  withRepoLock,
+} from "./git";
 import { parseStatus } from "./status-parser";
 import { getDiff } from "./diff";
-import { COOKIE_NAME, CSP, buildCookie, originOk, parseCookies } from "./security";
+import {
+  COOKIE_NAME,
+  CSP,
+  buildCookie,
+  originOk,
+  parseCookies,
+} from "./security";
 import { readPreferences, writePreferences } from "./preferences";
 import { openFolderPicker } from "./folder-picker";
 import { serveUi } from "./static";
@@ -75,7 +87,10 @@ async function computeStatus(ctx: ServerContext): Promise<StatusBody> {
   const repoPath = ctx.repoPath;
   if (!repoPath) return welcomeStatus(true);
 
-  const top = await runGit(repoPath, ["rev-parse", "--show-toplevel"], { readOnly: true, timeoutMs: 5000 });
+  const top = await runGit(repoPath, ["rev-parse", "--show-toplevel"], {
+    readOnly: true,
+    timeoutMs: 5000,
+  });
   if (top.code !== 0 || !top.stdout.trim()) {
     ctx.repoPath = null;
     persistLastRepo(null);
@@ -90,17 +105,29 @@ async function computeStatus(ctx: ServerContext): Promise<StatusBody> {
   );
   const parsed = parseStatus(statusRaw.stdout);
 
-  const remotesR = await runGit(repoRoot, ["remote"], { readOnly: true, timeoutMs: 5000 });
-  const remotes = remotesR.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+  const remotesR = await runGit(repoRoot, ["remote"], {
+    readOnly: true,
+    timeoutMs: 5000,
+  });
+  const remotes = remotesR.stdout
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
 
-  const remote = remotes.includes(ctx.defaultRemote) ? ctx.defaultRemote : remotes[0] ?? "";
+  const remote = remotes.includes(ctx.defaultRemote)
+    ? ctx.defaultRemote
+    : (remotes[0] ?? "");
 
   let remoteDefaultBranch = "main";
   if (remote) {
-    const sref = await runGit(repoRoot, ["symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`], {
-      readOnly: true,
-      timeoutMs: 5000,
-    });
+    const sref = await runGit(
+      repoRoot,
+      ["symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`],
+      {
+        readOnly: true,
+        timeoutMs: 5000,
+      },
+    );
     if (sref.code === 0 && sref.stdout.trim()) {
       remoteDefaultBranch = sref.stdout.trim().replace(/^[^/]+\//, "");
     }
@@ -119,7 +146,8 @@ async function computeStatus(ctx: ServerContext): Promise<StatusBody> {
   if (!branchName) pull.reason = "No branch is checked out.";
   else if (parsed.unstagedCount > 0 || parsed.stagedCount > 0)
     pull.reason = "Cannot pull while uncommitted changes exist.";
-  else if (!parsed.branch.upstream) pull.reason = "This branch has no upstream configured.";
+  else if (!parsed.branch.upstream)
+    pull.reason = "This branch has no upstream configured.";
   else pull.allowed = true;
 
   return {
@@ -169,49 +197,86 @@ export function computePushInfo(
 
 async function doStage(repoPath: string, path: string): Promise<void> {
   const r = await runGit(repoPath, ["add", "--", path], { timeoutMs: 30000 });
-  if (r.code !== 0) throw new GitError(classifyGitError(["add", path], r.stderr, r.code));
+  if (r.code !== 0)
+    throw new GitError(classifyGitError(["add", path], r.stderr, r.code));
 }
 
 async function doUnstage(repoPath: string, path: string): Promise<void> {
-  const restore = await runGit(repoPath, ["restore", "--staged", "--", path], { timeoutMs: 30000 });
+  const restore = await runGit(repoPath, ["restore", "--staged", "--", path], {
+    timeoutMs: 30000,
+  });
   if (restore.code === 0) return;
-  const rm = await runGit(repoPath, ["rm", "--cached", "--", path], { timeoutMs: 30000 });
+  const rm = await runGit(repoPath, ["rm", "--cached", "--", path], {
+    timeoutMs: 30000,
+  });
   if (rm.code !== 0) {
-    throw new GitError(classifyGitError(["restore/unstage", path], restore.stderr || rm.stderr, rm.code));
+    throw new GitError(
+      classifyGitError(
+        ["restore/unstage", path],
+        restore.stderr || rm.stderr,
+        rm.code,
+      ),
+    );
   }
 }
 
 async function doCommit(repoPath: string, message: string): Promise<void> {
-  const r = await runGit(repoPath, ["commit", "-F", "-"], { stdin: message, timeoutMs: 30000 });
-  if (r.code !== 0) throw new GitError(classifyGitError(["commit"], r.stderr, r.code));
+  const r = await runGit(repoPath, ["commit", "-F", "-"], {
+    stdin: message,
+    timeoutMs: 30000,
+  });
+  if (r.code !== 0)
+    throw new GitError(classifyGitError(["commit"], r.stderr, r.code));
 }
 
 async function doFetch(repoPath: string): Promise<void> {
   const r = await runGit(repoPath, ["fetch", "--prune"], { timeoutMs: 180000 });
-  if (r.code !== 0) throw new GitError(classifyGitError(["fetch"], r.stderr, r.code));
+  if (r.code !== 0)
+    throw new GitError(classifyGitError(["fetch"], r.stderr, r.code));
 }
 
 async function doPull(repoPath: string): Promise<void> {
-  const r = await runGit(repoPath, ["pull", "--ff-only"], { timeoutMs: 180000 });
+  const r = await runGit(repoPath, ["pull", "--ff-only"], {
+    timeoutMs: 180000,
+  });
   if (r.code !== 0) {
     if (/non-fast-forward|rejected|diverg|fetch first/i.test(r.stderr)) {
-      throw new GitError("Pull rejected: your branch has diverged from the remote.");
+      throw new GitError(
+        "Pull rejected: your branch has diverged from the remote.",
+      );
     }
     throw new GitError(classifyGitError(["pull"], r.stderr, r.code));
   }
 }
 
-async function doPush(repoPath: string, remote: string, branchName: string, hasUpstream: boolean): Promise<void> {
+async function doPush(
+  repoPath: string,
+  remote: string,
+  branchName: string,
+  hasUpstream: boolean,
+): Promise<void> {
   const args = hasUpstream ? ["push"] : ["push", "-u", remote, branchName];
   const r = await runGit(repoPath, args, { timeoutMs: 180000 });
-  if (r.code !== 0) throw new GitError(classifyGitError(args, r.stderr, r.code));
+  if (r.code !== 0)
+    throw new GitError(classifyGitError(args, r.stderr, r.code));
 }
 
 async function doClone(url: string, destination: string): Promise<string> {
-  const r = await runGit(process.cwd(), ["clone", "--progress", "--", url, destination], { timeoutMs: 300000 });
-  if (r.code !== 0) throw new GitError(classifyGitError(["clone"], r.stderr, r.code));
-  const top = await runGit(destination, ["rev-parse", "--show-toplevel"], { readOnly: true, timeoutMs: 5000 });
-  if (top.code !== 0) throw new GitError("Clone finished but the directory is not a Git repository.");
+  const r = await runGit(
+    process.cwd(),
+    ["clone", "--progress", "--", url, destination],
+    { timeoutMs: 300000 },
+  );
+  if (r.code !== 0)
+    throw new GitError(classifyGitError(["clone"], r.stderr, r.code));
+  const top = await runGit(destination, ["rev-parse", "--show-toplevel"], {
+    readOnly: true,
+    timeoutMs: 5000,
+  });
+  if (top.code !== 0)
+    throw new GitError(
+      "Clone finished but the directory is not a Git repository.",
+    );
   return top.stdout.trim();
 }
 
@@ -241,8 +306,10 @@ export function buildApp(ctx: ServerContext): Hono {
   const app = new Hono();
 
   const mutateGuard = (c: Context): Response | null => {
-    if (!requireAuth(c, ctx.token)) return apiError("Authentication required.", 401, "unauthorized");
-    if (!originOk(c.req.raw)) return apiError("Cross-origin request rejected.", 403, "bad_origin");
+    if (!requireAuth(c, ctx.token))
+      return apiError("Authentication required.", 401, "unauthorized");
+    if (!originOk(c.req.raw))
+      return apiError("Cross-origin request rejected.", 403, "bad_origin");
     return null;
   };
 
@@ -256,7 +323,11 @@ export function buildApp(ctx: ServerContext): Hono {
 
   app.get("/api/health", async () => {
     const gitAvailable = await isGitAvailable();
-    return apiJson({ ok: true, version: APP_VERSION, git: { available: gitAvailable } });
+    return apiJson({
+      ok: true,
+      version: APP_VERSION,
+      git: { available: gitAvailable },
+    });
   });
 
   app.get("/api/status", async (c) => {
@@ -270,10 +341,16 @@ export function buildApp(ctx: ServerContext): Hono {
     if (guard) return guard;
     const body = await readJson(c);
     const rawPath = typeof body.path === "string" ? body.path : "";
-    if (!rawPath) return apiError("A repository path is required.", 422, "no_path");
-    if (!existsSync(rawPath)) return apiError("That path does not exist.", 422, "no_path");
-    const top = await runGit(rawPath, ["rev-parse", "--show-toplevel"], { readOnly: true, timeoutMs: 5000 });
-    if (top.code !== 0 || !top.stdout.trim()) return apiError("Not a Git repository.", 422, "not_repo");
+    if (!rawPath)
+      return apiError("A repository path is required.", 422, "no_path");
+    if (!existsSync(rawPath))
+      return apiError("That path does not exist.", 422, "no_path");
+    const top = await runGit(rawPath, ["rev-parse", "--show-toplevel"], {
+      readOnly: true,
+      timeoutMs: 5000,
+    });
+    if (top.code !== 0 || !top.stdout.trim())
+      return apiError("Not a Git repository.", 422, "not_repo");
     const repoRoot = top.stdout.trim();
     ctx.repoPath = repoRoot;
     persistLastRepo(repoRoot);
@@ -291,7 +368,8 @@ export function buildApp(ctx: ServerContext): Hono {
   app.post("/api/stage", async (c) => {
     const guard = mutateGuard(c);
     if (guard) return guard;
-    if (!ctx.repoPath) return apiError("No repository is open.", 409, "no_repo");
+    if (!ctx.repoPath)
+      return apiError("No repository is open.", 409, "no_repo");
     const body = await readJson(c);
     const path = typeof body.path === "string" ? body.path : "";
     if (!path) return apiError("A file path is required.", 422, "no_path");
@@ -306,7 +384,8 @@ export function buildApp(ctx: ServerContext): Hono {
   app.post("/api/unstage", async (c) => {
     const guard = mutateGuard(c);
     if (guard) return guard;
-    if (!ctx.repoPath) return apiError("No repository is open.", 409, "no_repo");
+    if (!ctx.repoPath)
+      return apiError("No repository is open.", 409, "no_repo");
     const body = await readJson(c);
     const path = typeof body.path === "string" ? body.path : "";
     if (!path) return apiError("A file path is required.", 422, "no_path");
@@ -321,12 +400,19 @@ export function buildApp(ctx: ServerContext): Hono {
   app.post("/api/commit", async (c) => {
     const guard = mutateGuard(c);
     if (guard) return guard;
-    if (!ctx.repoPath) return apiError("No repository is open.", 409, "no_repo");
+    if (!ctx.repoPath)
+      return apiError("No repository is open.", 409, "no_repo");
     const body = await readJson(c);
     const message = typeof body.message === "string" ? body.message.trim() : "";
-    if (!message) return apiError("Commit message cannot be empty.", 422, "empty_message");
+    if (!message)
+      return apiError("Commit message cannot be empty.", 422, "empty_message");
     const status = await computeStatus(ctx);
-    if (status.stagedCount === 0) return apiError("No changes are staged to commit.", 422, "nothing_staged");
+    if (status.stagedCount === 0)
+      return apiError(
+        "No changes are staged to commit.",
+        422,
+        "nothing_staged",
+      );
     try {
       await withRepoLock(ctx.repoPath, () => doCommit(ctx.repoPath!, message));
     } catch (e) {
@@ -338,7 +424,8 @@ export function buildApp(ctx: ServerContext): Hono {
   app.post("/api/fetch", async (c) => {
     const guard = mutateGuard(c);
     if (guard) return guard;
-    if (!ctx.repoPath) return apiError("No repository is open.", 409, "no_repo");
+    if (!ctx.repoPath)
+      return apiError("No repository is open.", 409, "no_repo");
     try {
       await withRepoLock(ctx.repoPath, () => doFetch(ctx.repoPath!));
     } catch (e) {
@@ -350,9 +437,15 @@ export function buildApp(ctx: ServerContext): Hono {
   app.post("/api/pull", async (c) => {
     const guard = mutateGuard(c);
     if (guard) return guard;
-    if (!ctx.repoPath) return apiError("No repository is open.", 409, "no_repo");
+    if (!ctx.repoPath)
+      return apiError("No repository is open.", 409, "no_repo");
     const status = await computeStatus(ctx);
-    if (!status.pull.allowed) return apiError(status.pull.reason ?? "Cannot pull right now.", 409, "pull_blocked");
+    if (!status.pull.allowed)
+      return apiError(
+        status.pull.reason ?? "Cannot pull right now.",
+        409,
+        "pull_blocked",
+      );
     try {
       await withRepoLock(ctx.repoPath, () => doPull(ctx.repoPath!));
     } catch (e) {
@@ -364,20 +457,33 @@ export function buildApp(ctx: ServerContext): Hono {
   app.post("/api/push", async (c) => {
     const guard = mutateGuard(c);
     if (guard) return guard;
-    if (!ctx.repoPath) return apiError("No repository is open.", 409, "no_repo");
+    if (!ctx.repoPath)
+      return apiError("No repository is open.", 409, "no_repo");
     const status = await computeStatus(ctx);
-    if (!status.push.allowed) return apiError(status.push.reason ?? "Push is not allowed right now.", 409, "push_blocked");
+    if (!status.push.allowed)
+      return apiError(
+        status.push.reason ?? "Push is not allowed right now.",
+        409,
+        "push_blocked",
+      );
     const branchName = status.branch.head;
-    if (!branchName) return apiError("No branch is checked out.", 409, "no_branch");
+    if (!branchName)
+      return apiError("No branch is checked out.", 409, "no_branch");
 
-    const upstreamR = await runGit(ctx.repoPath, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], {
-      readOnly: true,
-      timeoutMs: 5000,
-    });
+    const upstreamR = await runGit(
+      ctx.repoPath,
+      ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+      {
+        readOnly: true,
+        timeoutMs: 5000,
+      },
+    );
     const hasUpstream = upstreamR.code === 0 && !!upstreamR.stdout.trim();
     const remote = status.defaultRemote;
     try {
-      await withRepoLock(ctx.repoPath, () => doPush(ctx.repoPath!, remote, branchName, hasUpstream));
+      await withRepoLock(ctx.repoPath, () =>
+        doPush(ctx.repoPath!, remote, branchName, hasUpstream),
+      );
     } catch (e) {
       return apiError((e as Error).message, 400);
     }
@@ -389,15 +495,23 @@ export function buildApp(ctx: ServerContext): Hono {
     if (guard) return guard;
     const body = await readJson(c);
     const url = typeof body.url === "string" ? body.url.trim() : "";
-    const destination = typeof body.destination === "string" ? body.destination.trim() : "";
+    const destination =
+      typeof body.destination === "string" ? body.destination.trim() : "";
     if (!url) return apiError("A repository URL is required.", 422, "no_url");
-    if (!destination) return apiError("A destination directory is required.", 422, "no_dest");
+    if (!destination)
+      return apiError("A destination directory is required.", 422, "no_dest");
     const looksLikeUrl =
       /^(https?:\/\/|ssh:\/\/|git:\/\/|git@|file:\/\/)/.test(url) ||
       url.endsWith(".git") ||
       /^[a-zA-Z0-9_-]+@[^:/]+:/.test(url);
-    if (!looksLikeUrl) return apiError("Unsupported repository URL.", 422, "bad_url");
-    if (existsSync(destination)) return apiError("Destination directory already exists.", 422, "dest_exists");
+    if (!looksLikeUrl)
+      return apiError("Unsupported repository URL.", 422, "bad_url");
+    if (existsSync(destination))
+      return apiError(
+        "Destination directory already exists.",
+        422,
+        "dest_exists",
+      );
     try {
       const root = await doClone(url, destination);
       ctx.repoPath = root;
@@ -412,7 +526,10 @@ export function buildApp(ctx: ServerContext): Hono {
     const guard = mutateGuard(c);
     if (guard) return guard;
     const body = await readJson(c);
-    const start = typeof body.startPath === "string" && body.startPath ? body.startPath : ctx.repoPath ?? homedir();
+    const start =
+      typeof body.startPath === "string" && body.startPath
+        ? body.startPath
+        : (ctx.repoPath ?? homedir());
     const result = await openFolderPicker(start);
     return apiJson(result);
   });
@@ -421,7 +538,8 @@ export function buildApp(ctx: ServerContext): Hono {
     const guard = mutateGuard(c);
     if (guard) return guard;
     const requested = c.req.query("path") ?? homedir();
-    if (!existsSync(requested)) return apiError("Path does not exist.", 404, "no_path");
+    if (!existsSync(requested))
+      return apiError("Path does not exist.", 404, "no_path");
     let entries: { name: string; path: string; isDirectory: boolean }[] = [];
     try {
       const items = readdirSync(requested);
@@ -429,7 +547,8 @@ export function buildApp(ctx: ServerContext): Hono {
         try {
           const full = join(requested, name);
           const st = statSync(full);
-          if (st.isDirectory()) entries.push({ name, path: full, isDirectory: true });
+          if (st.isDirectory())
+            entries.push({ name, path: full, isDirectory: true });
         } catch {
           /* skip unreadable */
         }
@@ -444,13 +563,16 @@ export function buildApp(ctx: ServerContext): Hono {
   app.get("/api/diff", async (c) => {
     const guard = mutateGuard(c);
     if (guard) return guard;
-    if (!ctx.repoPath) return apiError("No repository is open.", 409, "no_repo");
+    if (!ctx.repoPath)
+      return apiError("No repository is open.", 409, "no_repo");
     const path = c.req.query("path") ?? "";
     const staged = c.req.query("staged") === "1";
     if (!path) return apiError("A file path is required.", 422, "no_path");
     const status = await computeStatus(ctx);
     const file = status.files.find(
-      (f) => f.path === path && (staged ? f.section === "staged" : f.section === "unstaged"),
+      (f) =>
+        f.path === path &&
+        (staged ? f.section === "staged" : f.section === "unstaged"),
     );
     const kind: ChangeKind | "untracked" = file ? file.kind : "modified";
     let diff: DiffResult;

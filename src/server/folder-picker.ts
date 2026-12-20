@@ -21,16 +21,28 @@ async function runDialog(args: string[]): Promise<string | null> {
   return txt || null;
 }
 
-export async function openFolderPicker(startPath: string): Promise<PickerResult> {
+export async function openFolderPicker(
+  startPath: string,
+): Promise<PickerResult> {
   // Prefer KDE's kdialog on Plasma.
   try {
-    const kd = await runDialog(["kdialog", "--getexistingdirectory", startPath || ""]);
+    const kd = await runDialog([
+      "kdialog",
+      "--getexistingdirectory",
+      startPath || "",
+    ]);
     if (kd) return { path: kd };
   } catch {
     /* fall through */
   }
   try {
-    const zt = await runDialog(["zenity", "--file-selection", "--directory", "--filename", `${startPath}/`]);
+    const zt = await runDialog([
+      "zenity",
+      "--file-selection",
+      "--directory",
+      "--filename",
+      `${startPath}/`,
+    ]);
     if (zt) return { path: zt };
   } catch {
     /* fall through */

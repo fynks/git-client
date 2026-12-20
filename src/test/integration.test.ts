@@ -29,7 +29,9 @@ describe("auth + origin guard", () => {
   it("rejects API calls without the session cookie", async () => {
     const ctx = makeCtx();
     const app = buildApp(ctx);
-    const res = await app.fetch(new Request("http://127.0.0.1:1/api/status", { method: "GET" }));
+    const res = await app.fetch(
+      new Request("http://127.0.0.1:1/api/status", { method: "GET" }),
+    );
     expect(res.status).toBe(401);
   });
 
@@ -38,13 +40,19 @@ describe("auth + origin guard", () => {
     const c = client(ctx);
     const res = await c.get("/api/status"); // correct cookie by default
     expect(res.status).toBe(200);
-    const bad = await (await import("./helpers")).makeClient(ctx, { cookieToken: "nope" }).get("/api/status");
+    const bad = await (
+      await import("./helpers")
+    )
+      .makeClient(ctx, { cookieToken: "nope" })
+      .get("/api/status");
     expect(bad.status).toBe(401);
   });
 
   it("rejects cross-origin mutating requests", async () => {
     const ctx = makeCtx();
-    const c = (await import("./helpers")).makeClient(ctx, { origin: "http://evil.example.com" });
+    const c = (await import("./helpers")).makeClient(ctx, {
+      origin: "http://evil.example.com",
+    });
     const res = await c.post("/api/close", {});
     expect(res.status).toBe(403);
   });
@@ -173,7 +181,9 @@ describe("push guard + push", () => {
 
     // Add the remote and push (allowed on the default branch "main").
     const { runGit } = await import("../server/git");
-    await runGit(repo, ["remote", "add", "origin", remote], { timeoutMs: 30000 });
+    await runGit(repo, ["remote", "add", "origin", remote], {
+      timeoutMs: 30000,
+    });
     status = (await (await c.get("/api/status")).json()) as {
       push: { allowed: boolean; defaultBranch?: string };
       defaultRemote: string;
@@ -185,8 +195,12 @@ describe("push guard + push", () => {
     expect(r.status).toBe(200);
 
     // Create a non-default branch; push must now be blocked.
-    await runGit(repo, ["checkout", "-q", "-b", "feature"], { timeoutMs: 30000 });
-    status = (await (await c.get("/api/status")).json()) as { push: { allowed: boolean; reason?: string } };
+    await runGit(repo, ["checkout", "-q", "-b", "feature"], {
+      timeoutMs: 30000,
+    });
+    status = (await (await c.get("/api/status")).json()) as {
+      push: { allowed: boolean; reason?: string };
+    };
     expect(status.push.allowed).toBe(false);
     expect(status.push.reason ?? "").toContain("main");
 
@@ -206,7 +220,9 @@ describe("pull --ff-only", () => {
     await initRepo(repo);
     await commitFile(repo, "a.txt", "v1\n");
     const { runGit } = await import("../server/git");
-    await runGit(repo, ["remote", "add", "origin", remote], { timeoutMs: 30000 });
+    await runGit(repo, ["remote", "add", "origin", remote], {
+      timeoutMs: 30000,
+    });
     await runGit(repo, ["push", "-u", "origin", "main"], { timeoutMs: 30000 });
 
     // Second clone pushes a new commit upstream.
@@ -219,13 +235,18 @@ describe("pull --ff-only", () => {
     const c = client(ctx);
     await openRepo(c, repo);
 
-    const status = (await (await c.get("/api/status")).json()) as { pull: { allowed: boolean } };
+    const status = (await (await c.get("/api/status")).json()) as {
+      pull: { allowed: boolean };
+    };
     expect(status.pull.allowed).toBe(true);
 
     const r = await c.post("/api/pull", {});
     expect(r.status).toBe(200);
 
-    const has = await runGit(repo, ["ls-files", "b.txt"], { readOnly: true, timeoutMs: 5000 });
+    const has = await runGit(repo, ["ls-files", "b.txt"], {
+      readOnly: true,
+      timeoutMs: 5000,
+    });
     expect(has.stdout.trim()).toBe("b.txt");
     cleanup(repo);
     cleanup(other);
@@ -241,18 +262,26 @@ describe("clone", () => {
     await initRepo(src);
     await commitFile(src, "x.txt", "data\n");
     const { runGit } = await import("../server/git");
-    await runGit(src, ["remote", "add", "origin", remote], { timeoutMs: 30000 });
+    await runGit(src, ["remote", "add", "origin", remote], {
+      timeoutMs: 30000,
+    });
     await runGit(src, ["push", "-q", "origin", "main"], { timeoutMs: 30000 });
 
     const dest = join(tmpDir("gc-dest-base-"), "clone-out");
     const ctx = makeCtx();
     const c = client(ctx);
-    const r = await c.post("/api/clone", { url: `file://${remote}`, destination: dest });
+    const r = await c.post("/api/clone", {
+      url: `file://${remote}`,
+      destination: dest,
+    });
     expect(r.status).toBe(200);
     const body = (await r.json()) as { open: boolean; repoPath: string };
     expect(body.open).toBe(true);
     expect(body.repoPath).toBe(dest);
-    const ls = await runGit(dest, ["ls-files"], { readOnly: true, timeoutMs: 5000 });
+    const ls = await runGit(dest, ["ls-files"], {
+      readOnly: true,
+      timeoutMs: 5000,
+    });
     expect(ls.stdout).toContain("x.txt");
     cleanup(remote);
     cleanup(src);

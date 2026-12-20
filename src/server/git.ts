@@ -28,7 +28,9 @@ const GIT_BIN: string | null = (() => {
 })();
 
 function baseEnv(): Record<string, string> {
-  const env: Record<string, string> = { ...(process.env as Record<string, string>) };
+  const env: Record<string, string> = {
+    ...(process.env as Record<string, string>),
+  };
   // Fail fast instead of hanging on a credential prompt.
   env.GIT_TERMINAL_PROMPT = "0";
   env.LC_ALL = "C";
@@ -53,9 +55,19 @@ export async function isGitAvailable(): Promise<boolean> {
   return cachedGitAvailable;
 }
 
-export async function runGit(cwd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
+export async function runGit(
+  cwd: string,
+  args: string[],
+  opts: RunOptions = {},
+): Promise<RunResult> {
   if (!GIT_BIN) {
-    return { code: 127, stdout: "", stderr: "git not found", timedOut: false, missingGit: true };
+    return {
+      code: 127,
+      stdout: "",
+      stderr: "git not found",
+      timedOut: false,
+      missingGit: true,
+    };
   }
 
   const env = baseEnv();
@@ -74,13 +86,24 @@ export async function runGit(cwd: string, args: string[], opts: RunOptions = {})
       env,
       stdout: "pipe",
       stderr: "pipe",
-      stdin: opts.stdin != null ? new TextEncoder().encode(opts.stdin) : "ignore",
+      stdin:
+        opts.stdin != null ? new TextEncoder().encode(opts.stdin) : "ignore",
       signal: controller.signal,
     });
   } catch (err) {
     if (timer) clearTimeout(timer);
-    if (err && (err as any)?.message && /ENOENT|spawn|not found|no such file/i.test(String((err as any).message))) {
-      return { code: 127, stdout: "", stderr: "git not found", timedOut: false, missingGit: true };
+    if (
+      err &&
+      (err as any)?.message &&
+      /ENOENT|spawn|not found|no such file/i.test(String((err as any).message))
+    ) {
+      return {
+        code: 127,
+        stdout: "",
+        stderr: "git not found",
+        timedOut: false,
+        missingGit: true,
+      };
     }
     throw err;
   }
@@ -116,7 +139,10 @@ export async function runGit(cwd: string, args: string[], opts: RunOptions = {})
 // ---------------------------------------------------------------------------
 const locks = new Map<string, Promise<unknown>>();
 
-export function withRepoLock<T>(repoPath: string, fn: () => Promise<T>): Promise<T> {
+export function withRepoLock<T>(
+  repoPath: string,
+  fn: () => Promise<T>,
+): Promise<T> {
   const prev = locks.get(repoPath) ?? Promise.resolve();
   const next = prev.then(fn, fn);
   // Keep the chain alive but avoid retaining rejected state.
@@ -144,19 +170,43 @@ export class GitError extends Error {
 }
 
 /** Classify common git failures into concise, user-facing messages. */
-export function classifyGitError(args: string[], stderr: string, code: number): string {
+export function classifyGitError(
+  args: string[],
+  stderr: string,
+  code: number,
+): string {
   const s = stderr.toLowerCase();
   const head = (args[0] ?? "").toLowerCase();
 
-  if (code === 127 || s.includes("git not found")) return "Git is not installed.";
+  if (code === 127 || s.includes("git not found"))
+    return "Git is not installed.";
   if (s.includes("not a git repository")) return "Not a Git repository.";
-  if (s.includes("authentication failed") || s.includes("could not read username") || s.includes("permission denied (publickey)") || s.includes("terminal prompts disabled"))
+  if (
+    s.includes("authentication failed") ||
+    s.includes("could not read username") ||
+    s.includes("permission denied (publickey)") ||
+    s.includes("terminal prompts disabled")
+  )
     return "Authentication failed.";
-  if (s.includes("non-fast-forward") || (s.includes("rejected") && s.includes("fetch first")) || (s.includes("rejected") && s.includes("non-fast")))
+  if (
+    s.includes("non-fast-forward") ||
+    (s.includes("rejected") && s.includes("fetch first")) ||
+    (s.includes("rejected") && s.includes("non-fast"))
+  )
     return "Push rejected: the remote contains newer commits.";
-  if (s.includes("could not resolve host") || s.includes("connection timed out") || s.includes("unable to access") || s.includes("network is unreachable") || s.includes("failed to connect"))
+  if (
+    s.includes("could not resolve host") ||
+    s.includes("connection timed out") ||
+    s.includes("unable to access") ||
+    s.includes("network is unreachable") ||
+    s.includes("failed to connect")
+  )
     return "Network error: could not reach the remote.";
-  if (s.includes("no configured push destination") || s.includes("no upstream") || s.includes("there is no tracking information"))
+  if (
+    s.includes("no configured push destination") ||
+    s.includes("no upstream") ||
+    s.includes("there is no tracking information")
+  )
     return "No upstream branch is configured for this branch.";
   if (s.includes("dst refspec") || s.includes("remote part of the refspec"))
     return "The remote does not have the requested branch.";

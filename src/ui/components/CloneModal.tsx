@@ -14,14 +14,21 @@ interface CloneModalProps {
   onClose: () => void;
 }
 
-export function CloneModal({ initialParent, onClone, onClose }: CloneModalProps) {
+export function CloneModal({
+  initialParent,
+  onClone,
+  onClose,
+}: CloneModalProps) {
   const [url, setUrl] = useState("");
   const [parent, setParent] = useState(initialParent || "/");
   const [destination, setDestination] = useState("");
   const [browsing, setBrowsing] = useState(false);
 
   useEffect(() => {
-    if (url.trim()) setDestination(`${parent.replace(/\/$/, "")}/${repoNameFromUrl(url.trim())}`);
+    if (url.trim())
+      setDestination(
+        `${parent.replace(/\/$/, "")}/${repoNameFromUrl(url.trim())}`,
+      );
     else setDestination(parent);
   }, [url, parent]);
 
@@ -45,11 +52,16 @@ export function CloneModal({ initialParent, onClone, onClose }: CloneModalProps)
             <div className="field-row">
               <input
                 type="text"
+                className="mono"
                 value={destination}
                 aria-label="Destination directory"
                 onChange={(e) => setDestination(e.target.value)}
               />
-              <button className="btn" type="button" onClick={() => setBrowsing(true)}>
+              <button
+                className="btn"
+                type="button"
+                onClick={() => setBrowsing(true)}
+              >
                 Browse
               </button>
             </div>

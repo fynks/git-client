@@ -1,6 +1,14 @@
 // Shared types between the Bun backend and the browser UI.
 
-export type ChangeKind = "modified" | "added" | "deleted" | "renamed" | "copied" | "untracked" | "unmerged" | "typechange";
+export type ChangeKind =
+  | "modified"
+  | "added"
+  | "deleted"
+  | "renamed"
+  | "copied"
+  | "untracked"
+  | "unmerged"
+  | "typechange";
 
 export type FileSection = "staged" | "unstaged";
 

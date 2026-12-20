@@ -36,7 +36,10 @@ function fmtSize(bytes: number): string {
   return `${bytes} B`;
 }
 
-async function isUntrackedBinary(repoPath: string, filePath: string): Promise<{ binary: boolean; size: number }> {
+async function isUntrackedBinary(
+  repoPath: string,
+  filePath: string,
+): Promise<{ binary: boolean; size: number }> {
   try {
     const f = Bun.file(join(repoPath, filePath));
     const size = f.size ?? 0;
@@ -79,10 +82,14 @@ export async function getDiff(
         truncatedNote: `This untracked file is ${fmtSize(size)}; the diff is not shown here.`,
       };
     }
-    const r = await runGit(repoPath, ["diff", "--no-index", "--no-color", "--", "/dev/null", filePath], {
-      readOnly: true,
-      timeoutMs: 20000,
-    });
+    const r = await runGit(
+      repoPath,
+      ["diff", "--no-index", "--no-color", "--", "/dev/null", filePath],
+      {
+        readOnly: true,
+        timeoutMs: 20000,
+      },
+    );
     // git diff --no-index exits 1 when files differ; that is expected.
     const diff = r.stdout;
     const { added, removed } = countDiffStats(diff);
@@ -93,7 +100,10 @@ export async function getDiff(
   const nsArgs = staged
     ? ["diff", "--cached", "--numstat", "-z", "--", filePath]
     : ["diff", "--numstat", "-z", "--", filePath];
-  const ns = await runGit(repoPath, nsArgs, { readOnly: true, timeoutMs: 20000 });
+  const ns = await runGit(repoPath, nsArgs, {
+    readOnly: true,
+    timeoutMs: 20000,
+  });
 
   let added = 0;
   let removed = 0;
@@ -112,7 +122,15 @@ export async function getDiff(
   }
 
   const args = staged
-    ? ["diff", "--cached", "--no-ext-diff", "--no-color", "--unified=3", "--", filePath]
+    ? [
+        "diff",
+        "--cached",
+        "--no-ext-diff",
+        "--no-color",
+        "--unified=3",
+        "--",
+        filePath,
+      ]
     : ["diff", "--no-ext-diff", "--no-color", "--unified=3", "--", filePath];
   const r = await runGit(repoPath, args, { readOnly: true, timeoutMs: 30000 });
   let diff = r.stdout;

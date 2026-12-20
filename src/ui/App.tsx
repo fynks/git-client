@@ -19,13 +19,18 @@ import { CommitArea } from "./components/CommitArea";
 import { Toast, type ToastData } from "./components/Toast";
 import { FolderBrowser } from "./components/FolderBrowser";
 import { CloneModal } from "./components/CloneModal";
+import { WarningIcon } from "./components/Icons";
 
 function basename(p: string): string {
   const idx = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
   return idx === -1 ? p : p.slice(idx + 1);
 }
 
-function resolveSelected(files: FileChange[], path: string | null, preferStaged: boolean): FileChange | null {
+function resolveSelected(
+  files: FileChange[],
+  path: string | null,
+  preferStaged: boolean,
+): FileChange | null {
   if (!path) return null;
   const matches = files.filter((f) => f.path === path);
   if (matches.length === 0) return null;
@@ -53,44 +58,61 @@ export function App() {
     setToast({ kind, message, id: Date.now() });
   }, []);
 
-  const applyStatus = useCallback((next: RepoStatus, prevSelected: FileChange | null) => {
-    setStatus(next);
-    if (!next.open) {
-      setSelected(null);
-      setDiff(null);
-      return;
-    }
-    const keep = resolveSelected(next.files, prevSelected?.path ?? null, prevSelected?.section === "staged");
-    if (keep) setSelected(keep);
-    else setSelected(null);
-  }, []);
+  const applyStatus = useCallback(
+    (next: RepoStatus, prevSelected: FileChange | null) => {
+      setStatus(next);
+      if (!next.open) {
+        setSelected(null);
+        setDiff(null);
+        return;
+      }
+      const keep = resolveSelected(
+        next.files,
+        prevSelected?.path ?? null,
+        prevSelected?.section === "staged",
+      );
+      if (keep) setSelected(keep);
+      else setSelected(null);
+    },
+    [],
+  );
 
-  const loadDiff = useCallback((file: FileChange | null) => {
-    if (!file) {
-      setDiff(null);
-      return;
-    }
-    const seq = ++diffSeq.current;
-    setDiffLoading(true);
-    getDiff(file.path, file.section === "staged")
-      .then((d) => {
-        if (seq !== diffSeq.current) return; // stale
-        setDiff(d);
-      })
-      .catch((e) => {
-        if (seq !== diffSeq.current) return;
-        showToast("error", e.message ?? "Could not load diff.");
-      })
-      .finally(() => {
-        if (seq === diffSeq.current) setDiffLoading(false);
-      });
-  }, [showToast]);
+  const loadDiff = useCallback(
+    (file: FileChange | null) => {
+      if (!file) {
+        setDiff(null);
+        return;
+      }
+      const seq = ++diffSeq.current;
+      setDiffLoading(true);
+      getDiff(file.path, file.section === "staged")
+        .then((d) => {
+          if (seq !== diffSeq.current) return; // stale
+          setDiff(d);
+        })
+        .catch((e) => {
+          if (seq !== diffSeq.current) return;
+          showToast("error", e.message ?? "Could not load diff.");
+        })
+        .finally(() => {
+          if (seq === diffSeq.current) setDiffLoading(false);
+        });
+    },
+    [showToast],
+  );
 
   const refresh = useCallback(async () => {
     try {
       const next = await getStatus();
       applyStatus(next, selected);
-      if (next.open && selected) loadDiff(resolveSelected(next.files, selected.path, selected.section === "staged"));
+      if (next.open && selected)
+        loadDiff(
+          resolveSelected(
+            next.files,
+            selected.path,
+            selected.section === "staged",
+          ),
+        );
     } catch (e) {
       showToast("error", (e as Error).message ?? "Could not refresh status.");
     }
@@ -178,7 +200,9 @@ export function App() {
     <div className="app">
       <Toolbar
         repoName={repoName}
-        branch={status?.branch ?? { head: null, unborn: false, detached: false }}
+        branch={
+          status?.branch ?? { head: null, unborn: false, detached: false }
+        }
         push={status?.push ?? { allowed: false }}
         pull={status?.pull ?? { allowed: false }}
         busy={busy}
@@ -194,7 +218,8 @@ export function App() {
 
       {status && !status.open && status.error && (
         <div className="error-banner" role="alert">
-          {status.error}
+          <WarningIcon width={16} height={16} />
+          <span>{status.error}</span>
         </div>
       )}
 
@@ -207,17 +232,45 @@ export function App() {
             onSelect={onSelectFile}
             onToggle={onToggle}
           />
-          <DiffViewer diff={diff} selected={selected} loading={diffLoading} />
-          <CommitArea stagedCount={status.stagedCount} busy={busy} onCommit={onCommit} />
+          <DiffViewer
+            diff={diff}
+            selected={selected}
+            loading={diffLoading}
+            fileCount={status.files.length}
+          />
+          <CommitArea
+            stagedCount={status.stagedCount}
+            branch={status.branch}
+            busy={busy}
+            onCommit={onCommit}
+          />
         </main>
       ) : (
-        !status?.error && <Welcome onOpen={() => { setOpenParent(openParentDir); setShowOpenBrowser(true); }} onClone={() => setShowClone(true)} />
+        !status?.error && (
+          <Welcome
+            onOpen={() => {
+              setOpenParent(openParentDir);
+              setShowOpenBrowser(true);
+            }}
+            onClone={() => setShowClone(true)}
+          />
+        )
       )}
 
       {showOpenBrowser && (
-        <FolderBrowser initialPath={openParent} onClose={() => setShowOpenBrowser(false)} onSelect={onOpenPicked} />
+        <FolderBrowser
+          initialPath={openParent}
+          onClose={() => setShowOpenBrowser(false)}
+          onSelect={onOpenPicked}
+        />
       )}
-      {showClone && <CloneModal initialParent={openParentDir} onClose={() => setShowClone(false)} onClone={onClone} />}
+      {showClone && (
+        <CloneModal
+          initialParent={openParentDir}
+          onClose={() => setShowClone(false)}
+          onClone={onClone}
+        />
+      )}
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>

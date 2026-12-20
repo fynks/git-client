@@ -33,7 +33,9 @@ export function mimeFor(ext: string): string {
 
 /** Returns the embedded UI root, or null when running without embedded assets. */
 export function embeddedUiRoot(): string | null {
-  const embedded = (globalThis as unknown as { Bun?: { embeddedFiles?: unknown[] } }).Bun?.embeddedFiles;
+  const embedded = (
+    globalThis as unknown as { Bun?: { embeddedFiles?: unknown[] } }
+  ).Bun?.embeddedFiles;
   if (!embedded || embedded.length === 0) return null;
 
   const here = import.meta.dir;
@@ -90,13 +92,17 @@ export async function serveUi(
 
   const file = Bun.file(target);
   if (await file.exists()) {
-    return new Response(file, { headers: { "content-type": mimeFor(extname(target)) } });
+    return new Response(file, {
+      headers: { "content-type": mimeFor(extname(target)) },
+    });
   }
 
   // SPA fallback to index.html.
   const idx = Bun.file(join(root, "index.html"));
   if (await idx.exists()) {
-    return new Response(await idx.text(), { headers: { "content-type": "text/html; charset=utf-8" } });
+    return new Response(await idx.text(), {
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
   }
   return new Response("Not Found", { status: 404 });
 }

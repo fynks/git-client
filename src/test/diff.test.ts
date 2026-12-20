@@ -54,10 +54,13 @@ describe("getDiff - capping and binary detection", () => {
     const dir = tmpDir();
     try {
       await initRepo(dir);
-      const lines = Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n") + "\n";
+      const lines =
+        Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n") + "\n";
       await commitFile(dir, "big.txt", lines);
       // Rewrite with many new lines to produce a large diff.
-      const big = Array.from({ length: 2600 }, (_, i) => `changed line ${i}`).join("\n") + "\n";
+      const big =
+        Array.from({ length: 2600 }, (_, i) => `changed line ${i}`).join("\n") +
+        "\n";
       writeFileSync(join(dir, "big.txt"), big);
       const d = await getDiff(dir, "big.txt", false, "modified");
       expect(d.truncated).toBe(true);
