@@ -68,8 +68,12 @@ bun run build:server    # compile the AOT standalone executable
 
 ```sh
 bun build ./src/server/index.ts --compile --aot --minify --asset ./dist \
-  --outfile ./release/git-client-server
+  --trim --no-compile-function-source --no-compile-autoload-dotenv \
+  --no-compile-autoload-bunfig --outfile ./release/git-client-server
 ```
+
+`--trim` drops the Bun/Node APIs the app never calls, cutting the binary from
+~71 MB to ~43 MB.
 
 The resulting `release/git-client-server` is a self-contained binary (~74 MB)
 with the UI embedded. Run it:

@@ -140,9 +140,13 @@ async function main(): Promise<number> {
   };
 
   const app = buildApp(ctx);
+  // Default to the loopback only. GIT_CLIENT_HOST=0.0.0.0 may be set to expose
+  // the server behind a local reverse proxy / preview tunnel; never the default.
+  const host = process.env.GIT_CLIENT_HOST || "127.0.0.1";
+  const portArg = process.env.GIT_CLIENT_PORT ? Number.parseInt(process.env.GIT_CLIENT_PORT, 10) : 0;
   const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+    port: Number.isFinite(portArg) ? portArg : 0,
+    hostname: host,
     fetch: app.fetch,
   });
   const port = server.port ?? 0;
