@@ -180,6 +180,7 @@ async function main(): Promise<number> {
     defaultRemote: "origin",
     repoPath: prefs.lastRepositoryPath ?? null,
     devMode,
+    repoMeta: null,
   };
 
   const app = buildApp(ctx);

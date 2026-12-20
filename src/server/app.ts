@@ -14,6 +14,7 @@ import {
   classifyGitError,
   isGitAvailable,
   runGit,
+  type RunResult,
   withRepoLock,
 } from "./git";
 import { parseStatus } from "./status-parser";
@@ -34,6 +35,13 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { APP_VERSION } from "./version";
 
+export interface RepoMeta {
+  repoPath: string;
+  remotes: string[];
+  defaultRemote: string;
+  remoteDefaultBranch: string;
+}
+
 export interface ServerContext {
   /** Launcher handshake token, embedded in the browser-launch URL. */
   token: string;
@@ -45,6 +53,8 @@ export interface ServerContext {
   repoPath: string | null;
   /** Development/preview mode: skip auth + origin checks (never the default). */
   devMode: boolean;
+  /** Cached, rarely-changing repository metadata. Invalidated on open/close/clone/pull/fetch. */
+  repoMeta: RepoMeta | null;
 }
 
 export interface StatusBody {
@@ -104,40 +114,59 @@ async function computeStatus(ctx: ServerContext): Promise<StatusBody> {
   }
   const repoRoot = top.stdout.trim();
 
-  const statusRaw = await runGit(
-    repoRoot,
-    ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"],
-    { readOnly: true, timeoutMs: 15000 },
-  );
-  const parsed = parseStatus(statusRaw.stdout);
+  // Status is always required. The remote list is independent of it and changes
+  // rarely, so cache it (and the resolved default-branch) and run it alongside
+  // status only on a cache miss. This drops a normal refresh from 4 git
+  // processes to 1-2.
+  const cached =
+    ctx.repoMeta && ctx.repoMeta.repoPath === repoRoot ? ctx.repoMeta : null;
 
-  const remotesR = await runGit(repoRoot, ["remote"], {
-    readOnly: true,
-    timeoutMs: 5000,
-  });
-  const remotes = remotesR.stdout
-    .split("\n")
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  const remote = remotes.includes(ctx.defaultRemote)
-    ? ctx.defaultRemote
-    : (remotes[0] ?? "");
-
-  let remoteDefaultBranch = "main";
-  if (remote) {
-    const sref = await runGit(
+  const tasks: Promise<RunResult | null>[] = [
+    runGit(
       repoRoot,
-      ["symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`],
-      {
-        readOnly: true,
-        timeoutMs: 5000,
-      },
-    );
-    if (sref.code === 0 && sref.stdout.trim()) {
-      remoteDefaultBranch = sref.stdout.trim().replace(/^[^/]+\//, "");
-    }
+      ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"],
+      { readOnly: true, timeoutMs: 15000, maxOutputBytes: 16 * 1024 * 1024 },
+    ),
+  ];
+  if (!cached) {
+    tasks.push(runGit(repoRoot, ["remote"], { readOnly: true, timeoutMs: 5000 }));
   }
+  const [statusRaw, remotesR] = await Promise.all(tasks);
+
+  let remotes: string[];
+  let defaultRemote: string;
+  let remoteDefaultBranch: string;
+  if (cached) {
+    remotes = cached.remotes;
+    defaultRemote = cached.defaultRemote;
+    remoteDefaultBranch = cached.remoteDefaultBranch;
+  } else {
+    remotes = (remotesR?.stdout ?? "")
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const remote = remotes.includes(ctx.defaultRemote)
+      ? ctx.defaultRemote
+      : (remotes[0] ?? "");
+    defaultRemote = remote || ctx.defaultRemote;
+    remoteDefaultBranch = "main";
+    if (remote) {
+      const sref = await runGit(
+        repoRoot,
+        ["symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`],
+        { readOnly: true, timeoutMs: 5000 },
+      );
+      if (sref.code === 0 && sref.stdout.trim()) {
+        remoteDefaultBranch = sref.stdout.trim().replace(/^[^/]+\//, "");
+      }
+    }
+    ctx.repoMeta = { repoPath: repoRoot, remotes, defaultRemote, remoteDefaultBranch };
+  }
+
+  const parsed = parseStatus(statusRaw!.stdout);
+  const remote = remotes.includes(defaultRemote)
+    ? defaultRemote
+    : (remotes[0] ?? "");
 
   const branchName = parsed.branch.head;
 
@@ -181,6 +210,11 @@ function persistLastRepo(path: string | null): void {
   } catch {
     /* best effort */
   }
+}
+
+/** Drop the cached repository metadata so it is recomputed on the next status. */
+function invalidateRepoMeta(ctx: ServerContext): void {
+  ctx.repoMeta = null;
 }
 
 /** Pure push-guard logic: push is only enabled on the remote's default branch. */
@@ -385,6 +419,7 @@ export function buildApp(ctx: ServerContext): Hono {
     const repoRoot = top.stdout.trim();
     ctx.repoPath = repoRoot;
     persistLastRepo(repoRoot);
+    invalidateRepoMeta(ctx);
     return apiJson(await computeStatus(ctx));
   });
 
@@ -393,6 +428,7 @@ export function buildApp(ctx: ServerContext): Hono {
     if (guard) return guard;
     ctx.repoPath = null;
     persistLastRepo(null);
+    invalidateRepoMeta(ctx);
     return apiJson(await computeStatus(ctx));
   });
 
@@ -468,6 +504,7 @@ export function buildApp(ctx: ServerContext): Hono {
     } catch (e) {
       return apiError((e as Error).message, 400);
     }
+    invalidateRepoMeta(ctx);
     return apiJson(await computeStatus(ctx));
   });
 
@@ -488,6 +525,7 @@ export function buildApp(ctx: ServerContext): Hono {
     } catch (e) {
       return apiError((e as Error).message, 400);
     }
+    invalidateRepoMeta(ctx);
     return apiJson(await computeStatus(ctx));
   });
 
@@ -553,6 +591,7 @@ export function buildApp(ctx: ServerContext): Hono {
       const root = await doClone(url, destination);
       ctx.repoPath = root;
       persistLastRepo(root);
+      invalidateRepoMeta(ctx);
     } catch (e) {
       return apiError((e as Error).message, 400);
     }
@@ -590,7 +629,9 @@ export function buildApp(ctx: ServerContext): Hono {
           /* skip unreadable */
         }
       }
-      entries.sort((a, b) => a.name.localeCompare(b.name));
+      // Pin the collation locale so trimming Intl data to "en" (via
+      // --trim-locales en) can never fail on a non-English host locale.
+      entries.sort((a, b) => a.name.localeCompare(b.name, "en"));
     } catch {
       return apiError("Could not read the directory.", 500, "read_error");
     }

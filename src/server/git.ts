@@ -6,6 +6,12 @@ export interface RunOptions {
   readOnly?: boolean;
   stdin?: string;
   timeoutMs?: number;
+  /**
+   * For read-only commands, cap captured stdout at this many bytes. The process
+   * is killed once the budget is exceeded and `truncated` is set, so a
+   * pathological repository cannot blow up memory.
+   */
+  maxOutputBytes?: number;
 }
 
 export interface RunResult {
@@ -15,6 +21,8 @@ export interface RunResult {
   timedOut: boolean;
   /** True if the git binary could not be found at all. */
   missingGit: boolean;
+  /** True if stdout was cut short by `maxOutputBytes`. */
+  truncated: boolean;
 }
 
 // Resolve the git binary once. Spawning by absolute path avoids any PATH
@@ -27,14 +35,28 @@ const GIT_BIN: string | null = (() => {
   }
 })();
 
-function baseEnv(): Record<string, string> {
-  const env: Record<string, string> = {
-    ...(process.env as Record<string, string>),
-  };
-  // Fail fast instead of hanging on a credential prompt.
-  env.GIT_TERMINAL_PROMPT = "0";
-  env.LC_ALL = "C";
-  return env;
+// Build the git environment lazily on first use (not at module load) so it
+// captures environment variables that a test harness sets during its import
+// phase. It is memoized thereafter, so we still avoid re-spreading process.env on
+// every git invocation.
+let BASE_ENV: Record<string, string> | null = null;
+function getBaseEnv(): Record<string, string> {
+  if (!BASE_ENV) {
+    BASE_ENV = {
+      ...(process.env as Record<string, string>),
+      // Fail fast instead of hanging on a credential prompt.
+      GIT_TERMINAL_PROMPT: "0",
+      LC_ALL: "C",
+    };
+  }
+  return BASE_ENV;
+}
+
+function envFor(readOnly: boolean): Record<string, string> {
+  const base = getBaseEnv();
+  if (!readOnly) return base;
+  // Read-only ops never take a lock; let git skip optional locking.
+  return { ...base, GIT_OPTIONAL_LOCKS: "0" };
 }
 
 let cachedGitAvailable: boolean | null = null;
@@ -67,11 +89,11 @@ export async function runGit(
       stderr: "git not found",
       timedOut: false,
       missingGit: true,
+      truncated: false,
     };
   }
 
-  const env = baseEnv();
-  if (opts.readOnly) env.GIT_OPTIONAL_LOCKS = "0";
+  const env = envFor(!!opts.readOnly);
 
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -103,6 +125,7 @@ export async function runGit(
         stderr: "git not found",
         timedOut: false,
         missingGit: true,
+        truncated: false,
       };
     }
     throw err;
@@ -110,11 +133,38 @@ export async function runGit(
 
   let stdout = "";
   let stderr = "";
+  let truncated = false;
+  const maxBytes = opts.maxOutputBytes && opts.maxOutputBytes > 0
+    ? opts.maxOutputBytes
+    : 0;
   try {
-    [stdout, stderr] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr as ReadableStream).text(),
-    ]);
+    if (maxBytes) {
+      // Stream and abort once the budget is hit so pathological output can't be
+      // buffered whole into memory.
+      const reader = proc.stdout.getReader();
+      const decoder = new TextDecoder();
+      let bytes = 0;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        bytes += value.byteLength;
+        if (bytes > maxBytes) {
+          truncated = true;
+          try {
+            proc.kill();
+          } catch {
+            /* already gone */
+          }
+          break;
+        }
+        stdout += decoder.decode(value, { stream: true });
+      }
+      stdout += decoder.decode();
+    } else {
+      stdout = await new Response(proc.stdout).text();
+    }
+    stderr = await new Response(proc.stderr as ReadableStream).text();
   } catch (err) {
     // Stream may already be torn down on abort.
     void err;
@@ -130,7 +180,7 @@ export async function runGit(
   }
 
   const timedOut = controller.signal.aborted && code !== 0;
-  return { code, stdout, stderr, timedOut, missingGit: false };
+  return { code, stdout, stderr, timedOut, missingGit: false, truncated };
 }
 
 export interface CappedOptions {
@@ -169,7 +219,7 @@ export async function runGitCapped(
     };
   }
 
-  const env = baseEnv();
+  const env = envFor(true);
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   if (opts.timeoutMs && opts.timeoutMs > 0) {

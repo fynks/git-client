@@ -121,6 +121,20 @@ export async function getDiff(
     return { ...base };
   }
 
+  // Early skip: added+removed undercounts total diff lines (it excludes
+  // context), so if it already exceeds the cap the full diff certainly will.
+  // Avoid spawning git diff for a diff we know we won't render.
+  if (added + removed > MAX_LINES) {
+    return {
+      ...base,
+      added,
+      removed,
+      tooLarge: true,
+      truncated: true,
+      truncatedNote: `Diff has ${added + removed} changed lines; preview skipped. Open the file in an editor to see the changes.`,
+    };
+  }
+
   const args = staged
     ? [
         "diff",

@@ -79,12 +79,14 @@ bun run build:server    # compile the AOT standalone executable
 
 ```sh
 bun build ./src/server/index.ts --compile --aot --minify --asset ./dist \
-  --trim --no-compile-function-source --no-compile-autoload-dotenv \
+  --trim-locales en --no-compile-function-source --no-compile-autoload-dotenv \
   --no-compile-autoload-bunfig --outfile ./release/git-client-server
 ```
 
-`--trim` drops the Bun/Node APIs the app never calls, cutting the binary from
-~71 MB to ~43 MB.
+`--trim-locales en` (which implies `--trim`) drops the Bun/Node APIs and the
+non-English Intl locale data the app never uses, cutting the binary from
+~71 MB to ~43 MB on disk (~18 MB as the gzip-compressed CI artifact). All
+locale-sensitive code pins `"en"`, so trimming other locales is safe.
 
 The resulting `release/git-client-server` is a self-contained binary (~43 MB on
 disk, ~18 MB as the gzip-compressed CI artifact) with the UI embedded. Run it:

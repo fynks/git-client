@@ -461,6 +461,9 @@ a {
   border-left: 2px solid transparent;
   cursor: pointer;
   user-select: none;
+  /* Skip layout/paint for off-screen rows in very large repositories. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 36px;
 }
 .file-row:hover {
   background: var(--surface);
@@ -620,6 +623,9 @@ a {
   width: max-content;
   min-width: 100%;
   white-space: pre;
+  /* Defer off-screen diff lines in very large diffs. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 19px;
 }
 .diff-row .gutter {
   flex: 0 0 auto;

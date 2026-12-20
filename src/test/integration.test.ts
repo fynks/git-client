@@ -214,6 +214,8 @@ describe("push guard + push", () => {
     await runGit(repo, ["remote", "add", "origin", remote], {
       timeoutMs: 30000,
     });
+    // Re-open to refresh cached repo metadata after the external remote add.
+    await openRepo(c, repo);
     status = (await (await c.get("/api/status")).json()) as {
       push: { allowed: boolean; defaultBranch?: string };
       defaultRemote: string;
@@ -260,6 +262,8 @@ describe("push targets the default remote", () => {
       timeoutMs: 30000,
     });
     await runGit(repo, ["remote", "add", "fork", fork], { timeoutMs: 30000 });
+    // Re-open to refresh cached repo metadata after the external remote adds.
+    await openRepo(c, repo);
     await runGit(repo, ["push", "-u", "origin", "main"], { timeoutMs: 30000 });
     // Repoint the branch's upstream at the fork, not origin.
     await runGit(repo, ["branch", "--set-upstream-to", "fork/main"], {

@@ -92,8 +92,17 @@ export async function serveUi(
 
   const file = Bun.file(target);
   if (await file.exists()) {
+    // Vite's hashed assets are content-addressed and safe to cache forever;
+    // everything else (notably index.html) must stay revalidated.
+    const isHashedAsset = /\/assets\/[^/]*\.[a-f0-9]{8,}\./.test(p);
+    const cacheControl = isHashedAsset
+      ? "public, max-age=31536000, immutable"
+      : "no-cache";
     return new Response(file, {
-      headers: { "content-type": mimeFor(extname(target)) },
+      headers: {
+        "content-type": mimeFor(extname(target)),
+        "cache-control": cacheControl,
+      },
     });
   }
 
@@ -101,7 +110,10 @@ export async function serveUi(
   const idx = Bun.file(join(root, "index.html"));
   if (await idx.exists()) {
     return new Response(await idx.text(), {
-      headers: { "content-type": "text/html; charset=utf-8" },
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-cache",
+      },
     });
   }
   return new Response("Not Found", { status: 404 });
