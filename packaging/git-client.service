@@ -1,0 +1,26 @@
+[Unit]
+Description=Git Client (local web UI for Git)
+Documentation=https://github.com/fynks/git-client
+
+# A local, single-user service. It binds to 127.0.0.1 only and is not meant to
+# be exposed to the network.
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# Point this at wherever you install the AOT binary.
+ExecStart=%h/.local/bin/git-client-server
+# The app opens the system browser itself; do not restart on its exit.
+Restart=no
+TimeoutStartSec=10
+
+# Hardening: it is a local user app that only talks to git and the loopback.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=false
+PrivateTmp=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=graphical-session.target

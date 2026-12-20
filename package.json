@@ -1,0 +1,35 @@
+{
+  "name": "git-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local native Git GUI: a Bun 1.5 AOT backend serving a Vite-built browser UI in the system browser.",
+  "scripts": {
+    "dev": "bun run scripts/dev.ts",
+    "build": "vite build",
+    "build:server": "mkdir -p release && bun build ./src/server/index.ts --compile --aot --minify --asset ./dist --trim-locales en --no-compile-function-source --no-compile-autoload-dotenv --no-compile-autoload-bunfig --outfile ./release/git-client-server",
+    "build:server:noruntime": "mkdir -p release && bun build ./src/server/index.ts --compile --aot --minify --asset ./dist --no-compile-runtime --no-compile-function-source --no-compile-autoload-dotenv --no-compile-autoload-bunfig --outfile ./release/git-client-program",
+    "check": "bun check",
+    "lint": "bun check",
+    "fmt": "bun fmt",
+    "fmt:check": "bun fmt --check",
+    "test": "bun test",
+    "start": "bun run src/server/index.ts",
+    "release": "bun run build && bun run build:server"
+  },
+  "dependencies": {
+    "@hono/bun": "1.0.2",
+    "hono": "5.0.3"
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "7.1.2",
+    "vite": "8.4.4"
+  }
+}
