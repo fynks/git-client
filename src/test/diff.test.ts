@@ -69,4 +69,22 @@ describe("getDiff - capping and binary detection", () => {
       cleanup(dir);
     }
   });
+
+  it("applies the same line cap to untracked files", async () => {
+    const dir = tmpDir();
+    try {
+      await initRepo(dir);
+      // Small file (well under the byte cap) with far more lines than the
+      // renderer limit — the untracked branch must cap it like tracked diffs.
+      const lines =
+        Array.from({ length: 5000 }, (_, i) => `row ${i}`).join("\n") + "\n";
+      writeFileSync(join(dir, "fresh.txt"), lines);
+      const d = await getDiff(dir, "fresh.txt", false, "untracked");
+      expect(d.truncated).toBe(true);
+      expect(d.truncatedNote).toBeTruthy();
+      expect(d.diff.split("\n").length).toBeLessThanOrEqual(2100);
+    } finally {
+      cleanup(dir);
+    }
+  });
 });

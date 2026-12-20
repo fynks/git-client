@@ -1,10 +1,11 @@
 // Diff generation, binary detection, and size capping.
 import { join } from "node:path";
-import { runGit, runGitCapped } from "./git";
+import { ensureOk, gitErrorFrom, runGit } from "./git";
 import type { ChangeKind, DiffResult } from "../shared/types";
 
 const MAX_BYTES = 2 * 1024 * 1024; // ~2 MB
 const MAX_LINES = 2000;
+const TRUNCATED_NOTE = `Diff truncated to the first ${MAX_LINES} lines (${fmtSize(MAX_BYTES)} cap). Open the file in an editor to see the rest.`;
 
 function hasNulBytes(buf: ArrayBuffer): boolean {
   const bytes = new Uint8Array(buf);
@@ -72,59 +73,63 @@ export async function getDiff(
 
   if (kind === "untracked") {
     const { binary, size } = await isUntrackedBinary(repoPath, filePath);
-    if (binary) {
-      return { ...base, isBinary: true };
-    }
-    if (size > MAX_BYTES) {
+    if (binary) return { ...base, isBinary: true };
+    if (size > MAX_BYTES)
       return {
         ...base,
         tooLarge: true,
         truncatedNote: `This untracked file is ${fmtSize(size)}; the diff is not shown here.`,
       };
-    }
+    // Same streaming byte/line caps as tracked diffs: a small file with
+    // hundreds of thousands of short lines must not flood the browser.
     const r = await runGit(
       repoPath,
       ["diff", "--no-index", "--no-color", "--", "/dev/null", filePath],
-      {
-        readOnly: true,
-        timeoutMs: 20000,
-      },
+      { maxBytes: MAX_BYTES, maxLines: MAX_LINES, timeoutMs: 20000 },
     );
-    // git diff --no-index exits 1 when files differ; that is expected.
-    const diff = r.stdout;
-    const { added, removed } = countDiffStats(diff);
-    return { ...base, diff, added, removed };
+    if (!r.ok && r.cause === "truncated") {
+      const { added, removed } = countDiffStats(r.stdout);
+      return {
+        ...base,
+        diff: r.stdout,
+        added,
+        removed,
+        truncated: true,
+        truncatedNote: TRUNCATED_NOTE,
+      };
+    }
+    // `git diff --no-index` exits 1 when files differ; anything else failed.
+    if (!r.ok && !(r.cause === "git" && r.code === 1))
+      throw gitErrorFrom("Reading the file's diff", ["diff"], r);
+    const { added, removed } = countDiffStats(r.stdout);
+    return { ...base, diff: r.stdout, added, removed };
   }
 
   // Tracked: probe binary + stats with numstat.
-  const nsArgs = staged
-    ? ["diff", "--cached", "--numstat", "-z", "--", filePath]
-    : ["diff", "--numstat", "-z", "--", filePath];
-  const ns = await runGit(repoPath, nsArgs, {
-    readOnly: true,
-    timeoutMs: 20000,
-  });
+  const ns = await runGit(
+    repoPath,
+    staged
+      ? ["diff", "--cached", "--numstat", "-z", "--", filePath]
+      : ["diff", "--numstat", "-z", "--", filePath],
+    { readOnly: true, timeoutMs: 20000 },
+  );
+  ensureOk("Reading diff stats", ["diff"], ns);
 
   let added = 0;
   let removed = 0;
   for (const rec of ns.stdout.split("\0")) {
     if (!rec) continue;
     const [a, d] = rec.split("\t");
-    if (a === "-" && d === "-") {
-      base.isBinary = true;
-    }
+    if (a === "-" && d === "-") base.isBinary = true;
     added += parseInt(a ?? "0", 10) || 0;
     removed += parseInt(d ?? "0", 10) || 0;
   }
-
-  if (base.isBinary) {
-    return { ...base };
-  }
+  if (base.isBinary) return { ...base };
 
   // Early skip: added+removed undercounts total diff lines (it excludes
   // context), so if it already exceeds the cap the full diff certainly will.
   // Avoid spawning git diff for a diff we know we won't render.
-  if (added + removed > MAX_LINES) {
+  if (added + removed > MAX_LINES)
     return {
       ...base,
       added,
@@ -133,39 +138,33 @@ export async function getDiff(
       truncated: true,
       truncatedNote: `Diff has ${added + removed} changed lines; preview skipped. Open the file in an editor to see the changes.`,
     };
-  }
-
-  const args = staged
-    ? [
-        "diff",
-        "--cached",
-        "--no-ext-diff",
-        "--no-color",
-        "--unified=3",
-        "--",
-        filePath,
-      ]
-    : ["diff", "--no-ext-diff", "--no-color", "--unified=3", "--", filePath];
 
   // Stream the diff and stop at the byte/line budget so a multi-hundred-MB diff
   // can never be buffered into memory before truncation.
-  const r = await runGitCapped(repoPath, args, {
-    maxBytes: MAX_BYTES,
-    maxLines: MAX_LINES,
-    timeoutMs: 30000,
-  });
-  let diff = r.stdout;
-
-  if (r.truncated) {
+  const r = await runGit(
+    repoPath,
+    staged
+      ? [
+          "diff",
+          "--cached",
+          "--no-ext-diff",
+          "--no-color",
+          "--unified=3",
+          "--",
+          filePath,
+        ]
+      : ["diff", "--no-ext-diff", "--no-color", "--unified=3", "--", filePath],
+    { maxBytes: MAX_BYTES, maxLines: MAX_LINES, timeoutMs: 30000 },
+  );
+  if (!r.ok && r.cause === "truncated")
     return {
       ...base,
-      diff,
+      diff: r.stdout,
       added,
       removed,
       truncated: true,
-      truncatedNote: `Diff truncated to the first ${MAX_LINES} lines (${fmtSize(MAX_BYTES)} cap). Open the file in an editor to see the rest.`,
+      truncatedNote: TRUNCATED_NOTE,
     };
-  }
-
-  return { ...base, diff, added, removed };
+  ensureOk("Reading the diff", ["diff"], r);
+  return { ...base, diff: r.stdout, added, removed };
 }

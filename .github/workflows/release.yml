@@ -39,6 +39,9 @@ jobs:
       - name: Type check
         run: bun run check
 
+      - name: Type check (tsc)
+        run: bunx tsc --noEmit
+
       - name: Unit & integration tests
         run: bun test
 
@@ -51,12 +54,39 @@ jobs:
       - name: Build no-runtime program (AOT, ~3 MB, needs Bun on host)
         run: bun run build:server:noruntime
 
+      - name: Smoke test compiled binaries before publishing
+        run: |
+          # Self-contained server must boot and answer its health endpoint.
+          PORT=4318
+          GIT_CLIENT_HOST=127.0.0.1 GIT_CLIENT_PORT=$PORT ./release/git-client-server --no-open > /tmp/gc-release.log 2>&1 &
+          SRV=$!
+          for i in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
+          done
+          if ! curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+            echo "Server did not become healthy. Log:"; cat /tmp/gc-release.log
+            kill "$SRV" || true
+            exit 1
+          fi
+          kill "$SRV"
+          # The no-runtime program must load and report its version.
+          bun --aot-program-file ./release/git-client-program --version
+
       - name: Stage release assets with platform suffix
         run: |
           mkdir -p /tmp/assets
           cp release/git-client-server   /tmp/assets/git-client-server-linux-x64
           cp release/git-client-program  /tmp/assets/git-client-program-linux-x64
           ls -lh /tmp/assets
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd /tmp/assets
+          sha256sum git-client-server-linux-x64 git-client-program-linux-x64 > SHA256SUMS
+          cat SHA256SUMS
 
       - name: Compute next release tag (YYYY-MM-DD-VX, X increments per day)
         id: tag
@@ -75,6 +105,8 @@ jobs:
           echo "Next release tag: ${TAG}"
 
       - name: Write release notes
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           STANDALONE=$(stat -c %s /tmp/assets/git-client-server-linux-x64)
           PROGRAM=$(stat -c %s /tmp/assets/git-client-program-linux-x64)
@@ -89,6 +121,13 @@ jobs:
             echo "| --- | --- | --- | --- |"
             echo "| \`git-client-server-linux-x64\`   | Linux x64 | ${STANDALONE_MB} MB | Self-contained AOT binary (no JIT, no runtime). Run directly: \`./git-client-server-linux-x64\` |"
             echo "| \`git-client-program-linux-x64\`  | Linux x64 | ${PROGRAM_MB} MB  | AOT program module (no JIT) — requires Bun 1.5+ on the host: \`bun --aot-program-file git-client-program-linux-x64\` |"
+            echo "| \`SHA256SUMS\`  | all | — | Checksums for both binaries. Verify downloads with \`sha256sum -c SHA256SUMS\` |"
+            echo
+            echo "Checksums:"
+            echo
+            echo '```'
+            cat /tmp/assets/SHA256SUMS
+            echo '```'
           } > /tmp/notes.md
           cat /tmp/notes.md
 
@@ -102,4 +141,5 @@ jobs:
             --notes-file /tmp/notes.md \
             $([ "${{ inputs.prerelease }}" = "true" ] && echo "--prerelease") \
             /tmp/assets/git-client-server-linux-x64 \
-            /tmp/assets/git-client-program-linux-x64
+            /tmp/assets/git-client-program-linux-x64 \
+            /tmp/assets/SHA256SUMS

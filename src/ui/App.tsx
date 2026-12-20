@@ -3,6 +3,7 @@ import type { DiffResult, FileChange, RepoStatus } from "../shared/types";
 import {
   clone as apiClone,
   commit as apiCommit,
+  fetchRemote as apiFetch,
   getDiff,
   getStatus,
   openRepo as apiOpenRepo,
@@ -45,7 +46,8 @@ export function App() {
   const [selected, setSelected] = useState<FileChange | null>(null);
   const [diff, setDiff] = useState<DiffResult | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
+  /** Operation-specific label while an operation runs (null = idle). */
+  const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastData | null>(null);
   const [showClone, setShowClone] = useState(false);
   const [showOpenBrowser, setShowOpenBrowser] = useState(false);
@@ -58,21 +60,29 @@ export function App() {
     setToast({ kind, message, id: Date.now() });
   }, []);
 
+  /** Apply a fresh status; returns the selection resolved against it (or null).
+   *  When the selection disappears, the visible diff is dropped and the diff
+   *  sequence is bumped so an outstanding request cannot repopulate it. */
   const applyStatus = useCallback(
-    (next: RepoStatus, prevSelected: FileChange | null) => {
+    (next: RepoStatus, prevSelected: FileChange | null): FileChange | null => {
       setStatus(next);
       if (!next.open) {
         setSelected(null);
         setDiff(null);
-        return;
+        diffSeq.current++;
+        return null;
       }
       const keep = resolveSelected(
         next.files,
         prevSelected?.path ?? null,
         prevSelected?.section === "staged",
       );
-      if (keep) setSelected(keep);
-      else setSelected(null);
+      setSelected(keep);
+      if (!keep) {
+        setDiff(null);
+        diffSeq.current++;
+      }
+      return keep;
     },
     [],
   );
@@ -80,7 +90,9 @@ export function App() {
   const loadDiff = useCallback(
     (file: FileChange | null) => {
       if (!file) {
+        diffSeq.current++; // invalidate in-flight requests
         setDiff(null);
+        setDiffLoading(false);
         return;
       }
       const seq = ++diffSeq.current;
@@ -104,15 +116,8 @@ export function App() {
   const refresh = useCallback(async () => {
     try {
       const next = await getStatus();
-      applyStatus(next, selected);
-      if (next.open && selected)
-        loadDiff(
-          resolveSelected(
-            next.files,
-            selected.path,
-            selected.section === "staged",
-          ),
-        );
+      const keep = applyStatus(next, selected);
+      if (next.open && selected) loadDiff(keep);
     } catch (e) {
       showToast("error", (e as Error).message ?? "Could not refresh status.");
     }
@@ -124,19 +129,27 @@ export function App() {
   }, []);
 
   const runOp = useCallback(
-    async (fn: () => Promise<RepoStatus>, successMsg?: string) => {
-      setBusy(true);
+    async (
+      fn: () => Promise<RepoStatus>,
+      opLabel: string,
+      successMsg?: string,
+    ) => {
+      setBusy(opLabel);
       try {
         const next = await fn();
-        applyStatus(next, selected);
+        // Resolve the selection against the NEW status and reload its diff:
+        // after stage/unstage/commit a file can move between sections, so the
+        // previously displayed diff would otherwise be stale.
+        const keep = applyStatus(next, selected);
+        if (next.open) loadDiff(keep);
         if (successMsg) showToast("success", successMsg);
       } catch (e) {
         showToast("error", (e as Error).message ?? "Operation failed.");
       } finally {
-        setBusy(false);
+        setBusy(null);
       }
     },
-    [applyStatus, selected, showToast],
+    [applyStatus, selected, loadDiff, showToast],
   );
 
   const onSelectFile = useCallback(
@@ -153,10 +166,15 @@ export function App() {
       if (file.section === "staged") {
         runOp(
           () => unstageFile(file.path, file.oldPath),
+          "Unstaging…",
           `Unstaged ${file.path}`,
         );
       } else {
-        runOp(() => stageFile(file.path, file.oldPath), `Staged ${file.path}`);
+        runOp(
+          () => stageFile(file.path, file.oldPath),
+          "Staging…",
+          `Staged ${file.path}`,
+        );
       }
     },
     [busy, runOp],
@@ -165,25 +183,30 @@ export function App() {
   const onCommit = useCallback(
     (message: string) => {
       if (busy) return;
-      runOp(() => apiCommit(message), "Committed.");
+      runOp(() => apiCommit(message), "Committing changes…", "Committed.");
     },
     [busy, runOp],
   );
 
   const onPull = useCallback(() => {
     if (busy) return;
-    runOp(() => apiPull(), "Pulled.");
+    runOp(() => apiPull(), "Pulling changes…", "Pulled.");
   }, [busy, runOp]);
 
   const onPush = useCallback(() => {
     if (busy) return;
-    runOp(() => apiPush(), "Pushed.");
+    runOp(() => apiPush(), "Pushing commits…", "Pushed.");
+  }, [busy, runOp]);
+
+  const onFetch = useCallback(() => {
+    if (busy) return;
+    runOp(() => apiFetch(), "Fetching changes…", "Fetched.");
   }, [busy, runOp]);
 
   const onOpenPicked = useCallback(
     (path: string) => {
       setShowOpenBrowser(false);
-      runOp(() => apiOpenRepo(path));
+      runOp(() => apiOpenRepo(path), "Opening repository…");
     },
     [runOp],
   );
@@ -191,7 +214,11 @@ export function App() {
   const onClone = useCallback(
     (url: string, destination: string) => {
       setShowClone(false);
-      runOp(() => apiClone(url, destination), "Repository cloned.");
+      runOp(
+        () => apiClone(url, destination),
+        "Cloning repository…",
+        "Repository cloned.",
+      );
     },
     [runOp],
   );
@@ -208,8 +235,11 @@ export function App() {
         }
         push={status?.push ?? { allowed: false }}
         pull={status?.pull ?? { allowed: false }}
-        busy={busy}
+        busy={busy !== null}
+        busyLabel={busy}
+        canFetch={(status?.remotes.length ?? 0) > 0}
         onRefresh={refresh}
+        onFetch={onFetch}
         onPull={onPull}
         onPush={onPush}
         onOpen={() => {
@@ -231,7 +261,7 @@ export function App() {
           <ChangesPanel
             files={status.files}
             selectedId={selected?.id ?? null}
-            busy={busy}
+            busy={busy !== null}
             onSelect={onSelectFile}
             onToggle={onToggle}
           />
@@ -244,7 +274,7 @@ export function App() {
           <CommitArea
             stagedCount={status.stagedCount}
             branch={status.branch}
-            busy={busy}
+            busy={busy !== null}
             onCommit={onCommit}
           />
         </main>

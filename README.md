@@ -12,8 +12,10 @@ with a recent `git` and a browser.
 
 - **Stage / unstage** individual files, **commit** staged changes only.
 - **Diff** viewer with binary detection and a size cap (~2 MB / 2000 lines).
-- **Push** (guarded to the remote's default branch only) and **pull** (`--ff-only`,
-  blocked while the tree is dirty).
+- **Fetch** to update remote-tracking refs, **push** (guarded to the remote's
+  default branch — resolved by fetch, never guessed, so an unknown default
+  branch blocks push) and **pull** (`--ff-only`, blocked while the tree is
+  dirty).
 - **Clone** over `https://`, `ssh://`, `git://`, `file://`, and `git@`/`scp`-style URLs.
 - **Open** an existing repository via a folder picker (`kdialog` → `zenity` →
   in-app browser fallback).
@@ -109,6 +111,7 @@ Other scripts:
 ```sh
 bun run check        # type check (bun check)
 bun run lint         # alias of bun check
+bun run fmt:check    # verify formatting
 bun test             # unit + integration tests
 bun run start        # run the server in dev mode (no AOT)
 bun run release      # build + build:server
@@ -137,8 +140,13 @@ end-to-end integration suite that drives the real API against real git
 repositories.
 
 CI (`.github/workflows/ci.yml`) runs on `ubuntu-latest` with pinned Bun
-1.5.x: type check, lint, tests, UI build, AOT server build, a smoke test of the
-compiled binary, and uploads the artifact.
+1.5.x: type checks (`bun check` and `tsc`), a formatting check, tests, UI
+build, AOT server build, a smoke test of the compiled binary, and uploads the
+artifact.
+
+The manual Release workflow (`.github/workflows/release.yml`) repeats the
+type checks and tests, smoke-tests both compiled binaries, and publishes a
+`SHA256SUMS` file alongside the release assets.
 
 ## Not in scope
 
