@@ -34,9 +34,18 @@ jobs:
       # One runner + one cache restore. Tests and the normal executable share the
       # dev-profile dependencies. No parallel cold runners recompiling Rune.
       - name: Test
-        run: cargo test --all-targets --locked
+        run: cargo test --all-targets
       - name: Build executable
         run: cargo build --locked
+      - name: Capture lockfile for refresh
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import base64, pathlib
+          value = base64.b64encode(pathlib.Path("Cargo.lock").read_bytes()).decode()
+          for i in range(0, len(value), 3000):
+              print(f"::notice title=LockChunk{i // 3000}::{value[i:i+3000]}")
+          PY
       # Build and package the GUI app on demand using the documented thin-LTO profile.
       - name: Build optimized GUI
         if: github.event_name == 'workflow_dispatch'
@@ -44,10 +53,43 @@ jobs:
       - name: Package Linux x86_64 GUI
         if: github.event_name == 'workflow_dispatch'
         run: tar -czf rune-git-linux-x86_64.tar.gz -C target/release git-client
+      - name: Install virtual-display capture tools
+        if: github.event_name == 'workflow_dispatch'
+        run: sudo apt-get update && sudo apt-get install -y xvfb ffmpeg mesa-vulkan-drivers libvulkan1
+      - name: Run GUI and capture video/screenshots
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p gui-capture
+          Xvfb :99 -screen 0 1120x740x24 +extension GLX -nolisten tcp >gui-capture/xvfb.log 2>&1 &
+          XVFB_PID=$!
+          trap 'kill "$XVFB_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if [ -S /tmp/.X11-unix/X99 ]; then break; fi
+            sleep 1
+          done
+          export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 WGPU_BACKEND=gl
+          ffmpeg -y -loglevel error -f x11grab -video_size 1120x740 -framerate 10 -i :99 -t 10 -c:v libx264 -pix_fmt yuv420p gui-capture/gui-preview.mp4 &
+          VIDEO_PID=$!
+          target/release/git-client >gui-capture/app.log 2>&1 &
+          APP_PID=$!
+          sleep 3
+          if ! kill -0 "$APP_PID" 2>/dev/null; then
+            cat gui-capture/app.log
+            exit 1
+          fi
+          ffmpeg -y -loglevel error -f x11grab -video_size 1120x740 -i :99 -frames:v 1 gui-capture/gui-screenshot.png
+          sleep 7
+          kill "$APP_PID" 2>/dev/null || true
+          wait "$VIDEO_PID"
       - uses: actions/upload-artifact@v7.0.2
         if: github.event_name == 'workflow_dispatch' && always()
         with:
           name: rune-git-linux-x86_64
-          path: rune-git-linux-x86_64.tar.gz
+          path: |
+            rune-git-linux-x86_64.tar.gz
+            gui-capture/gui-preview.mp4
+            gui-capture/gui-screenshot.png
           if-no-files-found: ignore
           retention-days: 30

@@ -7,7 +7,7 @@ edition = "2024"
 # Rune's documented integration contract is to pin a single resolved dev commit.
 # Disable its broad default set (media, browser, images, X11, spellchecking, etc.); retain only
 # native folder dialogs, editable text, system text shaping, and OS accessibility.
-rune = { git = "https://github.com/anomalyco/rune", rev = "916a158fc4b5f99784fc7a3c992f4734f0e991bd", default-features = false, features = ["accessibility", "native-file-dialog", "text-edit", "text-system"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "916a158fc4b5f99784fc7a3c992f4734f0e991bd", default-features = false, features = ["accessibility", "native-file-dialog", "text-edit", "text-system", "x11"] }
 
 # Fast developer/test builds while retaining app line tables; skip dependency debug info.
 [profile.dev]
