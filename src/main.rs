@@ -4,7 +4,7 @@ use rune::{AppSpec,Cx,El,col,row,el,text,text_input,TextEdit};
 use rune::tok::{self,type_};
 #[derive(Default)] struct State { repo:Option<std::path::PathBuf>, branch:String, files:Vec<git::File>, selected:Option<usize>, diff:String, message:TextEdit, notice:String }
 fn refresh(s:&mut State){ if let Some(p)=&s.repo { match git::status(p){Ok((b,f))=>{s.branch=b;s.files=f;s.notice="Repository refreshed".into()},Err(e)=>s.notice=e} } }
-fn view(s:&State,cx:&mut Cx<State>)->El { let t=tok::theme(true); let button=|label:&'static str, action:fn(&mut State,&mut rune::Tx)| el().key(label).role("button").label(label).focusable(true).padding(9.0).radius(6.0).fill(t.card).child(text(label).color(t.text)).on_press(action);
+fn view(s:&State,_cx:&mut Cx<State>)->El { let t=tok::theme(true); let button=|label:&'static str, action:fn(&mut State,&mut rune::Tx)| el().key(label).role("button").label(label).focusable(true).padding(9.0).radius(6.0).fill(t.card).child(text(label).color(t.text)).on_press(action);
  let top=row().w_full().h(52.0).gap(12.0).padding(12.0).fill(t.card).child(text("◈  Rune Git").font(type_::TITLE).color(t.text));
  let mut top=top; if let Some(p)=&s.repo {top=top.child(text(p.file_name().unwrap_or_default().to_string_lossy().as_ref()).color(t.text)).child(text(&s.branch).color(t.text_secondary));}
  let top=top.child(el().w_full()).child(button("Open repository",open));
@@ -18,7 +18,7 @@ fn view(s:&State,cx:&mut Cx<State>)->El { let t=tok::theme(true); let button=|la
 }
 fn open(s:&mut State,tx:&mut rune::Tx){let opts=rune::FileDialogOptions{title:"Open Git repository".into(),..Default::default()};tx.open_folder(opts,|s,p|{if let Some(p)=p{match git::status(&p){Ok((b,f))=>{s.repo=Some(p);s.branch=b;s.files=f;s.notice="Repository opened".into()},Err(e)=>s.notice=e}}});}
 fn stage(s:&mut State,_:&mut rune::Tx){if let (Some(p),Some(i))=(&s.repo,s.selected){if let Some(f)=s.files.get(i){let result=if f.staged{git::unstage(p,f)}else{git::stage(p,f)};s.notice=result.err().unwrap_or_else(||"Index updated".into());refresh(s)}}}
-fn commit(s:&mut State,_:&mut rune::Tx){if let Some(p)=&s.repo{s.notice=git::commit(p,s.message.text()).unwrap_or_else(|e|e);refresh(s)}}
+fn commit(s:&mut State,_:&mut rune::Tx){if let Some(p)=&s.repo{s.notice=git::commit(p,&s.message.text).unwrap_or_else(|e|e);refresh(s)}}
 fn pull(s:&mut State,_:&mut rune::Tx){if let Some(p)=&s.repo{s.notice=git::pull(p).unwrap_or_else(|e|e);refresh(s)}}
 fn push(s:&mut State,_:&mut rune::Tx){if let Some(p)=&s.repo{s.notice=git::push(p).unwrap_or_else(|e|e);refresh(s)}}
 fn main(){rune::run(AppSpec::new("Rune Git",(1120.0,740.0),State::default,view));}
