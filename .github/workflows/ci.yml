@@ -52,6 +52,9 @@ jobs:
       - name: Package Linux x86_64 binary
         if: github.event_name == 'workflow_dispatch'
         run: tar -czf rune-git-linux-x86_64.tar.gz -C target/release git-client
+      - name: Build developer headless tools
+        if: github.event_name == 'workflow_dispatch'
+        run: cargo build --features ci-headless
       - name: Render headless snapshot
         if: github.event_name == 'workflow_dispatch'
         run: target/debug/git-client --snap target/rune-git.png

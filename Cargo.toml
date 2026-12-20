@@ -3,9 +3,15 @@ name = "git-client"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Keep developer-only headless CLI flags out of the shipped binary; enable only for CI snapshots.
+ci-headless = ["rune/devtools"]
+
 [dependencies]
 # Rune's documented integration contract is to pin a single resolved dev commit.
-rune = { git = "https://github.com/anomalyco/rune", rev = "916a158fc4b5f99784fc7a3c992f4734f0e991bd" }
+# Disable its broad default set (media, browser, images, X11, spellchecking, etc.); retain only
+# native folder dialogs, editable text, system text shaping, and OS accessibility.
+rune = { git = "https://github.com/anomalyco/rune", rev = "916a158fc4b5f99784fc7a3c992f4734f0e991bd", default-features = false, features = ["accessibility", "native-file-dialog", "text-edit", "text-system"] }
 
 [profile.release]
 opt-level = 3

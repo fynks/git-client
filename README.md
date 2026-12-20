@@ -13,7 +13,7 @@ cargo run -- --snap target/rune-git.png
 cargo run -- --tree
 ```
 
-Rune is pinned to upstream dev commit `916a158fc4b5f99784fc7a3c992f4734f0e991bd`, as required by Rune's documented integration guidance. No additional Rust dependencies are introduced. The optimized release profile enables level-3 optimization, thin LTO, one codegen unit, and symbol stripping.
+Rune is pinned to upstream dev commit `916a158fc4b5f99784fc7a3c992f4734f0e991bd`, as required by Rune's documented integration guidance. Rune's broad default feature set is disabled; the app opts into only native folder dialogs, editable/system text, and accessibility. Headless CLI tooling is an opt-in `ci-headless` feature so it does not inflate normal app builds. No additional Rust dependencies are introduced. The optimized release profile enables level-3 optimization, thin LTO, one codegen unit, and symbol stripping.
 
 GitHub Actions caches Cargo build artifacts and runs the test suite plus the normal executable build on `ubuntu-latest`. Both use Cargo's dev profile so the binary build reuses the test compilation outputs; redundant check/Clippy/release builds are omitted from each push. Manually dispatch the `CI` workflow to build an optimized Linux x86_64 binary artifact (available for 30 days) and run Rune's opt-in headless snapshot/tree checks. Download the `rune-git-linux-x86_64` artifact from that workflow run, extract it, and run `./git-client`.
 
