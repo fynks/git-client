@@ -1,5 +1,13 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { CloseIcon } from "./Icons";
+
+/** Stack of open modals. Only the topmost reacts to Escape and traps Tab, so a
+ *  modal opened from another modal (folder picker over the clone dialog) closes
+ *  one layer at a time instead of both at once. */
+const modalStack: symbol[] = [];
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function Modal({
   title,
@@ -10,17 +18,73 @@ export function Modal({
   onClose: () => void;
   children: ReactNode;
 }) {
+  const idRef = useRef<symbol | null>(null);
+  if (idRef.current === null) idRef.current = Symbol("modal");
+  const id = idRef.current;
+  const elRef = useRef<HTMLDivElement>(null);
+
+  // Capture the invoking element during render — before the dialog's own
+  // autofocus moves focus — so closing can hand focus back to it.
+  const restoreRef = useRef<HTMLElement | null | undefined>(undefined);
+  if (restoreRef.current === undefined && typeof document !== "undefined") {
+    restoreRef.current = document.activeElement as HTMLElement | null;
+  }
+
+  // Register in the stack, move focus into the dialog, restore it on close.
+  useEffect(() => {
+    modalStack.push(id);
+    const el = elRef.current;
+    const active = document.activeElement as HTMLElement | null;
+    // Respect a control that already took focus (e.g. an `autoFocus` input);
+    // otherwise start at the first control in the dialog body.
+    if (el && (!active || !el.contains(active))) {
+      const nodes = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE));
+      const body = el.querySelector(".modal-body");
+      const target = nodes.find((n) => body?.contains(n)) ?? nodes[0];
+      target?.focus();
+    }
+    const restoreTo = restoreRef.current;
+    return () => {
+      const at = modalStack.indexOf(id);
+      if (at !== -1) modalStack.splice(at, 1);
+      if (restoreTo?.isConnected) restoreTo.focus();
+    };
+  }, [id]);
+
+  // Escape closes only the top modal; Tab cycles focus inside it.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (modalStack[modalStack.length - 1] !== id) return;
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const el = elRef.current;
+      if (!el) return;
+      const nodes = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE));
+      if (nodes.length === 0) return;
+      const first = nodes[0]!;
+      const last = nodes[nodes.length - 1]!;
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (active === first || !el.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !el.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [id, onClose]);
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
+        ref={elRef}
         className="modal"
         role="dialog"
         aria-modal="true"

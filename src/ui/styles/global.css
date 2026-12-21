@@ -103,6 +103,11 @@ a {
   border-radius: var(--radius-sm);
 }
 
+::selection {
+  background: rgba(76, 141, 255, 0.35);
+  color: var(--text);
+}
+
 .app {
   display: flex;
   flex-direction: column;
@@ -261,6 +266,11 @@ a {
   opacity: 0.45;
   cursor: not-allowed;
 }
+/* Press feedback: buttons dim slightly on :active (the transition list
+   already includes filter, so the dimming animates). */
+.btn:active:not(:disabled) {
+  filter: brightness(0.92);
+}
 
 .icon-btn {
   display: inline-flex;
@@ -290,6 +300,11 @@ a {
 .icon-btn.primary:hover:not(:disabled) {
   background: rgba(76, 141, 255, 0.12);
   border-color: rgba(76, 141, 255, 0.35);
+}
+.icon-btn:active:not(:disabled) {
+  /* One step darker than the hover fill, so a press is felt. */
+  background: var(--surface-3);
+  border-color: var(--border);
 }
 .icon-btn.icon-only {
   padding: 0;
@@ -404,12 +419,12 @@ a {
   gap: 10px;
 }
 
-/* ============================== Changes panel ============================== */
+/* ============================== Changes panel ==============================
+   Shared left rail: section heads and file rows both start their content at
+   12px, put icons in an 18px box, and use an 8px gap — so the chevron, the
+   status badge, the section titles and the file names all line up in columns. */
 .changes-section + .changes-section {
   border-top: 1px solid var(--border);
-}
-.changes-section {
-  border-bottom: 1px solid var(--border);
 }
 
 .section-head {
@@ -425,9 +440,16 @@ a {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.7px;
+  transition:
+    background var(--speed),
+    color var(--speed);
 }
 .section-head:hover {
   color: var(--text-dim);
+  background: var(--surface-2);
+}
+.section-head:active {
+  background: var(--surface-3);
 }
 .section-title {
   color: var(--text);
@@ -445,11 +467,19 @@ a {
   border-radius: var(--radius-pill);
   color: var(--text-dim);
   font-size: 11px;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
 }
+/* Fixed 18px box so the (14px) chevron is centred on the same axis as the
+   status badges in the rows below, and rotates around its own centre. */
 .chevron {
-  transition: transform var(--speed);
+  flex: 0 0 auto;
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  transition: transform var(--speed);
   color: var(--muted);
 }
 .chevron.open {
@@ -460,7 +490,7 @@ a {
 }
 .empty-hint {
   color: var(--muted);
-  padding: 4px 14px 12px;
+  padding: 4px 12px 10px;
   margin: 0;
   font-size: 12.5px;
 }
@@ -468,9 +498,13 @@ a {
 .file-row {
   display: flex;
   align-items: center;
-  gap: 9px;
-  height: 36px;
-  padding: 0 10px 0 12px;
+  gap: 8px;
+  min-height: 36px;
+  /* 2px accent border + 10px padding = the same 12px rail as section heads;
+     12px on the right lines the row action up with the section count.
+     2px top/bottom keeps two-line rows at exactly 36px while letting
+     three-line rows (renames) grow instead of clipping. */
+  padding: 2px 12px 2px 10px;
   border-left: 2px solid transparent;
   cursor: pointer;
   user-select: none;
@@ -518,6 +552,7 @@ a {
   border-radius: 4px;
   font-size: 11px;
   font-weight: 700;
+  line-height: 1;
   font-family: var(--font-mono);
   background: var(--surface-2);
   color: var(--muted);
@@ -575,6 +610,12 @@ a {
   opacity: 0.3;
   cursor: not-allowed;
 }
+/* Touch devices have no hover: keep the stage/unstage action visible. */
+@media (hover: none) {
+  .row-action {
+    opacity: 1;
+  }
+}
 
 /* ============================== Diff viewer ============================== */
 .diff-header {
@@ -601,8 +642,32 @@ a {
 .diff-tags {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex: 0 0 auto;
+}
+/* Quiet "copy path" affordance in the diff header. */
+.diff-copy {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  transition:
+    background var(--speed),
+    border-color var(--speed),
+    color var(--speed);
+}
+.diff-copy:hover {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+.diff-copy:active {
+  background: var(--surface-3);
 }
 .diff-context {
   color: var(--muted);
@@ -714,10 +779,21 @@ a {
   border-radius: 50%;
   animation: spin 0.7s linear infinite;
 }
+/* A slow spin for icons that indicate a running operation (e.g. refresh). */
+.spin-slow {
+  animation: spin 1.1s linear infinite;
+}
 @keyframes spin {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* Quiet splash while the first status request is in flight. */
+.boot-splash {
+  flex: 1;
+  display: grid;
+  place-items: center;
 }
 
 /* Centered empty state for a clean working tree. */
@@ -1022,6 +1098,14 @@ a {
   box-shadow: var(--shadow-2);
   border: 1px solid var(--border-strong);
   animation: toast-in 180ms ease-out;
+  /* Click to dismiss early. */
+  cursor: pointer;
+  max-width: calc(100vw - 48px);
+}
+.toast span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .toast-success {
   background: #16301f;

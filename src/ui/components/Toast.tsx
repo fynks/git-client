@@ -26,6 +26,8 @@ export function Toast({
       className={`toast toast-${toast.kind}`}
       role="status"
       aria-live="polite"
+      title="Click to dismiss"
+      onClick={onDismiss}
     >
       {toast.kind === "success" ? (
         <CheckCircleIcon width={16} height={16} />

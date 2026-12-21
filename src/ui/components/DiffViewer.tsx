@@ -1,5 +1,5 @@
 import type { DiffResult, FileChange } from "../../shared/types";
-import { CheckCircleIcon } from "./Icons";
+import { CheckCircleIcon, CopyPathIcon } from "./Icons";
 
 interface DiffRow {
   type: "add" | "del" | "context" | "hunk" | "header";
@@ -49,6 +49,8 @@ interface DiffViewerProps {
   selected: FileChange | null;
   loading: boolean;
   fileCount?: number;
+  /** Copy the selected file's path to the clipboard (with a toast). */
+  onCopyPath?: (path: string) => void;
 }
 
 export function DiffViewer({
@@ -56,6 +58,7 @@ export function DiffViewer({
   selected,
   loading,
   fileCount = 0,
+  onCopyPath,
 }: DiffViewerProps) {
   if (loading) {
     return (
@@ -130,6 +133,14 @@ export function DiffViewer({
               <span className="minus">−{diff.removed}</span>
             </span>
           )}
+          <button
+            className="diff-copy"
+            aria-label="Copy file path"
+            title="Copy file path"
+            onClick={() => onCopyPath?.(selected.path)}
+          >
+            <CopyPathIcon width={14} height={14} />
+          </button>
         </span>
       </div>
 
@@ -151,17 +162,24 @@ export function DiffViewer({
               This file is too large to preview. {diff.truncatedNote}
             </div>
           )}
-          <div className="diff-body">
-            {parseDiff(diff.diff).map((row, i) => (
-              <div key={i} className={`diff-row ${row.type}`}>
-                <span className="gutter">
-                  <span className="ln-old">{row.oldNo ?? ""}</span>
-                  <span className="ln-new">{row.newNo ?? ""}</span>
-                </span>
-                <span className="code">{row.text || " "}</span>
-              </div>
-            ))}
-          </div>
+          {diff.diff.trim() ? (
+            <div className="diff-body">
+              {parseDiff(diff.diff).map((row, i) => (
+                <div key={i} className={`diff-row ${row.type}`}>
+                  <span className="gutter">
+                    <span className="ln-old">{row.oldNo ?? ""}</span>
+                    <span className="ln-new">{row.newNo ?? ""}</span>
+                  </span>
+                  <span className="code">{row.text || " "}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            !diff.truncated &&
+            !diff.tooLarge && (
+              <div className="diff-empty">No textual changes to display.</div>
+            )
+          )}
         </>
       )}
     </div>
