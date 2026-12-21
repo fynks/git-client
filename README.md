@@ -151,11 +151,3 @@ artifact.
 The manual Release workflow (`.github/workflows/release.yml`) repeats the
 type checks and tests, smoke-tests both compiled binaries, and publishes a
 `SHA256SUMS` file alongside the release assets.
-
-## Not in scope
-
-This is deliberately small. It does **not** include: branch graphs, history
-exploration, PR management, GitHub integration, conflict resolution, rebase,
-stash, cherry-pick, submodules, hooks, a terminal, an editor, plugins,
-multi-repository views, settings beyond the last repository, telemetry, or
-auto-update.
