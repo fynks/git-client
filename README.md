@@ -19,6 +19,8 @@ with a recent `git` and a browser.
 - **Clone** over `https://`, `ssh://`, `git://`, `file://`, and `git@`/`scp`-style URLs.
 - **Open** an existing repository via a folder picker (`kdialog` → `zenity` →
   in-app browser fallback).
+- **Auto-refresh**: the status re-reads itself when the window regains focus,
+  so commits made in a terminal show up without clicking refresh.
 - Single-instance: a second launch hands off to the running instance.
 
 ## Architecture
@@ -34,7 +36,9 @@ with a recent `git` and a browser.
 
 - **Backend**: `src/server/` — Hono app, git execution, status parser, diff,
   security, preferences, folder picker, static asset serving.
-- **UI**: `src/ui/` — plain React + CSS variables, no component library.
+- **UI**: `src/ui/` — plain React + CSS variables, no component library. Icons
+  are [Lucide](https://lucide.dev) components imported by name, so the bundler
+  ships only the icons the app actually renders.
 - **Shared**: `src/shared/types.ts` — types shared across the HTTP boundary.
 
 The git CLI is always invoked as an **argument array** (`Bun.spawn([...])`),

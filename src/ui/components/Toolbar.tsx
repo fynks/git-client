@@ -126,7 +126,7 @@ export function Toolbar(props: ToolbarProps) {
           aria-label="Refresh"
           title={busy ? (props.busyLabel ?? "Working…") : "Refresh"}
         >
-          <RefreshIcon />
+          <RefreshIcon className={busy ? "spin-slow" : undefined} />
         </button>
         <button
           className="icon-btn"

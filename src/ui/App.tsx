@@ -52,6 +52,8 @@ export function App() {
   const [showClone, setShowClone] = useState(false);
   const [showOpenBrowser, setShowOpenBrowser] = useState(false);
   const [openParent, setOpenParent] = useState("");
+  /** True once the first status request settled (success or failure). */
+  const [booted, setBooted] = useState(false);
 
   const diffSeq = useRef(0);
   const home = typeof process !== "undefined" ? (process.env.HOME ?? "") : "";
@@ -123,10 +125,45 @@ export function App() {
     }
   }, [applyStatus, selected, loadDiff, showToast]);
 
+  // Always call the latest refresh/busy values from event handlers.
+  const refreshRef = useRef(refresh);
+  const busyRef = useRef(busy);
   useEffect(() => {
-    refresh();
+    refreshRef.current = refresh;
+  }, [refresh]);
+  useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
+
+  useEffect(() => {
+    refresh().finally(() => setBooted(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** Re-read the status when the window regains focus, so changes made
+   *  outside the app (a terminal commit, an editor save) appear without a
+   *  manual refresh. Skipped while an operation runs and rate-limited, since
+   *  `focus` and `visibilitychange` often fire together. */
+  useEffect(() => {
+    if (!status?.open) return;
+    let last = 0;
+    const maybeRefresh = () => {
+      if (busyRef.current) return;
+      const now = Date.now();
+      if (now - last < 1000) return;
+      last = now;
+      void refreshRef.current();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") maybeRefresh();
+    };
+    window.addEventListener("focus", maybeRefresh);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", maybeRefresh);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [status?.open]);
 
   const runOp = useCallback(
     async (
@@ -223,8 +260,23 @@ export function App() {
     [runOp],
   );
 
+  const copyPath = useCallback(
+    (path: string) => {
+      navigator.clipboard
+        .writeText(path)
+        .then(() => showToast("success", "Path copied."))
+        .catch(() => showToast("error", "Could not copy the path."));
+    },
+    [showToast],
+  );
+
   const repoName = status?.repoPath ? basename(status.repoPath) : null;
   const openParentDir = status?.repoPath ?? home ?? "";
+
+  // Keep the browser tab's title in step with the open repository.
+  useEffect(() => {
+    document.title = repoName ? `${repoName} — Git Client` : "Git Client";
+  }, [repoName]);
 
   return (
     <div className="app">
@@ -270,6 +322,7 @@ export function App() {
             selected={selected}
             loading={diffLoading}
             fileCount={status.files.length}
+            onCopyPath={copyPath}
           />
           <CommitArea
             stagedCount={status.stagedCount}
@@ -278,7 +331,7 @@ export function App() {
             onCommit={onCommit}
           />
         </main>
-      ) : (
+      ) : booted ? (
         !status?.error && (
           <Welcome
             onOpen={() => {
@@ -288,6 +341,14 @@ export function App() {
             onClone={() => setShowClone(true)}
           />
         )
+      ) : (
+        <div
+          className="boot-splash"
+          role="status"
+          aria-label="Loading repository status"
+        >
+          <span className="spinner" aria-hidden="true" />
+        </div>
       )}
 
       {showOpenBrowser && (

@@ -3,9 +3,9 @@ import {
   CloneIcon,
   CommitIcon,
   DiffIcon,
-  FolderIcon,
   LogoIcon,
-  SyncIcon,
+  OpenIcon,
+  SyncAltIcon,
 } from "./Icons";
 
 export function Welcome({
@@ -32,7 +32,7 @@ export function Welcome({
             onClick={onOpen}
             aria-label="Open Repository"
           >
-            <FolderIcon />
+            <OpenIcon />
             <span>Open Repository</span>
           </button>
           <button
@@ -54,7 +54,7 @@ export function Welcome({
             Stage &amp; commit
           </span>
           <span className="capability">
-            <SyncIcon width={15} height={15} />
+            <SyncAltIcon width={15} height={15} />
             Pull / push, guarded
           </span>
           <span className="capability">

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { listFs } from "../api";
 import type { FsEntry } from "../../shared/types";
-import { FolderIcon } from "./Icons";
+import { FolderIcon, WarningIcon } from "./Icons";
 import { Modal } from "./Modal";
 
 interface FolderBrowserProps {
@@ -48,7 +48,8 @@ export function FolderBrowser({
           <span>{path}</span>
         </div>
         {error && (
-          <div className="error-banner">
+          <div className="error-banner" role="alert">
+            <WarningIcon width={16} height={16} />
             <span>{error}</span>
           </div>
         )}
@@ -82,10 +83,16 @@ export function FolderBrowser({
         <div className="fb-manual">
           <input
             type="text"
-            placeholder="Paste a path…"
+            placeholder="Paste a path… (Enter to select)"
             value={manual}
             aria-label="Manual path"
             onChange={(e) => setManual(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                onSelect(manual.trim() || path);
+              }
+            }}
           />
         </div>
         <div className="fb-actions">
