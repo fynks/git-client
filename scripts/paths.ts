@@ -9,4 +9,3 @@ export const CACHE = join(ROOT, ".cache");
 export const ENTRY = join(ROOT, "src/server/index.ts");
 /** The ScriptC executable this project builds. */
 export const BINARY = join(RELEASE, "git-client-server");
-export const COMPARISON = join(ROOT, "comparison");

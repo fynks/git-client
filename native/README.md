@@ -63,14 +63,12 @@ is patched at run time, and the executable has no dependency on this folder.
 
 ## How it was checked
 
-- `test/http/pipelining.ts`: raw TCP writes on one connection (three and ten
-  requests in one packet, requests spaced apart, a batch after an idle period,
-  a body followed by more requests, and an unauthorised request in a batch).
-  It passes against the original Bun executable and against this one.
-- The HTTP and browser suites, and the 3,000-request memory
-  check, run again with the patched runtime.
-- `curl --http1.1` with several URLs on one connection, as curl pipelines
-  them.
+- the browser suite (`bun run test:browser`) drives the real UI in Chromium,
+  which keeps its connections alive and puts many requests on each one: if the
+  patch were missing, the page would stall on its second request.
+- `curl --http1.1` with several URLs on one connection, as curl pipelines them:
+  `curl --http1.1 -s -o /dev/null -w '%{http_code} ' URL URL URL` answers all
+  three, not just the first.
 
 ### If the compiler refuses the pack
 

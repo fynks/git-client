@@ -1,4 +1,4 @@
-// Remove everything the build creates. Dependencies and benchmark results stay.
+// Remove everything the build creates. Dependencies stay.
 import { rmSync } from "node:fs";
 import { CACHE, DIST, GENERATED, RELEASE } from "./paths.ts";
 

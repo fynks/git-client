@@ -2,12 +2,12 @@
 
 A local Git GUI for the desktop: review changes, stage and commit, fetch, pull and push, all in the browser, with Git doing the work. The server is one native Linux executable — compiled with [ScriptC](https://scriptc.dev), no Node.js or Bun inside it — that serves a React UI on `127.0.0.1` and exits when the last tab closes.
 
-Installing it on EndeavourOS is one page: [`packaging/INSTALL.md`](packaging/INSTALL.md). [The comparison](comparison/executive-summary.md) explains why this build was chosen over the Bun one this repository started with, with the measurements that decided it.
+Installing it on EndeavourOS is one page: [`packaging/INSTALL.md`](packaging/INSTALL.md). [`comparison.md`](comparison.md) compares this build with the Bun one the repository started with, measured the same day, the same way.
 
 ## Requirements
 
 - **To run:** Linux x64 with glibc 2.29 or newer, Git 2.30 or newer, and a browser. Nothing else: the executable links only to libc, libm, libdl and libpthread.
-- **To build:** [Bun](https://bun.sh) 1.5 or newer (tooling only — it never runs the server), Node.js 26 (the reference the native code is compared against), and about 1.4 GB of disk space. ScriptC, TypeScript, Vite and the linker (zig) are pinned packages, so no C compiler is needed.
+- **To build:** [Bun](https://bun.sh) 1.5 or newer (tooling only — it never runs the server) and about 1.4 GB of disk space. ScriptC, TypeScript, Vite and the linker (zig) are pinned packages, so no C compiler is needed.
 
 ## Build and run
 
@@ -127,4 +127,4 @@ One thing is a patch rather than a replacement: ScriptC 0.6.0 answers only the f
 
 ## The Bun implementation
 
-This repository began as a Bun program. It was removed at the author's request, and this build took its place at the root of the checkout. Its measurements are still in [`comparison/`](comparison/detailed-report.md) — that folder was written while both versions were here and explains every difference found between them — and the code itself is in the git history, up to the commit before this one.
+This repository began as a Bun program, compiled ahead of time with `bun build --compile --aot`. It was removed at the author's request and this build took its place; [`comparison.md`](comparison.md) is the one document that compares the two, and the Bun code is in the git history, up to the commit before this one.

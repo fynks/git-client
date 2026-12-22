@@ -72,12 +72,11 @@ in `journalctl --user -u git-client.service`.
 
 ## What to expect on this machine
 
-Measured on the reference machine and in the comparison (see
-[`comparison/detailed-report.md`](../comparison/detailed-report.md)):
+The executable is small, starts immediately and holds little memory while it
+waits; [`comparison.md`](../comparison.md) has the measurements, next to the Bun
+build it replaced.
 
-- about 5.7 MiB resident while idle, versus 24.8 MiB for the Bun build it replaced
 - no CPU use while idle: the UI does not poll, and no request is in flight
-- the first page arrives in about 4 ms, and the executable starts in about 3 ms
 - Git does the work. On a 7200 rpm disk a `git status` of a 500-file repository
   is dominated by the disk, not by this program.
 
