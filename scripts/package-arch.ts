@@ -1,17 +1,18 @@
-// Build the Arch Linux binary package (git-client-<version>-x86_64.pkg.tar.zst)
-// from the already-built executable and the files in packaging/. This is the
-// system-wide counterpart of `bun run package` (a user tarball): it installs
-// to /usr/bin, /usr/share/applications and the hicolor icon theme, and ships
-// the optional user systemd service. Needs `tar` and `zstd` on PATH.
+// Build the Arch Linux binary package
+// (git-client-<version>-<pkgrel>-x86_64.pkg.tar.zst) from the already-built
+// executable and the files in packaging/. This is the system-wide counterpart
+// of `bun run package` (a user tarball): it installs to /usr/bin,
+// /usr/share/applications and the hicolor icon theme, and ships the optional
+// user systemd service. Needs `tar`, `bsdtar` and `zstd` on PATH.
 // Run `bun run build` first; `bun run release` runs this after `package`.
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -22,15 +23,20 @@ import { CACHE, BINARY, RELEASE, ROOT } from "./paths.ts";
 const version = execFileSync(BINARY, ["--version"], {
   encoding: "utf8",
 }).trim();
-const name = `git-client-${version}-x86_64`;
+// Keep in sync with pkgrel in packaging/arch/PKGBUILD.
+const pkgrel = "1";
+const fullVersion = `${version}-${pkgrel}`;
+const name = `git-client-${fullVersion}-x86_64`;
 const output = join(RELEASE, `${name}.pkg.tar.zst`);
 const staging = join(CACHE, "arch-pkg", name);
+let installedSize = 0;
 rmSync(staging, { recursive: true, force: true });
 
 const place = (source: string, target: string, mode: number): void => {
   mkdirSync(join(staging, target, ".."), { recursive: true });
   copyFileSync(source, join(staging, target));
   chmodSync(join(staging, target), mode);
+  installedSize += statSync(source).size;
 };
 
 const pkg = (rel: string) => join(ROOT, "packaging", rel);
@@ -77,57 +83,57 @@ place(
 );
 place(pkg("INSTALL.md"), "usr/share/doc/git-client/INSTALL.md", 0o644);
 
+// .PKGINFO uses the singular key names, and pkgver includes the pkgrel.
 writeFileSync(
   join(staging, ".PKGINFO"),
   [
     "pkgname = git-client",
-    `pkgver = ${version}`,
+    "pkgbase = git-client",
+    "xdata = pkgtype=pkg",
+    `pkgver = ${fullVersion}`,
     "pkgdesc = Local native Git GUI: a ScriptC-compiled server serving a browser UI",
     "url = https://github.com/fynks/git-client",
-    "builddate = " + Math.floor(Date.now() / 1000).toString(),
+    `builddate = ${Math.floor(Date.now() / 1000)}`,
+    "packager = fynks",
+    `size = ${installedSize}`,
     "arch = x86_64",
     "license = custom",
-    "depends = git",
-    "optdepends = kdialog: native folder dialog in the web UI",
-    "optdepends = zenity: fallback folder dialog in the web UI",
+    "depend = git",
+    "optdepend = kdialog: native folder dialog in the web UI",
+    "optdepend = zenity: fallback folder dialog in the web UI",
     "provides = git-client",
-    "conflicts = git-client-bin",
+    "conflict = git-client-bin",
     "",
   ].join("\n"),
 );
 
-// .MTREE: the checksums makepkg/pacman verify on install. Root-owned, as a
-// system package must be; tar below is created with --owner=0 --group=0.
-const mtree: string[] = [];
-const entries: { path: string; file: string }[] = [];
-const collect = (dir: string): void => {
-  for (const name2 of execFileSync("find", [dir, "-mindepth", "1"], {
-    encoding: "utf8",
-  })
-    .trim()
-    .split("\n")) {
-    if (name2)
-      entries.push({ path: name2.slice(staging.length + 1), file: name2 });
-  }
-};
-collect(staging);
-entries.sort((a, b) => a.path.localeCompare(b.path));
-const now = Math.floor(Date.now() / 1000);
-for (const { path, file } of entries) {
-  const stat = statSync(file);
-  mtree.push(`./${path.split("/").map(encodeURIComponent).join("/")}`);
-  mtree.push(`time=${now}`);
-  mtree.push(`uid=0`);
-  mtree.push(`gid=0`);
-  if (stat.isFile()) {
-    mtree.push(`size=${stat.size}`);
-    mtree.push(
-      `checksum=sha256:${createHash("sha256").update(readFileSync(file)).digest("hex")}`,
-    );
-  }
-}
-writeFileSync(join(staging, ".MTREE"), mtree.join("\n") + "\n");
+// .MTREE: gzip-compressed mtree manifest generated the same way makepkg does,
+// with root ownership and checksums pacman verifies on install.
+const topLevel = readdirSync(staging)
+  .filter((entry) => entry !== ".MTREE")
+  .sort();
+execFileSync(
+  "bsdtar",
+  [
+    "-czf",
+    join(staging, ".MTREE"),
+    "--format=mtree",
+    "--options=!all,use-set,type,uid,gid,mode,time,size,sha256,link",
+    "--uid",
+    "0",
+    "--gid",
+    "0",
+    "--exclude",
+    ".MTREE",
+    "-C",
+    staging,
+    ...topLevel,
+  ],
+  { stdio: "inherit" },
+);
 
+// Archive entries must live at the root of the tarball (no "./" prefix), or
+// libalpm cannot find .PKGINFO. Root-owned, as a system package must be.
 const plain = join(CACHE, "arch-pkg", `${name}.tar`);
 mkdirSync(RELEASE, { recursive: true });
 execFileSync(
@@ -142,7 +148,7 @@ execFileSync(
     plain,
     "--directory",
     staging,
-    ".",
+    ...readdirSync(staging).sort(),
   ],
   { stdio: "inherit" },
 );
@@ -168,7 +174,7 @@ try {
     );
   } catch {
     throw new Error(
-      "`zstd` is not installed and Python's zstandard module is missing. Install one (pacman -S zstd / apt install zstd) and re-run `bun run package:arch`.",
+      "`zstd` is not installed and Python's zstandard module is missing. Install one (pacman -S zstd / apt install zstandard zstd) and re-run `bun run package:arch`.",
     );
   }
 }

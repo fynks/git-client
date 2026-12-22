@@ -93,7 +93,7 @@ The program never reads or writes your global Git configuration and never touche
 | `bun run build:server`  | Only the executable; `patch:runtime` is part of it                                |
 | `bun run patch:runtime` | Apply the pipelining fix to the runtime pack, on its own                          |
 | `bun run package`       | Pack `release/*.tar.gz` and `release/SHA256SUMS`                                  |
-| `bun run package:arch`  | Build the Arch Linux package `release/*-x86_64.pkg.tar.zst` (needs `zstd`)        |
+| `bun run package:arch`  | Build the Arch Linux package `release/*-x86_64.pkg.tar.zst` (needs `bsdtar`, `zstd`) |
 | `bun run icons`         | Regenerate every PNG icon from `src/ui/public/favicon.svg`                        |
 | `bun run release`       | Install, check, build, test and pack                                              |
 | `bun run clean`         | Delete everything the build creates                                               |

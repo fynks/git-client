@@ -3,7 +3,7 @@
 #         makepkg -f          (rebuild the package from the tarball)
 #
 # The release workflow also publishes a ready-made
-# git-client-<version>-x86_64.pkg.tar.zst built from the same inputs, so a
+# git-client-<version>-<pkgrel>-x86_64.pkg.tar.zst built from the same inputs, so a
 # binary install never needs makepkg. Verify any download with the release's
 # SHA256SUMS. This PKGBUILD pulls the *latest* release tarball, so its
 # checksum is intentionally SKIP: pin pkgver and sha256sums together when

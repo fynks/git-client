@@ -26,7 +26,7 @@ Every release ships a binary Arch package. It installs the executable to
 service — no unpacking, no desktop-entry fiddling:
 
 ```sh
-sudo pacman -U git-client-0.1.0-x86_64.pkg.tar.zst   # from the release page
+sudo pacman -U git-client-0.1.0-1-x86_64.pkg.tar.zst   # from the release page
 ```
 
 Check the download first with `sha256sum -c SHA256SUMS` (the release page

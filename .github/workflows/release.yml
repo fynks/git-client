@@ -82,7 +82,7 @@ jobs:
 
       - name: Build the Arch Linux package (KDE/KDE-menu ready)
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq zstd
+          sudo apt-get update -qq && sudo apt-get install -y -qq zstd libarchive-tools
           bun run package:arch
 
       - name: Stage release assets with platform suffix
