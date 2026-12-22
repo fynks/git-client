@@ -37,6 +37,12 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
 
+      - name: Restore patched ScriptC runtime
+        uses: actions/cache@v4
+        with:
+          path: node_modules/@scriptc/runtime-linux-x64-gnu
+          key: scriptc-runtime-${{ hashFiles('bun.lock', 'scripts/runtime-patch.ts') }}
+
       - name: Type check, and ask ScriptC whether everything can be compiled
         run: bun run check
 
@@ -81,9 +87,7 @@ jobs:
         run: bun run package
 
       - name: Build the Arch Linux package (KDE/KDE-menu ready)
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq zstd libarchive-tools
-          bun run package:arch
+        run: bun run package:arch
 
       - name: Stage release assets with platform suffix
         run: |

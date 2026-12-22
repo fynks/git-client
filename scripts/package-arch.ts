@@ -3,21 +3,26 @@
 // executable and the files in packaging/. This is the system-wide counterpart
 // of `bun run package` (a user tarball): it installs to /usr/bin,
 // /usr/share/applications and the hicolor icon theme, and ships the optional
-// user systemd service. Needs `tar`, `bsdtar` and `zstd` on PATH.
-// Run `bun run build` first; `bun run release` runs this after `package`.
+// user systemd service. Needs `tar` and `zstd` on PATH (or Python's
+// zstandard as fallback). Run `bun run build` first; `bun run release` runs
+// this after `package`.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { CACHE, BINARY, RELEASE, ROOT } from "./paths.ts";
 
 const version = execFileSync(BINARY, ["--version"], {
@@ -108,28 +113,40 @@ writeFileSync(
 );
 
 // .MTREE: gzip-compressed mtree manifest generated the same way makepkg does,
-// with root ownership and checksums pacman verifies on install.
-const topLevel = readdirSync(staging)
-  .filter((entry) => entry !== ".MTREE")
-  .sort();
-execFileSync(
-  "bsdtar",
-  [
-    "-czf",
-    join(staging, ".MTREE"),
-    "--format=mtree",
-    "--options=!all,use-set,type,uid,gid,mode,time,size,sha256,link",
-    "--uid",
-    "0",
-    "--gid",
-    "0",
-    "--exclude",
-    ".MTREE",
-    "-C",
-    staging,
-    ...topLevel,
-  ],
-  { stdio: "inherit" },
+// with root ownership and checksums pacman verifies on install. Generated in
+// JS so CI does not need libarchive-tools (and its slow apt-get update).
+const mtree = (dir: string, rel: string): string[] => {
+  const full = join(dir, rel);
+  const st = lstatSync(full);
+  const mode = (st.mode & 0o777).toString(8).padStart(4, "0");
+  const time = (st.mtimeMs / 1000).toFixed(9);
+  const common = `uid=0 gid=0 mode=${mode} time=${time}`;
+  if (st.isDirectory())
+    return [
+      `./${rel} type=dir ${common}`,
+      ...readdirSync(full)
+        .sort()
+        .flatMap((entry) => mtree(dir, `${rel}/${entry}`)),
+    ];
+  if (st.isSymbolicLink())
+    return [
+      `./${rel} type=link ${common} link=${readlinkSync(full)}`,
+    ];
+  const hash = createHash("sha256").update(readFileSync(full)).digest("hex");
+  return [
+    `./${rel} type=file ${common} size=${st.size} sha256digest=${hash}`,
+  ];
+};
+const manifest = [
+  "#mtree",
+  ...readdirSync(staging)
+    .filter((entry) => entry !== ".MTREE")
+    .sort()
+    .flatMap((entry) => mtree(staging, entry)),
+].join("\n");
+writeFileSync(
+  join(staging, ".MTREE"),
+  gzipSync(Buffer.from(`${manifest}\n`)),
 );
 
 // Archive entries must live at the root of the tarball (no "./" prefix), or

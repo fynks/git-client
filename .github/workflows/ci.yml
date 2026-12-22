@@ -32,6 +32,12 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
 
+      - name: Restore patched ScriptC runtime
+        uses: actions/cache@v4
+        with:
+          path: node_modules/@scriptc/runtime-linux-x64-gnu
+          key: scriptc-runtime-${{ hashFiles('bun.lock', 'scripts/runtime-patch.ts') }}
+
       - name: Type check and ScriptC coverage
         run: bun run check
 
