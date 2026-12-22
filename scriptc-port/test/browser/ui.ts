@@ -253,4 +253,40 @@ suite("UI in Chromium", () => {
       [],
     );
   });
+
+  // Last, because it ends a server: the one it opens for this test.
+  test("the dashboard shows the server and stops it", async () => {
+    const health = await server.api<{ features?: string[] }>(
+      "GET",
+      "/api/health",
+    );
+    if (!health.features?.includes("server-info")) return;
+    await using other = await Server.start();
+    const [, value = ""] = other.cookie.split("=");
+    // Cookies are keyed by host and ignore the port, so this replaces the
+    // session of the server the other tests use.
+    await page.setCookie({
+      name: "git_client_session",
+      value,
+      url: other.origin,
+      httpOnly: true,
+      sameSite: "Strict",
+    });
+    await page.goto(`${other.origin}/`);
+    await see("Open a repository");
+    await page.locator('.toolbar button[aria-label="Server"]').click();
+    await see("Uptime");
+    await see("127.0.0.1");
+    await see("resident");
+    // Two steps, so a stray click cannot stop the server.
+    await page.locator(".server-actions .danger-ghost").click();
+    await see("Stop the server?");
+    await page.locator(".server-actions .danger").click();
+    await see("Server stopped");
+    const exit = await Promise.race([
+      other.exit,
+      new Promise<null>((r) => setTimeout(() => r(null), 5000)),
+    ]);
+    assert.equal(exit?.code, 0, "the executable exited cleanly");
+  });
 });

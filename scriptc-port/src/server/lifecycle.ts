@@ -38,6 +38,8 @@ export interface Presence {
   bye(id: string): void;
   /** Tabs currently open. */
   count(): number;
+  /** Stop on purpose, from the page's dashboard: takes the exit path at once. */
+  stop(reason: string): void;
 }
 
 function environmentNumber(name: string, fallback: number): number {
@@ -102,6 +104,7 @@ export function createPresence(
 
   return {
     touch,
+    stop: (reason: string) => fire(reason),
     count: () => tabs.size,
     hello(id: string): void {
       if (!id) return;
@@ -125,5 +128,11 @@ export function createPresence(
 
 /** A presence that never exits anything: what the tests and dev mode use. */
 export function noPresence(): Presence {
-  return { touch: () => {}, hello: () => {}, bye: () => {}, count: () => 0 };
+  return {
+    touch: () => {},
+    hello: () => {},
+    bye: () => {},
+    stop: () => {},
+    count: () => 0,
+  };
 }

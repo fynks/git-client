@@ -324,7 +324,9 @@ async function main(): Promise<number> {
   };
   const presence = createPresence({ ...EXIT_DEFAULTS, onExit: shutdown });
   ctx.presence = presence;
-  ctx.features = ["exit-on-close"];
+  // What the shared UI may use: the page may say goodbye (exit-on-close), stop
+  // the server on purpose, and ask it about itself for its dashboard.
+  ctx.features = ["exit-on-close", "shutdown", "server-info"];
 
   const app = buildApp(ctx);
   const portArg = process.env.GIT_CLIENT_PORT

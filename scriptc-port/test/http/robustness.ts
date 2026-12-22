@@ -37,6 +37,10 @@ function raw(port: number, text: string): Promise<string> {
   return promise;
 }
 
+// Three cases below measure memory over thousands of Git calls or a 300 MB
+// file: enough work to need more than the test runner's default five seconds.
+const LONG = 120_000;
+
 suite("malformed requests", () => {
   test("bodies that are not a JSON object count as empty", async () => {
     await using server = await Server.start();
@@ -267,85 +271,97 @@ PATH='${process.env.PATH}' exec git "$@"`,
     assert.deepEqual(server.children(), [], "git was stopped");
   });
 
-  test("memory stays bounded while a huge diff is cut off", async () => {
-    using dir = tempDir();
-    await using server = await Server.start();
-    const line = (c: string) => `${c.repeat(1000)}\n`;
-    const repo = Repo.init(dir.path);
-    execFileSync(
-      "sh",
-      ["-c", `yes '${line("a").trim()}' | head -n 200000 > big`],
-      { cwd: dir.path },
-    );
-    repo.commit("one");
-    // One changed line of 150 MB: numstat says 1 line, the diff is enormous.
-    execFileSync(
-      "sh",
-      ["-c", "head -c 150000000 /dev/zero | tr '\\0' b > big"],
-      { cwd: dir.path },
-    );
-    await server.open(repo);
-    const before = server.peakMemory();
-    const diff = await server.diff("big");
-    assert.ok(diff.truncated || diff.tooLarge || diff.isBinary);
-    const growth = server.peakMemory() - before;
-    assert.ok(growth < 64, `grew by ${growth} MiB`);
-  });
-
-  test("memory does not grow with the number of Git calls", async () => {
-    using dir = tempDir();
-    await using server = await Server.start();
-    const repo = Repo.init(dir.path);
-    repo.write("a", "one\n");
-    repo.commit("one");
-    repo.write("a", "two\n");
-    await server.open(repo);
-    const requests = async (batches: number) => {
-      for (let i = 0; i < batches; i++)
-        await Promise.all([
-          ...Array.from({ length: 5 }, () => server.status()),
-          ...Array.from({ length: 5 }, () => server.diff("a")),
-        ]);
-    };
-    await requests(30);
-    const before = server.peakMemory();
-    await requests(100); // 3000 Git processes
-    const growth = server.peakMemory() - before;
-    assert.ok(growth < 10, `grew by ${growth} MiB`);
-  });
-
-  test("a large file is streamed at the client's pace, not buffered", async () => {
-    using dir = tempDir();
-    const file = join(dir.path, "large.bin");
-    const size = 300 << 20;
-    writeFileSync(file, "");
-    truncateSync(file, size);
-    await using server = await Server.start({
-      env: { GIT_CLIENT_UI_DIR: dir.path },
-    });
-    const before = server.peakMemory();
-    /** Request the file without reading the reply. */
-    const download = () => {
-      const socket = connect(server.port, "127.0.0.1").pause();
-      socket.on("error", () => {});
-      socket.write(
-        `GET /large.bin HTTP/1.1\r\nHost: x\r\nCookie: ${server.cookie}\r\n\r\n`,
+  test(
+    "memory stays bounded while a huge diff is cut off",
+    { timeout: LONG },
+    async () => {
+      using dir = tempDir();
+      await using server = await Server.start();
+      const line = (c: string) => `${c.repeat(1000)}\n`;
+      const repo = Repo.init(dir.path);
+      execFileSync(
+        "sh",
+        ["-c", `yes '${line("a").trim()}' | head -n 200000 > big`],
+        { cwd: dir.path },
       );
-      return socket;
-    };
-    const stalled = [download(), download()];
-    const leaving = download();
-    leaving.resume();
-    await once(leaving, "data");
-    leaving.destroy();
-    await sleep(500);
-    for (const socket of stalled) socket.destroy();
-    // And one that takes all of it.
-    const reply = await server.request("GET", "/large.bin");
-    assert.equal(reply.bytes.length, size);
-    const growth = server.peakMemory() - before;
-    assert.ok(growth < 64, `grew by ${growth} MiB`);
-  });
+      repo.commit("one");
+      // One changed line of 150 MB: numstat says 1 line, the diff is enormous.
+      execFileSync(
+        "sh",
+        ["-c", "head -c 150000000 /dev/zero | tr '\\0' b > big"],
+        { cwd: dir.path },
+      );
+      await server.open(repo);
+      const before = server.peakMemory();
+      const diff = await server.diff("big");
+      assert.ok(diff.truncated || diff.tooLarge || diff.isBinary);
+      const growth = server.peakMemory() - before;
+      assert.ok(growth < 64, `grew by ${growth} MiB`);
+    },
+  );
+
+  test(
+    "memory does not grow with the number of Git calls",
+    { timeout: LONG },
+    async () => {
+      using dir = tempDir();
+      await using server = await Server.start();
+      const repo = Repo.init(dir.path);
+      repo.write("a", "one\n");
+      repo.commit("one");
+      repo.write("a", "two\n");
+      await server.open(repo);
+      const requests = async (batches: number) => {
+        for (let i = 0; i < batches; i++)
+          await Promise.all([
+            ...Array.from({ length: 5 }, () => server.status()),
+            ...Array.from({ length: 5 }, () => server.diff("a")),
+          ]);
+      };
+      await requests(30);
+      const before = server.peakMemory();
+      await requests(100); // 3000 Git processes
+      const growth = server.peakMemory() - before;
+      assert.ok(growth < 10, `grew by ${growth} MiB`);
+    },
+  );
+
+  test(
+    "a large file is streamed at the client's pace, not buffered",
+    { timeout: LONG },
+    async () => {
+      using dir = tempDir();
+      const file = join(dir.path, "large.bin");
+      const size = 300 << 20;
+      writeFileSync(file, "");
+      truncateSync(file, size);
+      await using server = await Server.start({
+        env: { GIT_CLIENT_UI_DIR: dir.path },
+      });
+      const before = server.peakMemory();
+      /** Request the file without reading the reply. */
+      const download = () => {
+        const socket = connect(server.port, "127.0.0.1").pause();
+        socket.on("error", () => {});
+        socket.write(
+          `GET /large.bin HTTP/1.1\r\nHost: x\r\nCookie: ${server.cookie}\r\n\r\n`,
+        );
+        return socket;
+      };
+      const stalled = [download(), download()];
+      const leaving = download();
+      leaving.resume();
+      await once(leaving, "data");
+      leaving.destroy();
+      await sleep(500);
+      for (const socket of stalled) socket.destroy();
+      // And one that takes all of it.
+      const reply = await server.request("GET", "/large.bin");
+      assert.equal(reply.bytes.length, size);
+      const growth = server.peakMemory() - before;
+      assert.ok(growth < 64, `grew by ${growth} MiB`);
+    },
+  );
 
   test("no child processes or sockets are left behind", async () => {
     using dir = tempDir();

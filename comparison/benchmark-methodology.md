@@ -12,9 +12,9 @@ Both programs are the optimized executables they would ship as. No development s
 | Compiler             | Bun 1.5.0                                        | ScriptC 0.6.0, linked with zig 0.17.0               |
 | Build                | `bun run build && bun run build:server`          | `bun run build`                                     |
 | Options              | the project's own (`--compile --aot --minify …`) | `--optimization release --strip --node-islands=off` |
-| Executable (SHA-256) | `199465fb17535c40…`                              | `4da75af1797d860c…`                                 |
+| Executable (SHA-256) | `5ad5ec2ff6e4173d…`                              | `9ff5dd0c33f06516…`                                 |
 
-The checksums belong to the builds that were measured. The port's code has been reformatted since, which changes its checksum but not what it does.
+The checksums belong to the builds that were measured — the run of 22 December 2026, 11:41 to 11:58 UTC. Absolute request rates on this shared virtual machine move by tens of percent from one hour to the next; two runs an hour apart put the original's single-client rate at 20,068 and 14,074. Compare the two columns within a run, which is why the script alternates them, and read the percentages rather than the absolute figures when a result looks surprising.
 
 The UI files inside both are byte for byte the same. Both used the same Git (2.39.5), the same repositories and the same requests.
 

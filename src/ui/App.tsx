@@ -13,6 +13,7 @@ import {
   push as apiPush,
   sendBye,
   stageFile,
+  type Health,
   unstageFile,
 } from "./api";
 import { Toolbar } from "./components/Toolbar";
@@ -23,6 +24,8 @@ import { CommitArea } from "./components/CommitArea";
 import { Toast, type ToastData } from "./components/Toast";
 import { FolderBrowser } from "./components/FolderBrowser";
 import { CloneModal } from "./components/CloneModal";
+import { ServerPanel } from "./components/ServerPanel";
+import { ServerStopped } from "./components/ServerStopped";
 import { WarningIcon } from "./components/Icons";
 
 function basename(p: string): string {
@@ -61,6 +64,11 @@ export function App() {
   const [openParent, setOpenParent] = useState("");
   /** True once the first status request settled (success or failure). */
   const [booted, setBooted] = useState(false);
+  /** What the backend says it can do; null until /api/health answers. */
+  const [health, setHealth] = useState<Health | null>(null);
+  const [showServer, setShowServer] = useState(false);
+  /** The dashboard stopped this server: nothing on the page works any more. */
+  const [serverStopped, setServerStopped] = useState(false);
 
   const diffSeq = useRef(0);
 
@@ -156,8 +164,10 @@ export function App() {
     let leave: (() => void) | null = null;
     let live = true;
     getHealth()
-      .then((health) => {
-        if (!live || !health.features?.includes("exit-on-close")) return;
+      .then((answer) => {
+        if (!live) return;
+        setHealth(answer);
+        if (!answer.features?.includes("exit-on-close")) return;
         void announceTab(client).catch(() => {});
         leave = () => sendBye(client);
         window.addEventListener("pagehide", leave);
@@ -301,6 +311,23 @@ export function App() {
     [showToast],
   );
 
+  /** `r` refreshes, as in every other Git GUI, unless a field or dialog has
+   *  the focus. No modifier keys, so it stays out of the browser's way. */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "r" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (document.querySelector(".modal-backdrop")) return;
+      const target = e.target as HTMLElement | null;
+      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+      if (target?.isContentEditable) return;
+      e.preventDefault();
+      if (!busyRef.current) void refreshRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const serverAvailable = health?.features?.includes("server-info") ?? false;
   const repoName = status?.repoPath ? basename(status.repoPath) : null;
   const openParentDir = status?.repoPath ?? status?.home ?? "";
 
@@ -308,6 +335,8 @@ export function App() {
   useEffect(() => {
     document.title = repoName ? `${repoName} — Git Client` : "Git Client";
   }, [repoName]);
+
+  if (serverStopped) return <ServerStopped />;
 
   return (
     <div className="app">
@@ -330,6 +359,8 @@ export function App() {
           setShowOpenBrowser(true);
         }}
         onClone={() => setShowClone(true)}
+        serverAvailable={serverAvailable}
+        onServer={() => setShowServer(true)}
       />
 
       {status && !status.open && status.error && (
@@ -397,6 +428,17 @@ export function App() {
           }
           onClose={() => setShowClone(false)}
           onClone={onClone}
+        />
+      )}
+
+      {showServer && (
+        <ServerPanel
+          origin={window.location.origin}
+          onClose={() => setShowServer(false)}
+          onStopped={() => {
+            setShowServer(false);
+            setServerStopped(true);
+          }}
         />
       )}
 

@@ -9,6 +9,7 @@ import {
   PullIcon,
   PushIcon,
   RefreshIcon,
+  ServerIcon,
   SyncIcon,
 } from "./Icons";
 
@@ -27,6 +28,9 @@ interface ToolbarProps {
   onPush: () => void;
   onOpen: () => void;
   onClone: () => void;
+  /** The backend has a dashboard the page may open (see /api/health). */
+  serverAvailable: boolean;
+  onServer: () => void;
 }
 
 function branchLabel(branch: BranchInfo): string {
@@ -162,6 +166,21 @@ export function Toolbar(props: ToolbarProps) {
           <PushIcon />
           <span>Push</span>
         </button>
+
+        {props.serverAvailable && (
+          <>
+            <span className="toolbar-divider" aria-hidden="true" />
+            <button
+              className="icon-btn"
+              onClick={props.onServer}
+              aria-label="Server"
+              title="Server: status, limits, and stopping it"
+            >
+              <ServerIcon />
+              <span>Server</span>
+            </button>
+          </>
+        )}
       </div>
     </header>
   );

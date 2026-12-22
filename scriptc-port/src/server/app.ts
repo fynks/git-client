@@ -17,7 +17,14 @@ import {
   withRepoLock,
   type RunResult,
 } from "./git.ts";
-import { plainText, Router, type Context, type Reply } from "./http.ts";
+import {
+  MAX_BODY_BYTES,
+  plainText,
+  Router,
+  SERVER_LIMITS,
+  type Context,
+  type Reply,
+} from "./http.ts";
 import { parseStatus } from "./status-parser.ts";
 import { getDiff } from "./diff.ts";
 import {
@@ -35,7 +42,7 @@ import { openFolderPicker } from "./folder-picker.ts";
 import { serveUi } from "./static.ts";
 import type { Presence } from "./lifecycle.ts";
 import { join } from "node:path";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { APP_VERSION } from "./version.ts";
 
@@ -73,6 +80,21 @@ export interface ServerContext {
   features: readonly string[];
   /** Cached, rarely-changing repository metadata. Invalidated on open/close/clone/pull/fetch. */
   repoMeta: RepoMeta | null;
+}
+
+/** Resident memory of this process, from /proc/self/statm (4 KiB pages). */
+/** When this process started, for the dashboard's uptime. */
+const STARTED_AT = Date.now();
+
+function selfMemoryBytes(): number {
+  try {
+    const pages = Number(
+      readFileSync("/proc/self/statm", "utf8").split(" ")[1],
+    );
+    return pages * 4096;
+  } catch {
+    return 0;
+  }
 }
 
 function welcomeStatus(gitAvailable: boolean, error?: string): RepoStatus {
@@ -614,6 +636,54 @@ export function buildApp(ctx: ServerContext): Router {
     const { client } = await c.req.json();
     ctx.presence.bye(typeof client === "string" ? client : "");
     return apiJson({ ok: true, tabs: ctx.presence.count() });
+  });
+
+  /** The dashboard: what this process is, how long it has been up, what it is
+   *  using, and the limits it applies. Authenticated like everything else. */
+  app.get("/api/server", async (c) => {
+    const guard = mutateGuard(c);
+    if (guard) return guard;
+    return apiJson({
+      ok: true,
+      name: "Git Client (ScriptC)",
+      version: APP_VERSION,
+      pid: process.pid,
+      port: ctx.port,
+      // Measured here rather than through process.uptime(), which ScriptC does
+      // not provide; one subtraction is all it is.
+      uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
+      // Resident set from /proc/self/statm: pages of 4 KiB on x86-64.
+      memoryKiB: Math.round(selfMemoryBytes() / 1024),
+      tabs: ctx.presence.count(),
+      repoPath: ctx.repoPath,
+      host: {
+        localOnly: ctx.localOnly,
+        trustedHosts: [...ctx.allowedHosts],
+        features: ctx.features,
+      },
+      limits: {
+        maxBodyBytes: MAX_BODY_BYTES,
+        maxHeaders: SERVER_LIMITS.maxHeadersCount,
+        headersTimeoutMs: SERVER_LIMITS.headersTimeout,
+        requestTimeoutMs: SERVER_LIMITS.requestTimeout,
+        keepAliveMs: SERVER_LIMITS.keepAliveTimeout,
+      },
+    });
+  });
+
+  /** Stop the server on purpose, from the page's dashboard. The reply goes out
+   *  first: the page needs to know that the stop was accepted, and the exit is
+   *  the same path a closed tab or a signal takes (lock removed, connections
+   *  drained). Refused on a backend whose presence cannot stop it. */
+  app.post("/api/shutdown", async (c) => {
+    const guard = mutateGuard(c);
+    if (guard) return guard;
+    if (!ctx.features.includes("shutdown"))
+      return apiError("This backend cannot be stopped from the page.", 409);
+    // 30 ms: by then the reply is on the wire and the socket is idle, which the
+    // exit path closes before it ends the process.
+    setTimeout(() => ctx.presence.stop("asked to stop from the page"), 30);
+    return apiJson({ ok: true, stopping: true });
   });
 
   app.get("/api/status", async (c) => {

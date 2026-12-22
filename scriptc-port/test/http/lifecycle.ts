@@ -356,7 +356,77 @@ suite("exiting when the browser has gone", () => {
         "GET",
         "/api/health",
       );
-      assert.deepEqual(health.features, ["exit-on-close"]);
+      assert.deepEqual(health.features, [
+        "exit-on-close",
+        "shutdown",
+        "server-info",
+      ]);
+    },
+  );
+
+  test("the dashboard describes the server", { skip: !PORT_ONLY }, async () => {
+    await using server = await Server.start();
+    const info = await server.api<{
+      name: string;
+      pid: number;
+      port: number;
+      uptimeSeconds: number;
+      memoryKiB: number;
+      limits: { maxBodyBytes: number; keepAliveMs: number };
+      host: { localOnly: boolean };
+    }>("GET", "/api/server");
+    assert.equal(info.http, 200);
+    assert.equal(info.port, server.port);
+    assert.equal(info.pid, server.child.pid);
+    assert.equal(info.host.localOnly, true);
+    assert.equal(info.limits.maxBodyBytes, 1024 * 1024);
+    assert.equal(info.limits.keepAliveMs, 5000);
+    assert.ok(info.memoryKiB > 1024, `${info.memoryKiB} KiB`);
+    assert.ok(info.name.includes("Git Client"));
+    // Like everything but /api/health, it needs the session.
+    const anonymous = await server.request("GET", "/api/server", {
+      cookie: null,
+    });
+    assert.equal(anonymous.status, 401);
+  });
+
+  test("the page can stop the server", { skip: !PORT_ONLY }, async () => {
+    await using server = await Server.start();
+    const lock = join(server.home, LOCK);
+    assert.ok(existsSync(lock));
+    const reply = await server.api<{ stopping: boolean }>(
+      "POST",
+      "/api/shutdown",
+    );
+    // The answer arrives before the process goes away: the page has to know
+    // that the stop was accepted.
+    assert.deepEqual([reply.http, reply.stopping], [200, true]);
+    const exit = await Promise.race([
+      server.exit,
+      sleep(4000).then(() => null),
+    ]);
+    assert.ok(exit, "the process exited");
+    assert.equal(exit.code, 0);
+    assert.equal(readIfExists(lock), null, "the lock file is gone");
+  });
+
+  test(
+    "a stop needs the session, and this server's origin",
+    { skip: !PORT_ONLY },
+    async () => {
+      await using server = await Server.start();
+      const anonymous = await server.request("POST", "/api/shutdown", {
+        body: {},
+        cookie: null,
+      });
+      assert.equal(anonymous.status, 401);
+      const foreign = await server.request("POST", "/api/shutdown", {
+        body: {},
+        origin: "http://127.0.0.1:1",
+      });
+      assert.equal(foreign.status, 403);
+      await sleep(200);
+      assert.equal((await server.status()).http, 200, "it is still running");
     },
   );
 

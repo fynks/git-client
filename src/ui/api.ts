@@ -38,6 +38,39 @@ export function getHealth(): Promise<Health> {
   return request<Health>("/api/health");
 }
 
+/** What the dashboard shows. Only a backend that lists `server-info` has it. */
+export interface ServerInfo {
+  ok: boolean;
+  name: string;
+  version: string;
+  pid: number;
+  port: number;
+  uptimeSeconds: number;
+  memoryKiB: number;
+  tabs: number;
+  repoPath: string | null;
+  host: { localOnly: boolean; trustedHosts: string[]; features: string[] };
+  limits: {
+    maxBodyBytes: number;
+    maxHeaders: number;
+    headersTimeoutMs: number;
+    requestTimeoutMs: number;
+    keepAliveMs: number;
+  };
+}
+
+export function getServerInfo(): Promise<ServerInfo> {
+  return request<ServerInfo>("/api/server");
+}
+
+/** Stop the backend on purpose. It answers first, then exits. */
+export function shutdownServer(): Promise<{ ok: boolean; stopping: boolean }> {
+  return request<{ ok: boolean; stopping: boolean }>("/api/shutdown", {
+    method: "POST",
+    body: "{}",
+  });
+}
+
 /** Announce this tab, so the backend knows the app is open. */
 export function announceTab(client: string): Promise<unknown> {
   return request("/api/hello", {

@@ -86,6 +86,9 @@ describe("components", () => {
         onPush={() => {}}
         onOpen={() => {}}
         onClone={() => {}}
+        // A backend without a dashboard (the Bun one) shows no Server button.
+        serverAvailable={false}
+        onServer={() => {}}
       />,
     );
     expect(markup).toContain("git-client");

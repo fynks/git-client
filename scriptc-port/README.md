@@ -49,6 +49,14 @@ A tab that loads the UI registers itself (`POST /api/hello`) and says goodbye wh
 
 The lock file is removed by the exit handler, so a crash leaves at most a lock that names a dead process, which the next start recognises as stale and replaces.
 
+## The dashboard, and stopping the server
+
+**Server** in the toolbar opens a panel that describes the running program: its address (with a copy button), version, pid, uptime, resident memory, open tabs, the open repository, and the request limits it enforces. It reads `GET /api/server`, which, like every endpoint but `/api/health`, needs the session cookie.
+
+The same panel has the one control that ends the program from the page: **Stop server**, behind a second click, calls `POST /api/shutdown` — which also needs this server's own `Origin` — and the server answers `{"ok":true,"stopping":true}` before exiting, so the page learns that the stop was accepted rather than seeing a dropped connection. The exit is the ordinary one: the lock file is removed and the process ends with code 0. The page then shows a "server stopped" screen with the command to start it again.
+
+Both capabilities are advertised in `/api/health` (`server-info`, `shutdown`), and the shared UI shows the button only when they are there, so a backend without them — the Bun build in the parent folder — has no button and no endpoint to call.
+
 Set `GIT_CLIENT_IDLE_EXIT_MS` if you want the server to die on its own after a period without requests (for example after a browser crash that never sent the goodbye). It is off by default because a long session with a static page would otherwise be killed.
 
 ## What the port does for a slow disk and a small machine
@@ -93,7 +101,7 @@ The program never reads or writes your global Git configuration and never touche
 | `bun run clean`             | Delete everything the build creates                                                                                             |
 | `bun run benchmark`         | Compare the two executables. About 15 minutes, or 2 with `-- --quick`; see [the method](../comparison/benchmark-methodology.md) |
 
-Bun runs the build scripts and the tests; it is never the runtime of the server. `bunfig.toml` raises the per-test timeout, because some cases wait out a 5 s Git timeout or a 6 s keep-alive window on purpose. The test files have no `.test` in their names, so `bun test` in the parent folder does not run them.
+Bun runs the build scripts and the tests; it is never the runtime of the server. The test files have no `.test` in their names, so `bun test` in the parent folder does not run them. `bunfig.toml` asks for a two-minute per-test timeout, but Bun ignores it for these files: the three cases that measure memory over thousands of Git calls or a 300 MB file set their own timeout, and the rest finish in the default five seconds.
 
 ## How it differs from the original
 
@@ -109,7 +117,7 @@ The UI, the status parser, the preferences and the shared types are **one copy**
 
 The executable contains the UI. It is built with `--node-islands=off --strip --optimization release`, so the build fails rather than running any part in an embedded Node.js.
 
-Two things are new rather than replaced: the exit protocol described above (`/api/hello`, `/api/bye`, `features: ["exit-on-close"]` in `/api/health`) and a patch to ScriptC's runtime pack that makes it answer several requests on one connection. `native/README.md` explains the patch, how to verify it and how to remove it when a later ScriptC release contains the fix. The React sources gained a small, feature-gated effect for the exit protocol; a Bun build without the feature is left alone.
+Two things are new rather than replaced: the exit protocol and dashboard described above (`/api/hello`, `/api/bye`, `/api/server`, `/api/shutdown`, all announced in `features` in `/api/health`) and a patch to ScriptC's runtime pack that makes it answer several requests on one connection. `native/README.md` explains the patch, how to verify it and how to remove it when a later ScriptC release contains the fix. The React sources gained a small, feature-gated effect for the exit protocol; a Bun build without the feature is left alone.
 
 ## Known limitations
 

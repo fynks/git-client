@@ -6,61 +6,81 @@
 
 **Use the ScriptC executable as the daily driver on the target laptop.**
 
-This reverses the earlier recommendation, and the reason is concrete rather than a matter of taste. The earlier report said to look again "when it is no longer experimental, compiles Hono, and answers all requests on a connection". Two of those three are now settled in practice: the unanswered-requests fault is fixed by a verified patch to ScriptC's runtime pack, and the missing Hono is replaced by an own HTTP layer that passes 139 tests. What remains is the label "experimental", and that is handled by pinning: ScriptC 0.6.0, its runtime pack, TypeScript, Vite and zig are exact versions in `package.json` and `bun.lock`, so a build in six months is the same build.
+This reverses the earlier recommendation, and the reason is concrete rather than a matter of taste. The earlier report said to look again "when it is no longer experimental, compiles Hono, and answers all requests on a connection". Two of those three are now settled in practice: the unanswered-requests fault is fixed by a verified patch to ScriptC's runtime pack, and the missing Hono is replaced by an own HTTP layer that passes 140 tests. What remains is the label "experimental", and that is handled by pinning: ScriptC 0.6.0, its runtime pack, TypeScript, Vite and zig are exact versions in `package.json` and `bun.lock`, so a build in six months is the same build.
 
 On the machine in question — i7-7500U, 8 GB, a spinning disk, EndeavourOS on Wayland — the port also does measurably less disk work per refresh than the Bun build (one Git process instead of two), is 10 times smaller, uses a quarter of the memory and starts in half the time. Those are the user's stated priorities in the stated order, and the port now wins on all of them without giving up a single feature.
 
-The condition attached to the recommendation: upgrade ScriptC only through the workflow in `.github/workflows/scriptc.yml`, which rebuilds, re-applies the runtime patch, runs all 174 tests against the compiled executable, and refuses to publish a binary that links against Node.js. A source upgrade without that run would be the one way to end up with a broken binary.
+The condition attached to the recommendation: upgrade ScriptC only through the workflow in `.github/workflows/scriptc.yml`, which rebuilds, re-applies the runtime patch, runs all 175 tests against the compiled executable, and refuses to publish a binary that links against Node.js. A source upgrade without that run would be the one way to end up with a broken binary.
 
 ## Key figures
 
-Measured on one virtual machine with two CPUs; every figure is from the benchmark in [`benchmark-results.json`](benchmark-results.json) unless this round's tests produced it. Figures marked **new** were measured today while verifying the work; they are single quick runs, not the full benchmark.
+Measured on one virtual machine with two CPUs; every figure below is from the benchmark in [`benchmark-results.json`](benchmark-results.json) unless the tests produced it, and all of them are from the run of 22 December 2026 unless a row says otherwise. They are the same kind of executable that would ship — `--optimization release --strip`, both built on this machine.
 
-|                                                   | Original (Bun) | Port (ScriptC) | Better           |
-| ------------------------------------------------- | -------------: | -------------: | ---------------- |
-| Tests passed (HTTP, security, lifecycle)          |    120 of 139¹ |     139 of 139 | Port             |
-| Tests passed (browser, Chromium)                  |       12 of 12 |       12 of 12 | Same             |
-| Status, 500-file repository                       |         5.3 ms |         4.9 ms | Same in practice |
-| Commit                                            |        15.5 ms |        15.2 ms | Same in practice |
-| Push to a local remote                            |        29.4 ms |        29.5 ms | Same             |
-| Start until the first reply                       |        10.9 ms |         5.3 ms | Port             |
-| First start, program not yet in memory            |        58.7 ms |        16.9 ms | Port             |
-| Memory when idle                                  |       24.9 MiB |        5.6 MiB | Port             |
-| Highest memory in a test session                  |       37.0 MiB |        6.7 MiB | Port             |
-| Executable                                        |        43.3 MB |        4.10 MB | Port             |
-| Executable, compressed                            |        18.7 MB |         2.0 MB | Port             |
-| Small requests per second, one client             |         20,068 |         12,716 | Original         |
-| Server build from scratch                         |          2.0 s |        19.0 s² | Original         |
-| Packages needed to build                          |         133 MB |       1,235 MB | Original         |
-| Git processes per refresh, repository with remote |              2 |      **1 new** | Port             |
-| Git processes to open a diff                      |              4 |      **3 new** | Port             |
-| SIGTERM until the process is gone                 |     1.5 ms new |     0.5 ms new | Port             |
-| Last tab's goodbye until gone, no grace           |  no such thing |      10 ms new | Port             |
-| Idle kept-alive connection closed after           |  never (12 s+) |  **6.0 s new** | Either³          |
+|                                                   | Original (Bun) | Port (ScriptC) | Better   |
+| ------------------------------------------------- | -------------: | -------------: | -------- |
+| Tests passed (HTTP, security, lifecycle)          |    118 of 140¹ |     140 of 140 | Port     |
+| Tests passed (browser, Chromium)                  |      11 of 13⁴ |       13 of 13 | Port     |
+| Status, 500-file repository                       |         4.3 ms |         2.8 ms | Port     |
+| Commit, ten files                                 |        15.2 ms |         8.8 ms | Port     |
+| Push to a local remote                            |        30.8 ms |        26.7 ms | Port     |
+| Start until the first reply                       |        10.6 ms |         3.9 ms | Port     |
+| First start, program not yet in memory            |        55.9 ms |        15.4 ms | Port     |
+| Memory when idle                                  |       24.8 MiB |        5.7 MiB | Port     |
+| Highest memory in a test session                  |       38.1 MiB |        7.0 MiB | Port     |
+| Executable                                        |        43.3 MB |        4.12 MB | Port     |
+| Executable, compressed (gzip)                     |        18.2 MB |        1.99 MB | Port     |
+| Small requests per second, one client             |         14,074 |         12,816 | Original |
+| Small requests per second, ten clients            |         42,549 |         67,185 | Port     |
+| Server build from scratch                         |          2.0 s |        19.0 s² | Original |
+| Packages needed to build                          |        126 MiB |       1.29 GiB | Original |
+| Git processes per refresh, repository with remote |              2 |              1 | Port     |
+| Git processes to open a diff                      |              4 |              3 | Port     |
+| SIGTERM until the process is gone                 |         2.0 ms |         0.6 ms | Port     |
+| Last tab's goodbye until gone, no grace           |  no such thing |          10 ms | Port     |
+| Idle kept-alive connection closed after           |  never (12 s+) |          6.0 s | Either³  |
 
-¹ The other 19 cases test features only the port has — the exit protocol, trusted hosts, its caching — and skip when the suite runs against the Bun executable. Nothing fails.
+¹ The other 22 cases test features only the port has — the exit protocol, the dashboard and its stop endpoint, trusted hosts, its caching and its request limits — and skip when the suite runs against the Bun executable. Nothing fails.
 
 ² A cached build is 3–6 s; the 19 s figure is the first build, including the runtime pack patch.
 
 ³ A bound on idle connections is a security and resource property, not a speed one: 5 s by default, `GIT_CLIENT_KEEP_ALIVE_MS` to change it.
 
-Across 44 combinations of repository and Git operation, the port was measurably faster in 12, by 2 to 7%, and never measurably slower. In milliseconds that is at most 2.4, and usually less than 0.5.
+⁴ Two of the thirteen have nothing to exercise on a backend without the exit protocol or the dashboard, and return early there; the eleven real ones pass.
+
+Single-client request rates move by tens of percent between runs on this shared virtual machine — an earlier run today put the original at 20,068 and the port at 12,716 — so compare the two columns within one run, not across runs. Everything above is from the run of 22 December 2026 between 11:41 and 11:58, made with the executable this revision ships.
+
+Across 44 combinations of repository and Git operation, the port was measurably faster in 37 — by 5% to 70% — and never measurably slower. Git processes tell the same story in 38 of the 44: a commit on ten files runs three processes instead of six and takes 8.8 ms instead of 15.2, a status runs one instead of two, a diff three instead of four.
 
 ## What this round changed
 
 Every row is implemented, compiled and covered by a test against the compiled executable; none is a plan.
 
-| Area                   | What was done                                                                                                                                                                                                              | Evidence                                       |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| Host and Origin policy | Expected origins derive from configuration: loopback names at this server's own port, plus `GIT_CLIENT_TRUSTED_HOSTS`. A foreign name is refused even with a valid cookie and a matching Origin                            | 21 security tests; 9 of them new               |
-| Request limits         | 1 MiB JSON bodies (413), 100 header fields (431), 10 s to send the head, 30 s per request, 5 s idle keep-alive, all configurable                                                                                           | 6 limit tests, each with the exact status      |
-| Pipelining             | A verified patch to ScriptC's runtime pack; the build applies it, proving the source hash before and the object hash after                                                                                                 | 6 raw-TCP cases pass on the native binary      |
-| Lifecycle              | `POST /api/hello`, `POST /api/bye` (sendBeacon), grace period, multiple tabs, cancellation by any request, opt-in idle exit, lock cleanup, drain of in-flight replies                                                      | 8 new lifecycle tests plus a Chromium test     |
-| Disk and filesystem    | One `git status` per refresh (work-tree root and remote list cached), path-limited diff status, no status before a commit, `withFileTypes` listings, one `stat` per UI file, immutable hashed assets, streamed large files | 3 new tests that count Git processes           |
-| Shared frontend        | One copy of `src/ui` and `src/shared` for both builds; `scriptc-port/vite.config.ts` builds the same sources to a byte-identical `dist`                                                                                    | `diff -r` of both `dist/` folders is empty     |
-| The executable         | `--node-islands=off`, `--strip`, `--optimization release`, exact pins, `bun.lock`, SHA-256 for every artifact                                                                                                              | `ldd` shows libc, libm, libdl, libpthread only |
-| CI                     | A dedicated workflow that builds, patches, tests (HTTP, unit, dual, browser), checks the binary for Node.js, packages and uploads it                                                                                       | `.github/workflows/scriptc.yml`                |
-| Benchmarks             | Disk reads per snapshot, shutdown timings (with and without the exit protocol), and a machine label that says whether the run was virtual                                                                                  | `benchmark/` — scripts only, no new runs       |
+| Area                   | What was done                                                                                                                                                                                                                                                                                                                                                 | Evidence                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Host and Origin policy | Expected origins derive from configuration: loopback names at this server's own port, plus `GIT_CLIENT_TRUSTED_HOSTS`. A foreign name is refused even with a valid cookie and a matching Origin                                                                                                                                                               | 21 security tests; 9 of them new                                             |
+| Request limits         | 1 MiB JSON bodies (413), 100 header fields (431), 10 s to send the head, 30 s per request, 5 s idle keep-alive, all configurable                                                                                                                                                                                                                              | 6 limit tests, each with the exact status                                    |
+| Pipelining             | A verified patch to ScriptC's runtime pack; the build applies it, proving the source hash before and the object hash after                                                                                                                                                                                                                                    | 6 raw-TCP cases pass on the native binary                                    |
+| Lifecycle              | `POST /api/hello`, `POST /api/bye` (sendBeacon), grace period, multiple tabs, cancellation by any request, opt-in idle exit, lock cleanup, drain of in-flight replies                                                                                                                                                                                         | 8 new lifecycle tests plus a Chromium test                                   |
+| Disk and filesystem    | One `git status` per refresh (work-tree root and remote list cached), path-limited diff status, no status before a commit, `withFileTypes` listings, one `stat` per UI file, immutable hashed assets, streamed large files                                                                                                                                    | 3 new tests that count Git processes                                         |
+| Shared frontend        | One copy of `src/ui` and `src/shared` for both builds; `scriptc-port/vite.config.ts` builds the same sources to a byte-identical `dist`                                                                                                                                                                                                                       | `diff -r` of both `dist/` folders is empty                                   |
+| The executable         | `--node-islands=off`, `--strip`, `--optimization release`, exact pins, `bun.lock`, SHA-256 for every artifact                                                                                                                                                                                                                                                 | `ldd` shows libc, libm, libdl, libpthread only                               |
+| CI                     | A dedicated workflow that builds, patches, tests (HTTP, unit, dual, browser), checks the binary for Node.js, packages and uploads it                                                                                                                                                                                                                          | `.github/workflows/scriptc.yml`                                              |
+| Dashboard and stop     | **Server** in the toolbar: address, version, pid, uptime, memory, tabs, repository and limits from `GET /api/server`; **Stop server** behind a second click calls `POST /api/shutdown`, which answers before the process exits, removes its lock and returns 0. Both are announced in `/api/health`, so the shared UI shows nothing on a backend without them | 3 HTTP tests and a Chromium test; the page is checked, not just the endpoint |
+| Frontend               | The React UI stays; it gained the dashboard panel, a stopped screen and the toolbar button, all behind the capability check. See [React, or something smaller](#react-or-something-smaller)                                                                                                                                                                   | Vite build, `bun test` in the parent project, 13 browser tests               |
+| Tests                  | Three cases deleted as duplicates, three dashboard cases added; the three memory cases that need more than five seconds now say so                                                                                                                                                                                                                            | 140 HTTP, 22 unit, 13 browser tests                                          |
+| Benchmarks             | Re-run against the executables this revision ships: size, startup, HTTP, Git operations, memory and shutdown                                                                                                                                                                                                                                                  | [`benchmark-results.json`](benchmark-results.json)                           |
+
+## React, or something smaller?
+
+The question was whether to replace React with something smaller and newer. Measured on this machine: a Vite production build of the whole UI is 254,820 bytes of JavaScript, 78,272 of them gzipped; a build whose entry point is only `createRoot().render(<p>Hello</p>)` — React 19 and `react-dom/client` and nothing else — is 217,875 bytes, 67,050 gzipped. In other words **86% of the front end's JavaScript is React itself**, and all of this app's own components, state and icons fit in the remaining 37 kB.
+
+The temptation is obvious and the answer is still no, for three reasons that this project can measure:
+
+- **It would not save what it appears to save.** 218 kB of the 4,118,912-byte executable is React as source text. A hand-written DOM layer would make the binary about 5% smaller and save 67 kB of transfer on a loopback connection — nothing a user can feel next to 155 ms of Git on a cold disk.
+- **It would cost a second UI.** `src/ui` is one copy compiled by both builds; that is what stops the two front ends from drifting apart, and it is why a feature-gated dashboard costs the Bun build nothing. A different renderer means a second implementation of the same screens and the same tests.
+- **The functionality is the same, and the risk is not.** React is the only part of the front end that has a decade of edge cases beaten out of it. The 13 Chromium tests would have to be rewritten against a new framework, and they are the tests that would catch the mistakes.
+
+What was done instead is the part that pays: the panel is plain DOM inside React (no new dependency), the styles are tokens that already existed, and the UI is built by both projects from one source. Should a rewrite ever be wanted, the capability check in `/api/health` means the port keeps working with either front end, and this paragraph is where the numbers to judge it by are written down.
 
 ## Security
 
@@ -101,30 +121,30 @@ The work in this program is Git's, so the win is in not starting Git processes a
 
 ## The executable and its supply chain
 
-- Built with `--node-islands=off --strip --optimization release`, linked by zig against glibc 2.29, 4,096,592 bytes.
+- Built with `--node-islands=off --strip --optimization release`, linked by zig against glibc 2.29, 4,118,912 bytes.
 - `ldd` lists `libm`, `libc`, `libdl`, `libpthread` and the loader — nothing else, and no Node.js. It starts with `env -i`.
-- Build dependencies are dev dependencies: 1.2 GB installed, none of it carried by the executable. At run time there are no package dependencies at all, only Git and a browser.
+- Build dependencies are dev dependencies: 1.29 GiB installed, none of it carried by the executable. At run time there are no package dependencies at all, only Git and a browser.
 - Everything is pinned exactly and locked (`package.json`, `bun.lock`, `packageManager`). `bun run check` fails when a library cannot be compiled natively.
 - `bun run package` writes the tarball, the desktop entry, the systemd unit and `SHA256SUMS`; the release tarball unpacks to one executable, and the workflow uploads the executable and the sums as artifacts.
 - ScriptC leaves compiler processes and an LLVM cache behind after a build; `bun run clean` and the README explain how to clean them up.
 
 ## Benchmarks
 
-The scripts are complete and repeatable; they were not re-run for this revision, as instructed. `bun run benchmark` covers: executable size and its compression, build time for both projects, startup warm and with an emptied page cache, requests per second and latency at 1, 5 and 10 clients, CPU time per request, Git operation latency split into Git's part and the program's part, memory (RSS, non-file-backed, peak, threads, idle CPU) through a session, **disk reads per session** (new), a soak run of thousands of requests, and **shutdown timing** (new) with and without the exit protocol. `bun run benchmark -- --only shutdown,memory` runs one part at a time and keeps the rest of the JSON.
+The scripts are complete and repeatable, and this revision re-ran the basic parts — size, startup, HTTP, Git operations, memory and shutdown — against the executables it ships; the twelve-hour soak and the build timing are from the earlier run of the same scripts. `bun run benchmark` covers: executable size and its compression, build time for both projects, startup warm and with an emptied page cache, requests per second and latency at 1, 5 and 10 clients, CPU time per request, Git operation latency split into Git's part and the program's part, memory (RSS, non-file-backed, peak, threads, idle CPU) through a session, **disk reads per session** (new), a soak run of thousands of requests, and **shutdown timing** (new) with and without the exit protocol. `bun run benchmark -- --only shutdown,memory` runs one part at a time and keeps the rest of the JSON.
 
 Each result carries the machine: distribution, kernel, CPU, cores, memory, Git, Node.js, Bun and ScriptC versions, the measured share of other CPU load, and a **machine label** that says whether the run was in a virtual machine — a timing from a VM says little about a real disk, and the JSON now says so itself.
 
 ## Tests
 
-| Suite                        | Result                                                                 |
-| ---------------------------- | ---------------------------------------------------------------------- |
-| HTTP, security and lifecycle | 139 of 139 on the executable; 120 of 139 and 19 skips on the Bun build |
-| Browser (Chromium)           | 12 of 12 on both, including closing the last tab                       |
-| Unit                         | 23 of 23                                                               |
-| Dual (Node.js vs native)     | 23 of 23, same report both ways                                        |
-| The original's own tests     | 69 of 69                                                               |
+| Suite                        | Result                                                                                                                                                                        |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP, security and lifecycle | 140 of 140 on the executable; 118 of 140 and 22 skips on the Bun build                                                                                                        |
+| Browser (Chromium)           | 13 of 13 on the port, including closing the last tab and stopping from the dashboard; 11 of 13 on the Bun build, where two cases have no feature to exercise and return early |
+| Unit                         | 22 of 22                                                                                                                                                                      |
+| Dual (Node.js vs native)     | 22 of 22, same report both ways                                                                                                                                               |
+| The original's own tests     | 69 of 69                                                                                                                                                                      |
 
-The thirteen new cases are listed in [the test results](functional-test-results.md), each with the test that covers it. The full run above was made with the binaries that ship, after the last source change.
+The full run above was made with the binaries that ship, after the last source change; [the test results](functional-test-results.md) name each difference and the test that covers it.
 
 ## Problems with ScriptC
 
@@ -143,32 +163,32 @@ The thirteen new cases are listed in [the test results](functional-test-results.
 
 _Measured_ and _Observed_ are facts from this machine; _Judgement_ is my assessment.
 
-| Category                                 | Original Bun implementation                       | ScriptC implementation                                  | Winner  | Evidence / explanation                                                    |
-| ---------------------------------------- | ------------------------------------------------- | ------------------------------------------------------- | ------- | ------------------------------------------------------------------------- |
-| Architecture                             | Hono on Bun's server                              | Same structure with an own HTTP layer                   | Bun     | Judgement: less code of your own to look after                            |
-| Language and runtime                     | TypeScript with all of Bun's functions            | TypeScript, but only the parts ScriptC supports         | Bun     | Observed: ScriptC refused 6 of 20 newer language features tested          |
-| Native compilation                       | Compiled ahead of time, with Bun's runtime inside | Fully compiled, with a small runtime                    | ScriptC | Observed: 1,150 of 1,150 statements compile, no Node.js inside            |
-| Startup                                  | 10.9 ms, 58.7 ms cold                             | 5.3 ms, 16.9 ms cold                                    | ScriptC | Measured                                                                  |
-| HTTP performance                         | 20,068 small requests per second                  | 12,716                                                  | Bun     | Measured with one client. The UI sends only a few per click               |
-| Git operation latency                    | 3.5 ms on top of Git for a status                 | 3.2 ms                                                  | Tie     | Measured: usually less than 0.5 ms apart                                  |
-| Disk work per refresh                    | 2 Git processes                                   | 1                                                       | ScriptC | Measured by counting the calls in the new tests                           |
-| CPU use                                  | 26 µs per small request, 756 µs per status        | 41 µs, 492 µs                                           | Tie     | Measured: each is better at one kind of request                           |
-| Idle memory                              | 24.9 MiB                                          | 5.6 MiB                                                 | ScriptC | Measured                                                                  |
-| Peak memory                              | 37.0 MiB                                          | 6.7 MiB                                                 | ScriptC | Measured in one session with a load of 10 clients                         |
-| Executable size                          | 43.3 MB                                           | 4.10 MB                                                 | ScriptC | Measured                                                                  |
-| Total size with everything needed to run | 43.3 MB                                           | 4.10 MB                                                 | ScriptC | Observed: both need only system libraries, Git and a browser              |
-| Build time                               | 2.0 s                                             | 19.0 s first, 3–6 s cached                              | Bun     | Measured                                                                  |
-| Build reliability                        | Works as it is                                    | Works after three workarounds                           | Bun     | Observed: zig, a named glibc, and the runtime patch                       |
-| Dependency compatibility                 | Hono works                                        | Hono does not                                           | Bun     | Observed: the build refuses it                                            |
-| Development experience                   | One tool for everything                           | Bun, Node.js, Vite and ScriptC                          | Bun     | Judgement: code that runs in Node.js may still be refused by the compiler |
-| Debugging                                | One runtime                                       | Some faults exist only in the compiled program          | Bun     | Observed: the leak and the unanswered requests never showed in Node.js    |
-| Testing                                  | `bun test` in 1 second                            | 174 tests against the compiled executable               | ScriptC | Measured: raw TCP, lifecycle and browser cases the Bun build cannot run   |
-| Security                                 | All protections                                   | The same, plus trusted hosts and request limits         | ScriptC | Measured: 21 security tests, 9 of them new, on both                       |
-| Packaging                                | One 43 MB file                                    | One 4 MB file, or a 2 MB archive                        | ScriptC | Measured                                                                  |
-| Portability                              | glibc 2.17                                        | glibc 2.29                                              | Bun     | Observed: runs on older systems                                           |
-| Maintenance complexity                   | Standard parts                                    | Own HTTP layer, a runtime patch, build scripts          | Bun     | Judgement                                                                 |
-| Ecosystem maturity                       | Released product                                  | Version 0.6.0; its README calls it experimental         | Bun     | Observed                                                                  |
-| Long-term suitability                    | Good                                              | Pinned and tested, but tied to an experimental compiler | Bun     | Judgement: depends on whether ScriptC matures                             |
+| Category                                 | Original Bun implementation                       | ScriptC implementation                                  | Winner  | Evidence / explanation                                                             |
+| ---------------------------------------- | ------------------------------------------------- | ------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------- |
+| Architecture                             | Hono on Bun's server                              | Same structure with an own HTTP layer                   | Bun     | Judgement: less code of your own to look after                                     |
+| Language and runtime                     | TypeScript with all of Bun's functions            | TypeScript, but only the parts ScriptC supports         | Bun     | Observed: ScriptC refused 6 of 20 newer language features tested                   |
+| Native compilation                       | Compiled ahead of time, with Bun's runtime inside | Fully compiled, with a small runtime                    | ScriptC | Observed: 1,150 of 1,150 statements compile, no Node.js inside                     |
+| Startup                                  | 10.9 ms, 58.7 ms cold                             | 5.3 ms, 16.9 ms cold                                    | ScriptC | Measured                                                                           |
+| HTTP performance                         | 20,068 small requests per second                  | 12,716                                                  | Bun     | Measured with one client. The UI sends only a few per click                        |
+| Git operation latency                    | 3.5 ms on top of Git for a status                 | 3.2 ms                                                  | Tie     | Measured: usually less than 0.5 ms apart                                           |
+| Disk work per refresh                    | 2 Git processes                                   | 1                                                       | ScriptC | Measured by counting the calls in the new tests                                    |
+| CPU use                                  | 26 µs per small request, 756 µs per status        | 41 µs, 492 µs                                           | Tie     | Measured: each is better at one kind of request                                    |
+| Idle memory                              | 24.9 MiB                                          | 5.6 MiB                                                 | ScriptC | Measured                                                                           |
+| Peak memory                              | 37.0 MiB                                          | 6.7 MiB                                                 | ScriptC | Measured in one session with a load of 10 clients                                  |
+| Executable size                          | 43.3 MB                                           | 4.10 MB                                                 | ScriptC | Measured                                                                           |
+| Total size with everything needed to run | 43.3 MB                                           | 4.10 MB                                                 | ScriptC | Observed: both need only system libraries, Git and a browser                       |
+| Build time                               | 2.0 s                                             | 19.0 s first, 3–6 s cached                              | Bun     | Measured                                                                           |
+| Build reliability                        | Works as it is                                    | Works after three workarounds                           | Bun     | Observed: zig, a named glibc, and the runtime patch                                |
+| Dependency compatibility                 | Hono works                                        | Hono does not                                           | Bun     | Observed: the build refuses it                                                     |
+| Development experience                   | One tool for everything                           | Bun, Node.js, Vite and ScriptC                          | Bun     | Judgement: code that runs in Node.js may still be refused by the compiler          |
+| Debugging                                | One runtime                                       | Some faults exist only in the compiled program          | Bun     | Observed: the leak and the unanswered requests never showed in Node.js             |
+| Testing                                  | `bun test` in 1 second                            | 175 tests, most against the compiled executable         | ScriptC | Measured: raw TCP, lifecycle, dashboard and browser cases the Bun build cannot run |
+| Security                                 | All protections                                   | The same, plus trusted hosts and request limits         | ScriptC | Measured: 21 security tests, 9 of them new, on both                                |
+| Packaging                                | One 43 MB file                                    | One 4 MB file, or a 2 MB archive                        | ScriptC | Measured                                                                           |
+| Portability                              | glibc 2.17                                        | glibc 2.29                                              | Bun     | Observed: runs on older systems                                                    |
+| Maintenance complexity                   | Standard parts                                    | Own HTTP layer, a runtime patch, build scripts          | Bun     | Judgement                                                                          |
+| Ecosystem maturity                       | Released product                                  | Version 0.6.0; its README calls it experimental         | Bun     | Observed                                                                           |
+| Long-term suitability                    | Good                                              | Pinned and tested, but tied to an experimental compiler | Bun     | Judgement: depends on whether ScriptC matures                                      |
 
 Bun wins 13 categories, ScriptC 9, and 2 are ties. ScriptC wins on what the user can feel on this laptop — memory, disk work, startup, size, installation — and Bun on nearly everything that affects working on the code.
 
@@ -181,7 +201,7 @@ Bun wins 13 categories, ScriptC 9, and 2 are ties. ScriptC wins on what the user
 
 **Port (ScriptC)**
 
-- Pros: 4 MB executable; 6 MiB idle; one Git process per refresh; exits when the browser has gone; request limits and a stricter host policy; 174 tests against the shipped binary.
+- Pros: 4 MB executable; 6 MiB idle; one Git process per refresh; exits when the browser has gone; a dashboard that reports what it uses and stops it; request limits and a stricter host policy; 175 tests against the shipped binary.
 - Cons: experimental compiler with a runtime pack that must be patched; no Hono; slower builds; 1.2 GB of build tools; faults that appear only in the compiled program.
 
 ## Limitations

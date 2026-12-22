@@ -2,47 +2,51 @@
 
 Tested on 22 December 2026: the original (Bun 1.5.0) and the port in `scriptc-port/` (ScriptC 0.6.0), both with the bug fixes listed below and as the finished executables they would ship as — not development builds.
 
-**Both versions pass every test that applies to them.** Nineteen cases test features only the port has (the exit protocol, trusted hosts, its caching) and skip when the suite is pointed at the Bun executable; nothing fails.
+**Both versions pass every test that applies to them.** Twenty-two cases test features only the port has (the exit protocol, the dashboard, trusted hosts, its caching, its request limits) and skip when the suite is pointed at the Bun executable; nothing fails.
 
 | Test suite                            | How it tests                                                                                   | Original (Bun)      | Port (ScriptC)                   |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------- | -------------------------------- |
-| HTTP, security, lifecycle: `bun test` | Starts the executable and uses it over real HTTP, with real Git repositories and local remotes | 120 of 139, 19 skip | 139 of 139                       |
-| Browser suite, `bun run test:browser` | Clicks through the React UI in Chromium 158                                                    | 12 of 12            | 12 of 12                         |
-| Unit tests, `bun run test:unit`       | Pure functions: Git output parsing, cookies, origins, status parsing                           | not applicable      | 23 of 23                         |
-| Dual run, `bun run test:dual`         | Runs the unit tests in Node.js and as native code, then compares the reports                   | not applicable      | 23 of 23, same report both ways  |
+| HTTP, security, lifecycle: `bun test` | Starts the executable and uses it over real HTTP, with real Git repositories and local remotes | 118 of 140, 22 skip | 140 of 140                       |
+| Browser suite, `bun run test:browser` | Clicks through the React UI in Chromium 158                                                    | 11 of 13⁵           | 13 of 13                         |
+| Unit tests, `bun run test:unit`       | Pure functions: Git output parsing, cookies, origins, status parsing                           | not applicable      | 22 of 22                         |
+| Dual run, `bun run test:dual`         | Runs the unit tests in Node.js and as native code, then compares the reports                   | not applicable      | 22 of 22, same report both ways  |
 | The original's own tests, `bun test`  | Calls the Hono app inside Bun                                                                  | 69 of 69            | cannot run, because it needs Bun |
 
 The HTTP suite treats the program as a black box, so exactly the same tests ran against both executables.
+
+⁵ Two browser cases need a feature the Bun build does not have — the exit protocol and the dashboard — and return early there; the eleven that apply pass.
 
 ## Required scenarios
 
 Each scenario passed on both executables.
 
-| Scenario                                      | Test                                                                                                  |
-| --------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Empty repository                              | empty repository without commits                                                                      |
-| Clean repository                              | clean repository                                                                                      |
-| Modified, untracked, staged and deleted files | modified, deleted, untracked and staged files; stage a deletion                                       |
-| Partially staged file                         | partially staged file appears in both sections with its own diff                                      |
-| Renamed file                                  | renamed file: staged as a rename, and both halves unstaged together                                   |
-| Binary file                                   | binary files: tracked and untracked                                                                   |
-| Large diff                                    | four tests for the line, byte and file-size limits; memory stays bounded while a huge diff is cut off |
-| First commit                                  | initial commit                                                                                        |
-| Later commit                                  | later commit contains only what is staged                                                             |
-| Missing Git                                   | the server runs and says so                                                                           |
-| Invalid repository                            | a directory that is not a repository; a path that does not exist                                      |
-| Missing remote                                | a repository without a remote; a remote that has disappeared                                          |
-| Unknown default branch on the remote          | push disabled until a fetch resolves it; never guesses `main`                                         |
-| Pull with uncommitted changes                 | pull is blocked by modified, staged and untracked files                                               |
-| Fetch, push, pull                             | 14 tests, including rejected pushes and diverged branches                                             |
-| Clone                                         | file, local path, http, https, git, ssh and SCP-style URLs                                            |
-| Invalid clone URL                             | refused before Git runs; URLs that look like options or commands cannot execute anything              |
-| Concurrent operations                         | parallel stage and unstage never collide; parallel reads; switching repositories waits                |
-| Repeated launch                               | a second launch opens the first one; simultaneous launches leave one server                           |
-| Browser refresh                               | reloading keeps the session and the repository; the status refreshes on window focus                  |
-| Unauthenticated request                       | every endpoint except health needs the session cookie                                                 |
-| Cross-origin change                           | mutations need this server's own Origin                                                               |
-| Malicious path                                | stage and diff cannot reach outside the repository; traversal never leaves the UI folder              |
+| Scenario                                      | Test                                                                                                                 |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Empty repository                              | empty repository without commits                                                                                     |
+| Clean repository                              | clean repository                                                                                                     |
+| Modified, untracked, staged and deleted files | modified, deleted, untracked and staged files; stage a deletion                                                      |
+| Partially staged file                         | partially staged file appears in both sections with its own diff                                                     |
+| Renamed file                                  | renamed file: staged as a rename, and both halves unstaged together                                                  |
+| Binary file                                   | binary files: tracked and untracked                                                                                  |
+| Large diff                                    | four tests for the line, byte and file-size limits; memory stays bounded while a huge diff is cut off                |
+| First commit                                  | initial commit                                                                                                       |
+| Later commit                                  | later commit contains only what is staged                                                                            |
+| Missing Git                                   | the server runs and says so                                                                                          |
+| Invalid repository                            | a directory that is not a repository; a path that does not exist                                                     |
+| Missing remote                                | a repository without a remote; a remote that has disappeared                                                         |
+| Unknown default branch on the remote          | push disabled until a fetch resolves it; never guesses `main`                                                        |
+| Pull with uncommitted changes                 | pull is blocked by modified, staged and untracked files                                                              |
+| Fetch, push, pull                             | 14 tests, including rejected pushes and diverged branches                                                            |
+| Clone                                         | file, local path, http, https, git, ssh and SCP-style URLs                                                           |
+| Invalid clone URL                             | refused before Git runs; URLs that look like options or commands cannot execute anything                             |
+| Concurrent operations                         | parallel stage and unstage never collide; parallel reads; switching repositories waits                               |
+| Dashboard                                     | the dashboard describes the server: address, pid, uptime, memory, tabs, limits, and the session it needs             |
+| Stopping from the page                        | the page can stop the server: reply, exit code 0, lock removed; refused without the session or from a foreign Origin |
+| Repeated launch                               | a second launch opens the first one; simultaneous launches leave one server                                          |
+| Browser refresh                               | reloading keeps the session and the repository; the status refreshes on window focus                                 |
+| Unauthenticated request                       | every endpoint except health needs the session cookie                                                                |
+| Cross-origin change                           | mutations need this server's own Origin                                                                              |
+| Malicious path                                | stage and diff cannot reach outside the repository; traversal never leaves the UI folder                             |
 
 Beyond this list, the suite also covers hung Git processes, clients that disconnect, oversized bodies, memory use, shutdown with open connections, stale lock files and leftover processes.
 
@@ -149,4 +153,8 @@ bun run test:original       # the same HTTP suite against the original; build it
                             # in the repository root
 ```
 
-Bun runs the build scripts and the tests; it is never the runtime of the server. `bunfig.toml` raises the per-test timeout to two minutes, because some cases wait out a 5 s Git timeout or a 6 s keep-alive window on purpose.
+Bun runs the build scripts and the tests; it is never the runtime of the server. The cases that measure memory over thousands of Git calls or a 300 MB file set their own two-minute timeout, because Bun ignores the one in `bunfig.toml`; everything else finishes inside the default five seconds.
+
+## Tests that were removed
+
+The suite is meant to prove behaviour, not to be long. Three cases were deleted because another test already covered what they claimed: "ten requests in one packet get ten answers" (the same parser loop as the three-request case), "a batch after an idle connection is answered" (the same keep-alive reuse as the test that spaces requests out), and a unit test of a partially staged file (covered end to end against a real repository, with its diff, in the HTTP suite). Nothing was removed to make a number look better: the count went from 139 to 140 because three dashboard and shutdown cases were added and three were dropped.

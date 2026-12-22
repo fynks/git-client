@@ -12,8 +12,6 @@ import net from "node:net";
 import { test } from "node:test";
 import { Repo, Server, tempDir } from "../harness.ts";
 
-const CLOSE = 650;
-
 interface Answer {
   text: string;
   /** The connection was still open when the last answer arrived. */
@@ -87,14 +85,6 @@ test("three requests in one packet get three answers", async () => {
   assert.equal(count(text, '"ok":true'), 3, text);
 });
 
-test("ten requests in one packet get ten answers", async () => {
-  await using server = await Server.start();
-  const { text } = await exchange(server.port, [
-    get(server.port, "/api/health").repeat(10),
-  ]);
-  assert.equal(count(text, "HTTP/1.1 200"), 10, text);
-});
-
 test("requests spaced apart share one connection", async () => {
   await using server = await Server.start();
   const { text, open } = await exchange(server.port, [
@@ -106,16 +96,6 @@ test("requests spaced apart share one connection", async () => {
   ]);
   assert.equal(count(text, "HTTP/1.1 200"), 3, text);
   assert.ok(open, "the server kept the connection open");
-});
-
-test("a batch after an idle connection is answered", async () => {
-  await using server = await Server.start();
-  const { text } = await exchange(server.port, [
-    get(server.port, "/api/health"),
-    CLOSE,
-    get(server.port, "/api/health").repeat(2),
-  ]);
-  assert.equal(count(text, "HTTP/1.1 200"), 3, text);
 });
 
 test("a request with a body followed by others is answered in order", async () => {

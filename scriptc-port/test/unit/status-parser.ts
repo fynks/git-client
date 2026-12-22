@@ -27,19 +27,6 @@ test("headers: unborn and detached", () => {
   assert.equal(detached.head, null);
 });
 
-test("a partially staged file appears in both sections", () => {
-  const { files, stagedCount, unstagedCount } = parse(
-    `1 MM N... 100644 100644 100644 ${H} ${H} src/a.ts`,
-  );
-  assert.equal(stagedCount, 1);
-  assert.equal(unstagedCount, 1);
-  assert.equal(
-    files.map((f) => f.id).join(),
-    "staged:src/a.ts,unstaged:src/a.ts",
-  );
-  assert.equal(files.map((f) => f.kind).join(), "modified,modified");
-});
-
 test("every status code maps to its kind", () => {
   for (const [code, kind] of [
     ["M", "modified"],
