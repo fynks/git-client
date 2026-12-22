@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState } from "preact/hooks";
 import { listFs } from "../api";
 import type { FsEntry } from "../../shared/types";
 import { FolderIcon, WarningIcon } from "./Icons";
@@ -86,7 +86,7 @@ export function FolderBrowser({
             placeholder="Paste a path… (Enter to select)"
             value={manual}
             aria-label="Manual path"
-            onChange={(e) => setManual(e.target.value)}
+            onInput={(e) => setManual(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();

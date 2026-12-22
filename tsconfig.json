@@ -5,7 +5,8 @@
     "moduleResolution": "bundler",
     "lib": ["ES2026", "ESNext.Disposable", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
-    "types": ["node", "bun", "react", "react-dom"],
+    "jsxImportSource": "preact",
+    "types": ["node", "bun"],
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
@@ -18,11 +19,9 @@
     "skipLibCheck": true,
     "noEmit": true,
     "paths": {
-      "react": ["./node_modules/@types/react"],
-      "react/*": ["./node_modules/@types/react/*"],
-      "react-dom": ["./node_modules/@types/react-dom"],
-      "react-dom/*": ["./node_modules/@types/react-dom/*"],
-      "lucide-react": ["./node_modules/lucide-react"]
+      "preact": ["./node_modules/preact"],
+      "preact/*": ["./node_modules/preact/*"],
+      "lucide-preact": ["./node_modules/lucide-preact"]
     }
   },
   "include": ["src", "scripts", "test", "vite.config.ts"]

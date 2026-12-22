@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect } from "preact/hooks";
 import { AlertIcon, CheckCircleIcon } from "./Icons";
 
 export interface ToastData {

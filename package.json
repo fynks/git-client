@@ -27,18 +27,15 @@
     "clean": "bun scripts/clean.ts"
   },
   "devDependencies": {
+    "@preact/preset-vite": "2.10.6",
     "@resvg/resvg-js": "^2.6.2",
     "@sparticuz/chromium": "158.0.1",
     "@types/bun": "1.5.0",
     "@types/node": "26.6.12",
-    "@types/react": "19.3.4",
-    "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.4.0",
     "@zigc/cli": "0.17.0",
-    "lucide-react": "1.95.0",
+    "lucide-preact": "1.95.0",
+    "preact": "11.3.0",
     "puppeteer-core": "26.3.0",
-    "react": "19.3.1",
-    "react-dom": "19.3.1",
     "scriptc": "0.6.0",
     "typescript": "7.1.2",
     "vite": "8.4.5"

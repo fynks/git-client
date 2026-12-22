@@ -1,14 +1,14 @@
 // Icon set — Lucide icons (https://lucide.dev, ISC license) wrapped for this app.
 //
 // Every icon is imported by name as its own component, so the bundler
-// tree-shakes the rest of the set out of the build (lucide-react ships with
+// tree-shakes the rest of the set out of the build (lucide-preact ships with
 // `sideEffects: false`): only the icons actually rendered ship to the browser.
 // Each wrapper keeps the app-wide icon contract — 16px default size,
 // `currentColor` stroke, decorative (`aria-hidden`) unless the caller passes
 // its own accessibility props.
 //
 // `LogoIcon` is the app's own brand mark, not a Lucide icon.
-import type { SVGProps } from "react";
+import type { SVGAttributes } from "preact";
 import {
   ArrowDown,
   ArrowDownToLine,
@@ -35,14 +35,21 @@ import {
   TriangleAlert,
   X,
   type LucideIcon,
-} from "lucide-react";
+  type LucideProps,
+} from "lucide-preact";
 
-type IconProps = SVGProps<SVGSVGElement>;
+type IconProps = SVGAttributes<SVGSVGElement>;
 
 /** Adapt a Lucide icon to the app's icon props (`width`/`height` + SVG props). */
 function wrap(Icon: LucideIcon) {
   return function AppIcon({ width = 16, height = 16, ...rest }: IconProps) {
-    return <Icon width={width} height={height} {...rest} />;
+    return (
+      <Icon
+        width={width as string | number | undefined}
+        height={height as string | number | undefined}
+        {...(rest as LucideProps)}
+      />
+    );
   };
 }
 
@@ -62,7 +69,7 @@ export function LogoIcon(props: IconProps) {
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden={true}
-      focusable={false}
+      focusable="false"
       {...props}
     >
       <path d="M6 18 L12 12 L18 6" />

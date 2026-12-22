@@ -1,4 +1,5 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef } from "preact/hooks";
+import type { ComponentChildren } from "preact";
 import { CloseIcon } from "./Icons";
 
 /** Stack of open modals. Only the topmost reacts to Escape and traps Tab, so a
@@ -16,7 +17,7 @@ export function Modal({
 }: {
   title: string;
   onClose: () => void;
-  children: ReactNode;
+  children: ComponentChildren;
 }) {
   const idRef = useRef<symbol | null>(null);
   if (idRef.current === null) idRef.current = Symbol("modal");

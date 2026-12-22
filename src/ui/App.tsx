@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { DiffResult, FileChange, RepoStatus } from "../shared/types";
 import {
   announceTab,
@@ -153,7 +153,7 @@ export function App() {
 
   useEffect(() => {
     refresh().finally(() => setBooted(true));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Intentionally keyed on the repository id only.
   }, []);
 
   /** Tell a backend that supports it that this tab is open, and say goodbye

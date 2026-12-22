@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
 import { getServerInfo, shutdownServer, type ServerInfo } from "../api";
 import { Modal } from "./Modal";
 import { CopyPathIcon, PowerIcon, ServerIcon } from "./Icons";
@@ -48,7 +49,7 @@ function Row({
   children,
 }: {
   label: string;
-  children: React.ReactNode;
+  children: ComponentChildren;
 }) {
   return (
     <div className="kv-row">

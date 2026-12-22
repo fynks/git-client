@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
 import type { FileChange } from "../../shared/types";
 import { ChevronRightIcon, MinusIcon, PlusIcon } from "./Icons";
 import { FileRow } from "./FileRow";
@@ -21,8 +22,8 @@ function Section({
 }: {
   title: string;
   count: number;
-  action: React.ReactNode;
-  children: React.ReactNode;
+  action: ComponentChildren;
+  children: ComponentChildren;
 }) {
   const [open, setOpen] = useState(true);
   return (

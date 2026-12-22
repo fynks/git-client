@@ -1,24 +1,24 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
-import react from "@vitejs/plugin-react";
+import preact from "@preact/preset-vite";
 
 // The browser UI, built by Vite into dist/, which scripts/embed-ui.ts then
 // turns into a TypeScript module: ScriptC cannot embed files the way an
 // executable needs them, so the assets travel as strings.
 //
-// The sources live in src/ui, outside this config's root, so a plain
-// `import "react"` inside them is resolved through the aliases below rather
+// The sources live in src/ui, outside this config's root, so plain
+// `import "preact"` inside them is resolved through the aliases below rather
 // than through Vite's ordinary lookup.
 const repo = fileURLToPath(new URL(".", import.meta.url));
 const dependencies = fileURLToPath(new URL("./node_modules/", import.meta.url));
 export default defineConfig({
-  plugins: [react()],
+  plugins: [preact()],
   root: fileURLToPath(new URL("./src/ui", import.meta.url)),
   resolve: {
-    // Matches react, react/jsx-runtime, react-dom/client and lucide-react.
+    // Matches preact, preact/hooks, preact/jsx-runtime and lucide-preact.
     alias: [
       {
-        find: /^(react|react-dom|lucide-react)(\/.+)?$/,
+        find: /^(preact|lucide-preact)(\/.+)?$/,
         replacement: `${dependencies}$1$2`,
       },
     ],

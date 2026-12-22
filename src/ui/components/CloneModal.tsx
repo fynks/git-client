@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState } from "preact/hooks";
 import { Modal } from "./Modal";
 import { FolderBrowser } from "./FolderBrowser";
 
@@ -44,7 +44,7 @@ export function CloneModal({
               value={url}
               autoFocus
               aria-label="Repository URL"
-              onChange={(e) => setUrl(e.target.value)}
+              onInput={(e) => setUrl(e.currentTarget.value)}
             />
           </label>
           <label className="field">
@@ -55,7 +55,7 @@ export function CloneModal({
                 className="mono"
                 value={destination}
                 aria-label="Destination directory"
-                onChange={(e) => setDestination(e.target.value)}
+                onInput={(e) => setDestination(e.currentTarget.value)}
               />
               <button
                 className="btn"

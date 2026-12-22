@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { BranchInfo } from "../../shared/types";
 import { BranchIcon, CheckIcon } from "./Icons";
 
@@ -55,7 +55,7 @@ export function CommitArea({
         value={message}
         disabled={busy}
         aria-label="Commit message"
-        onChange={(e) => setMessage(e.target.value)}
+        onInput={(e) => setMessage(e.currentTarget.value)}
         onKeyDown={(e) => {
           if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
             e.preventDefault();
