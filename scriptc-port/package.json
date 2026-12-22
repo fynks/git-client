@@ -1,0 +1,37 @@
+{
+  "name": "git-client-scriptc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Git Client compiled to a native executable with ScriptC. Independent port of the Bun version in the parent directory.",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "dev": "node scripts/embed-ui.ts --if-missing && node scripts/dev.ts",
+    "check": "node scripts/embed-ui.ts --if-missing && tsc --noEmit && node scripts/scriptc.ts coverage --fail-on=blockers",
+    "test": "node --test --test-timeout=120000 \"test/http/*.ts\"",
+    "test:original": "GIT_CLIENT_BIN=../release/git-client-server node --test --test-timeout=120000 \"test/http/*.ts\"",
+    "test:dual": "node scripts/dual-run.ts",
+    "coverage": "node scripts/coverage.ts",
+    "build": "npm run build:ui && npm run build:server",
+    "build:ui": "vite build && node scripts/embed-ui.ts",
+    "build:server": "node scripts/build-server.ts",
+    "release": "npm ci && npm run check && npm run build && npm test && node scripts/package.ts",
+    "clean": "node scripts/clean.ts",
+    "benchmark": "node benchmark/run.ts"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "@zigc/cli": "0.17.0",
+    "lucide-react": "1.94.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "scriptc": "0.6.0",
+    "typescript": "7.1.2",
+    "vite": "8.4.4"
+  }
+}
