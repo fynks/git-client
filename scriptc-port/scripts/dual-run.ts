@@ -13,6 +13,26 @@ import { scriptc } from "./scriptc.ts";
 /** The Node.js the native build is compared against. */
 const NODE = process.env.NODE ?? "node";
 
+/** Node.js must be able to run TypeScript, which needs 26 or newer. A CI
+ *  runner's own `node` is often older, and the comparison then means nothing:
+ *  say so instead of printing two reports that differ for the wrong reason. */
+function checkNode(): void {
+  const { stdout, status } = spawnSync(NODE, ["--version"], {
+    encoding: "utf8",
+  });
+  const version = stdout?.trim() ?? "";
+  if (status !== 0)
+    throw new Error(
+      `Cannot run \`${NODE}\`: it is the reference, so it must exist.`,
+    );
+  const major = Number(/^v(\d+)/.exec(version)?.[1]);
+  if (!(major >= 26))
+    throw new Error(
+      `\`${NODE}\` is ${version}; the unit tests need Node.js 26 or newer ` +
+        `(it runs TypeScript directly). Set NODE to one that does.`,
+    );
+}
+
 /** Run a program and drop what differs by nature: durations and stack traces. */
 function report(command: string, args: string[]): string {
   const { NODE_TEST_CONTEXT: _, ...env } = process.env;
@@ -29,6 +49,7 @@ function report(command: string, args: string[]): string {
   return `${text}exit ${status ?? signal}`;
 }
 
+checkNode();
 let failures = 0;
 for (const file of globSync("test/unit/*.ts", { cwd: ROOT }).toSorted()) {
   const binary = join(CACHE, "dual-run", basename(file, ".ts"));

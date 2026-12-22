@@ -43,6 +43,14 @@ jobs:
         with:
           bun-version: "1.5.x"
 
+      # The dual run compares the native code with Node.js, so the reference
+      # must be the version the project targets: the runner's own Node.js is
+      # older and cannot run TypeScript.
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.x"
+
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
 
@@ -53,6 +61,11 @@ jobs:
         run: |
           bun --version
           node --version
+          node -e 'const major = Number(process.versions.node.split(".")[0]);
+            if (major < 26) {
+              console.error(`Node.js ${process.version} cannot run TypeScript; the reference must be 26 or newer.`);
+              process.exit(1);
+            }'
           bun -e 'const p = await Bun.file("package.json").json();
             console.log("scriptc", p.devDependencies.scriptc);
             console.log("typescript", p.devDependencies.typescript);
