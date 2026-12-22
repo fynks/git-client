@@ -14,14 +14,7 @@ import { join } from "node:path";
 import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import packageJson from "../../package.json" with { type: "json" };
-import {
-  fakeBin,
-  PORT_ONLY,
-  Repo,
-  run,
-  Server,
-  tempDir,
-} from "../harness.ts";
+import { fakeBin, PORT_ONLY, Repo, run, Server, tempDir } from "../harness.ts";
 
 const LOCK = "git-client.lock";
 const CONFIG = "git-client/config.json";
@@ -354,11 +347,18 @@ suite("browser and folder pickers", () => {
 suite("exiting when the browser has gone", () => {
   const QUICK = { GIT_CLIENT_EXIT_GRACE_MS: "200" };
 
-  test("the health endpoint advertises the exit feature", { skip: !PORT_ONLY }, async () => {
-    await using server = await Server.start();
-    const health = await server.api<{ features?: string[] }>("GET", "/api/health");
-    assert.deepEqual(health.features, ["exit-on-close"]);
-  });
+  test(
+    "the health endpoint advertises the exit feature",
+    { skip: !PORT_ONLY },
+    async () => {
+      await using server = await Server.start();
+      const health = await server.api<{ features?: string[] }>(
+        "GET",
+        "/api/health",
+      );
+      assert.deepEqual(health.features, ["exit-on-close"]);
+    },
+  );
 
   test("announcing a tab needs the session", { skip: !PORT_ONLY }, async () => {
     await using server = await Server.start({ env: QUICK });
@@ -374,61 +374,103 @@ suite("exiting when the browser has gone", () => {
     assert.equal((await server.status()).http, 200);
   });
 
-  test("the server stays while another tab is open", { skip: !PORT_ONLY }, async () => {
-    await using server = await Server.start({ env: QUICK });
-    await server.api("POST", "/api/hello", { client: "tab-1" });
-    await server.api("POST", "/api/hello", { client: "tab-2" });
-    assert.equal((await server.api<{ tabs: number }>("POST", "/api/bye", { client: "tab-1" })).tabs, 1);
-    await sleep(600);
-    assert.equal((await server.status()).http, 200, "one tab is still open");
-  });
+  test(
+    "the server stays while another tab is open",
+    { skip: !PORT_ONLY },
+    async () => {
+      await using server = await Server.start({ env: QUICK });
+      await server.api("POST", "/api/hello", { client: "tab-1" });
+      await server.api("POST", "/api/hello", { client: "tab-2" });
+      assert.equal(
+        (
+          await server.api<{ tabs: number }>("POST", "/api/bye", {
+            client: "tab-1",
+          })
+        ).tabs,
+        1,
+      );
+      await sleep(600);
+      assert.equal((await server.status()).http, 200, "one tab is still open");
+    },
+  );
 
-  test("the last tab leaving ends the server and its lock", { skip: !PORT_ONLY }, async () => {
-    await using server = await Server.start({ env: QUICK });
-    const lock = join(server.home, LOCK);
-    assert.ok(existsSync(lock));
-    await server.api("POST", "/api/hello", { client: "only-tab" });
-    await server.api("POST", "/api/bye", { client: "only-tab" });
-    const exit = await Promise.race([
-      server.exit,
-      sleep(4000).then(() => null),
-    ]);
-    assert.ok(exit, "the process exited");
-    assert.equal(exit.code, 0);
-    assert.equal(readIfExists(lock), null, "the lock file is gone");
-  });
+  test(
+    "the last tab leaving ends the server and its lock",
+    { skip: !PORT_ONLY },
+    async () => {
+      await using server = await Server.start({ env: QUICK });
+      const lock = join(server.home, LOCK);
+      assert.ok(existsSync(lock));
+      await server.api("POST", "/api/hello", { client: "only-tab" });
+      await server.api("POST", "/api/bye", { client: "only-tab" });
+      const exit = await Promise.race([
+        server.exit,
+        sleep(4000).then(() => null),
+      ]);
+      assert.ok(exit, "the process exited");
+      assert.equal(exit.code, 0);
+      assert.equal(readIfExists(lock), null, "the lock file is gone");
+    },
+  );
 
-  test("a request in the grace period keeps the server", { skip: !PORT_ONLY }, async () => {
-    await using server = await Server.start({ env: { GIT_CLIENT_EXIT_GRACE_MS: "700" } });
-    await server.api("POST", "/api/hello", { client: "tab" });
-    await server.api("POST", "/api/bye", { client: "tab" });
-    // A reload: the page asks for its status again before the grace is over.
-    await sleep(200);
-    assert.equal((await server.status()).http, 200);
-    await sleep(900);
-    assert.equal((await server.status()).http, 200, "the exit was cancelled");
-  });
+  test(
+    "a request in the grace period keeps the server",
+    { skip: !PORT_ONLY },
+    async () => {
+      await using server = await Server.start({
+        env: { GIT_CLIENT_EXIT_GRACE_MS: "700" },
+      });
+      await server.api("POST", "/api/hello", { client: "tab" });
+      await server.api("POST", "/api/bye", { client: "tab" });
+      // A reload: the page asks for its status again before the grace is over.
+      await sleep(200);
+      assert.equal((await server.status()).http, 200);
+      await sleep(900);
+      assert.equal((await server.status()).http, 200, "the exit was cancelled");
+    },
+  );
 
-  test("a reload is covered by the grace period", { skip: !PORT_ONLY }, async () => {
-    await using server = await Server.start({ env: { GIT_CLIENT_EXIT_GRACE_MS: "700" } });
-    await server.api("POST", "/api/hello", { client: "tab" });
-    await server.api("POST", "/api/bye", { client: "tab" });
-    // The new page load announces itself right away.
-    await server.api("POST", "/api/hello", { client: "tab" });
-    await sleep(1000);
-    assert.equal((await server.status()).http, 200);
-  });
+  test(
+    "a reload is covered by the grace period",
+    { skip: !PORT_ONLY },
+    async () => {
+      await using server = await Server.start({
+        env: { GIT_CLIENT_EXIT_GRACE_MS: "700" },
+      });
+      await server.api("POST", "/api/hello", { client: "tab" });
+      await server.api("POST", "/api/bye", { client: "tab" });
+      // The new page load announces itself right away.
+      await server.api("POST", "/api/hello", { client: "tab" });
+      await sleep(1000);
+      assert.equal((await server.status()).http, 200);
+    },
+  );
 
-  test("silence alone ends it when configured", { skip: !PORT_ONLY }, async () => {
-    await using server = await Server.start({ env: { GIT_CLIENT_IDLE_EXIT_MS: "400" } });
-    const exit = await Promise.race([server.exit, sleep(4000).then(() => null)]);
-    assert.ok(exit, "the process exited");
-    assert.equal(exit.code, 0);
-  });
+  test(
+    "silence alone ends it when configured",
+    { skip: !PORT_ONLY },
+    async () => {
+      await using server = await Server.start({
+        env: { GIT_CLIENT_IDLE_EXIT_MS: "400" },
+      });
+      const exit = await Promise.race([
+        server.exit,
+        sleep(4000).then(() => null),
+      ]);
+      assert.ok(exit, "the process exited");
+      assert.equal(exit.code, 0);
+    },
+  );
 
-  test("no tab traffic keeps it alive by default", { skip: !PORT_ONLY }, async () => {
-    await using server = await Server.start({ env: { GIT_CLIENT_IDLE_EXIT_MS: "0" } });
-    await sleep(900);
-    assert.equal((await server.status()).http, 200);
-  });
+  test(
+    "no tab traffic keeps it alive by default",
+    { skip: !PORT_ONLY },
+    async () => {
+      await using server = await Server.start({
+        env: { GIT_CLIENT_IDLE_EXIT_MS: "0" },
+      });
+      await sleep(900);
+      assert.equal((await server.status()).http, 200);
+    },
+  );
 });

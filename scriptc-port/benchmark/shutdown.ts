@@ -69,7 +69,8 @@ export async function shutdown(settings: Settings): Promise<ShutdownRow[]> {
           for (let run = 0; run < runs; run++) {
             await using server = await Server.start({
               binary,
-              env: grace === undefined ? {} : { GIT_CLIENT_EXIT_GRACE_MS: grace },
+              env:
+                grace === undefined ? {} : { GIT_CLIENT_EXIT_GRACE_MS: grace },
             });
             await server.api("POST", "/api/hello");
             const goodbye = await server.api("POST", "/api/bye");
@@ -103,4 +104,3 @@ export async function shutdown(settings: Settings): Promise<ShutdownRow[]> {
     };
   });
 }
-

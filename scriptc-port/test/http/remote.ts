@@ -96,21 +96,25 @@ suite("clone", () => {
     assert.equal(existsSync(target), false);
   });
 
-  test("an option-like or command-running URL cannot execute anything", { timeout: 120_000 }, async () => {
-    using dir = tempDir();
-    await using server = await Server.start();
-    const marker = join(dir.path, "pwned");
-    for (const url of [
-      `--upload-pack=touch ${marker};.git`,
-      `ext::sh -c touch% ${marker}.git`,
-      `git@host:$(touch ${marker})`,
-      `; touch ${marker} #.git`,
-    ]) {
-      const reply = await clone(server, url, join(dir.path, "target"));
-      assert.ok(reply.http >= 400, url);
-      assert.equal(existsSync(marker), false, url);
-    }
-  });
+  test(
+    "an option-like or command-running URL cannot execute anything",
+    { timeout: 120_000 },
+    async () => {
+      using dir = tempDir();
+      await using server = await Server.start();
+      const marker = join(dir.path, "pwned");
+      for (const url of [
+        `--upload-pack=touch ${marker};.git`,
+        `ext::sh -c touch% ${marker}.git`,
+        `git@host:$(touch ${marker})`,
+        `; touch ${marker} #.git`,
+      ]) {
+        const reply = await clone(server, url, join(dir.path, "target"));
+        assert.ok(reply.http >= 400, url);
+        assert.equal(existsSync(marker), false, url);
+      }
+    },
+  );
 
   test("a missing remote repository fails and leaves the open one alone", async () => {
     using dir = tempDir();

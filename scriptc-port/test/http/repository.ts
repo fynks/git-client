@@ -2,7 +2,13 @@
 // what Git itself reports, not only against the API response.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { suite, test } from "node:test";
@@ -184,54 +190,70 @@ suite("invalid repositories", () => {
     assert.deepEqual([none.http, none.code], [422, "no_path"]);
   });
 
-  test("a refresh on a repository with a remote is one Git process", { skip: !PORT_ONLY }, async () => {
-    using dir = tempDir();
-    const log = join(dir.path, "calls");
-    const PATH = fakeBin(join(dir.path, "bin"), {
-      // One write per call: Git runs several times in parallel.
-      git: `call=$(printf '%s|' "$@")
+  test(
+    "a refresh on a repository with a remote is one Git process",
+    { skip: !PORT_ONLY },
+    async () => {
+      using dir = tempDir();
+      const log = join(dir.path, "calls");
+      const PATH = fakeBin(join(dir.path, "bin"), {
+        // One write per call: Git runs several times in parallel.
+        git: `call=$(printf '%s|' "$@")
 printf '%s\\n' "$call" >> '${log}'
 PATH='${process.env.PATH}' exec git "$@"`,
-    });
-    const { clone } = remoteAndClone(dir.path);
-    await using server = await Server.start({ env: { PATH } });
-    await server.open(clone);
-    // Opening resolves the work-tree root and the remote list; every refresh
-    // after that is the one `git status` scan the UI waits for.
-    await server.status();
-    writeFileSync(log, "");
-    for (let i = 0; i < 3; i++) await server.status();
-    const calls = readFileSync(log, "utf8").trim().split("\n");
-    assert.equal(calls.length, 3, calls.join("\n"));
-    for (const call of calls)
-      assert.match(call, /^--literal-pathspecs\|status\|/, call);
-  });
+      });
+      const { clone } = remoteAndClone(dir.path);
+      await using server = await Server.start({ env: { PATH } });
+      await server.open(clone);
+      // Opening resolves the work-tree root and the remote list; every refresh
+      // after that is the one `git status` scan the UI waits for.
+      await server.status();
+      writeFileSync(log, "");
+      for (let i = 0; i < 3; i++) await server.status();
+      const calls = readFileSync(log, "utf8").trim().split("\n");
+      assert.equal(calls.length, 3, calls.join("\n"));
+      for (const call of calls)
+        assert.match(call, /^--literal-pathspecs\|status\|/, call);
+    },
+  );
 
-  test("a repository without a remote re-reads the remote list", { skip: !PORT_ONLY }, async () => {
-    using dir = tempDir();
-    const log = join(dir.path, "calls");
-    const PATH = fakeBin(join(dir.path, "bin"), {
-      git: `call=$(printf '%s|' "$@")
+  test(
+    "a repository without a remote re-reads the remote list",
+    { skip: !PORT_ONLY },
+    async () => {
+      using dir = tempDir();
+      const log = join(dir.path, "calls");
+      const PATH = fakeBin(join(dir.path, "bin"), {
+        git: `call=$(printf '%s|' "$@")
 printf '%s\\n' "$call" >> '${log}'
 PATH='${process.env.PATH}' exec git "$@"`,
-    });
-    const repo = Repo.init(join(dir.path, "repo")).write("a", "1").commit("1");
-    await using server = await Server.start({ env: { PATH } });
-    await server.open(repo);
-    await server.status();
-    writeFileSync(log, "");
-    await server.status();
-    // The status, and `git remote` — an empty remote list is deliberately not
-    // cached, so a remote added in a terminal is noticed at the next refresh.
-    // What no refresh does is resolve the work-tree root again.
-    const calls = readFileSync(log, "utf8").trim().split("\n");
-    assert.ok(
-      calls.every((call) => !call.includes("rev-parse")),
-      calls.join("\n"),
-    );
-    assert.ok(calls.some((call) => /\|status\|/.test(call)), calls.join("\n"));
-    assert.ok(calls.some((call) => /\|remote\|$/.test(call)), calls.join("\n"));
-  });
+      });
+      const repo = Repo.init(join(dir.path, "repo"))
+        .write("a", "1")
+        .commit("1");
+      await using server = await Server.start({ env: { PATH } });
+      await server.open(repo);
+      await server.status();
+      writeFileSync(log, "");
+      await server.status();
+      // The status, and `git remote` — an empty remote list is deliberately not
+      // cached, so a remote added in a terminal is noticed at the next refresh.
+      // What no refresh does is resolve the work-tree root again.
+      const calls = readFileSync(log, "utf8").trim().split("\n");
+      assert.ok(
+        calls.every((call) => !call.includes("rev-parse")),
+        calls.join("\n"),
+      );
+      assert.ok(
+        calls.some((call) => /\|status\|/.test(call)),
+        calls.join("\n"),
+      );
+      assert.ok(
+        calls.some((call) => /\|remote\|$/.test(call)),
+        calls.join("\n"),
+      );
+    },
+  );
 
   test("a repository deleted while it is open", async () => {
     using dir = tempDir();
@@ -272,30 +294,37 @@ PATH='${process.env.PATH}' exec git "$@"`,
 });
 
 suite("diffs", () => {
-  test("a diff asks Git about that path, not the whole tree", { skip: !PORT_ONLY }, async () => {
-    using dir = tempDir();
-    const log = join(dir.path, "calls");
-    const PATH = fakeBin(join(dir.path, "bin"), {
-      git: `call=$(printf '%s|' "$@")
+  test(
+    "a diff asks Git about that path, not the whole tree",
+    { skip: !PORT_ONLY },
+    async () => {
+      using dir = tempDir();
+      const log = join(dir.path, "calls");
+      const PATH = fakeBin(join(dir.path, "bin"), {
+        git: `call=$(printf '%s|' "$@")
 printf '%s\\n' "$call" >> '${log}'
 PATH='${process.env.PATH}' exec git "$@"`,
-    });
-    const repo = Repo.init(join(dir.path, "repo"))
-      .write("a", "1")
-      .commit("first")
-      .write("a", "2");
-    await using server = await Server.start({ env: { PATH } });
-    await server.open(repo);
-    writeFileSync(log, "");
-    const diff = await server.diff("a");
-    assert.equal(diff.http, 200);
-    const calls = readFileSync(log, "utf8").trim().split("\n");
-    const status = calls.filter((call) => call.includes("|status|"));
-    assert.equal(status.length, 1, calls.join("\n"));
-    // The path is a literal pathspec after `--`, so no tree scan happens.
-    assert.match(status[0]!, /\|--\|a\|$/);
-    assert.ok(calls.some((call) => call.includes("|diff|")), calls.join("\n"));
-  });
+      });
+      const repo = Repo.init(join(dir.path, "repo"))
+        .write("a", "1")
+        .commit("first")
+        .write("a", "2");
+      await using server = await Server.start({ env: { PATH } });
+      await server.open(repo);
+      writeFileSync(log, "");
+      const diff = await server.diff("a");
+      assert.equal(diff.http, 200);
+      const calls = readFileSync(log, "utf8").trim().split("\n");
+      const status = calls.filter((call) => call.includes("|status|"));
+      assert.equal(status.length, 1, calls.join("\n"));
+      // The path is a literal pathspec after `--`, so no tree scan happens.
+      assert.match(status[0]!, /\|--\|a\|$/);
+      assert.ok(
+        calls.some((call) => call.includes("|diff|")),
+        calls.join("\n"),
+      );
+    },
+  );
 
   test("modified and untracked text files", async () => {
     using dir = tempDir();

@@ -206,9 +206,7 @@ if (data.shutdown)
       // "—" where the Bun version has no such protocol, rather than a guess.
       r.original ? number(r.original.median) : "—",
       number(r.port.median),
-      r.difference
-        ? change(r.difference)
-        : "no equivalent in the original",
+      r.difference ? change(r.difference) : "no equivalent in the original",
     ]),
   );
 

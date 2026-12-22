@@ -202,6 +202,6 @@ export function machine(): {
     product,
     note: virtual
       ? "Timings from a virtual machine say little about a real disk: the host, its cache and its other tenants are all in the way."
-      : "Set GIT_CLIENT_BENCH_NOTE to record the distribution, desktop and disk (for example \"EndeavourOS, KDE Plasma 6, Wayland, 7200 rpm HDD\").",
+      : 'Set GIT_CLIENT_BENCH_NOTE to record the distribution, desktop and disk (for example "EndeavourOS, KDE Plasma 6, Wayland, 7200 rpm HDD").',
   };
 }

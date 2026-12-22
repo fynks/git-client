@@ -72,6 +72,14 @@ is patched at run time, and the executable has no dependency on this folder.
 - `curl --http1.1` with several URLs on one connection, as curl pipelines
   them.
 
+### If the compiler refuses the pack
+
+`bun install` can restore `runtime-pack.json` on its own while the patched
+object files stay in place, and ScriptC then stops with
+`runtime pack artifact hash mismatch`. The patch treats the manifest as part of
+its state, so `bun run patch:runtime` finds the disagreement and rewrites it;
+no rebuild of the objects is needed, and the next build succeeds.
+
 ## Removing it
 
 Delete the two blocks and rebuild, or restore the pack with `npm ci`. No

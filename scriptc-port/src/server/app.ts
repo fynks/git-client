@@ -108,14 +108,7 @@ async function statusForPath(
 ): Promise<RepoStatus["files"]> {
   const r = await runGit(
     repoPath,
-    [
-      "status",
-      "--porcelain=v2",
-      "-z",
-      "--untracked-files=all",
-      "--",
-      path,
-    ],
+    ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--", path],
     { readOnly: true, timeoutMs: 15000, maxBytes: 1024 * 1024 },
   );
   return r.ok ? parseStatus(r.stdout).files : [];

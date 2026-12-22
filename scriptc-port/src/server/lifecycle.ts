@@ -118,10 +118,7 @@ export function createPresence(
         fire("the last browser tab closed");
         return;
       }
-      graceTimer = setTimeout(
-        () => fire("the last browser tab closed"),
-        grace,
-      );
+      graceTimer = setTimeout(() => fire("the last browser tab closed"), grace);
     },
   };
 }

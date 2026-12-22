@@ -80,7 +80,9 @@ function get(port: number, path: string, headers = ""): string {
 
 test("three requests in one packet get three answers", async () => {
   await using server = await Server.start();
-  const { text } = await exchange(server.port, [get(server.port, "/api/health").repeat(3)]);
+  const { text } = await exchange(server.port, [
+    get(server.port, "/api/health").repeat(3),
+  ]);
   assert.equal(count(text, "HTTP/1.1 200"), 3, text);
   assert.equal(count(text, '"ok":true'), 3, text);
 });
@@ -118,7 +120,9 @@ test("a batch after an idle connection is answered", async () => {
 
 test("a request with a body followed by others is answered in order", async () => {
   using dir = tempDir();
-  const repo = Repo.init(`${dir.path}/repo`).write("a.txt", "1").commit("first");
+  const repo = Repo.init(`${dir.path}/repo`)
+    .write("a.txt", "1")
+    .commit("first");
   await using server = await Server.start();
   const cookie = `cookie: ${server.cookie}\r\n`;
   const origin = `origin: ${server.origin}\r\n`;
@@ -140,12 +144,10 @@ test("an unauthorised request in a batch is refused on its own", async () => {
   await using server = await Server.start();
   const cookie = `cookie: ${server.cookie}\r\n`;
   const { text } = await exchange(server.port, [
-    get(server.port, "/api/health").repeat(2) + get(server.port, "/api/status") + get(server.port, "/api/status", cookie),
+    get(server.port, "/api/health").repeat(2) +
+      get(server.port, "/api/status") +
+      get(server.port, "/api/status", cookie),
   ]);
   // Two health answers, one 401 without the cookie, one 200 with it, in order.
-  assert.match(
-    text,
-    /200[\s\S]*200[\s\S]*401[\s\S]*200/,
-    text.slice(0, 400),
-  );
+  assert.match(text, /200[\s\S]*200[\s\S]*401[\s\S]*200/, text.slice(0, 400));
 });

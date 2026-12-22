@@ -2,10 +2,10 @@
 
 **Use the ScriptC executable as the daily driver on the low-resource laptop.** It passes every test that applies to it — 174 of them, run against the compiled binary — is ten times smaller, uses a quarter of the memory, starts in half the time and does half the disk work per refresh. Pin the version and build it through the CI workflow; that is the condition.
 
-| Implementation     | Pros                                                                                                       | Cons                                                                                     | Overall assessment       |
-| ------------------ | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------ |
-| **Original (Bun)** | One tool for everything, Hono works, builds in 2 seconds, runs on glibc 2.17                                | 43 MB file, 25 MiB idle, two Git processes per refresh, no exit when the browser closes   | The reference; the fallback |
-| **Port (ScriptC)** | 4 MB file, 6 MiB idle, one Git process per refresh, exits with the last tab, request limits, 174 tests       | Experimental compiler whose runtime pack must be patched, no Hono, builds in 19 s         | **Use this one**         |
+| Implementation     | Pros                                                                                                   | Cons                                                                                    | Overall assessment          |
+| ------------------ | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- | --------------------------- |
+| **Original (Bun)** | One tool for everything, Hono works, builds in 2 seconds, runs on glibc 2.17                           | 43 MB file, 25 MiB idle, two Git processes per refresh, no exit when the browser closes | The reference; the fallback |
+| **Port (ScriptC)** | 4 MB file, 6 MiB idle, one Git process per refresh, exits with the last tab, request limits, 174 tests | Experimental compiler whose runtime pack must be patched, no Hono, builds in 19 s       | **Use this one**            |
 
 - **Function:** 139 HTTP, security and lifecycle tests, 12 browser tests in Chromium, 23 unit tests and a dual run of Node.js against native code — all pass on the shipped executable. The other 19 cases test port-only features and skip against the Bun build; nothing fails.
 - **Security:** the same protections as the original plus a host and origin policy derived from configuration, 1 MiB body and 100-header limits, and 10 s / 30 s timeouts. 21 security tests.

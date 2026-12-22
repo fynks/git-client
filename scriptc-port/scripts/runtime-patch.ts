@@ -34,7 +34,11 @@ import { CACHE, ROOT } from "./paths.ts";
 
 const MODULES = join(ROOT, "node_modules");
 /** Package that holds the precompiled runtime for this host. */
-const PACK = join(MODULES, "@scriptc", `runtime-${process.platform}-${process.arch}-gnu`);
+const PACK = join(
+  MODULES,
+  "@scriptc",
+  `runtime-${process.platform}-${process.arch}-gnu`,
+);
 const ZIG_BIN = join(MODULES, `@zigc/${process.platform}-${process.arch}/bin`);
 
 /** The one unit this patches, and the file whose hash it changes. */
@@ -130,9 +134,9 @@ function sha256(path: string): string {
 }
 
 function scriptcVersion(): string {
-  const pkg = JSON.parse(
-    readFileSync(join(ROOT, "package.json"), "utf8"),
-  ) as { devDependencies?: Record<string, string> };
+  const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+    devDependencies?: Record<string, string>;
+  };
   const version = pkg.devDependencies?.scriptc;
   if (!version) throw new Error("package.json does not pin scriptc");
   return version;
@@ -148,7 +152,10 @@ function runtimeSources(version: string): string {
   if (existsSync(file)) return root;
   console.log(`runtime: fetching ScriptC ${version} sources (once, ${root})`);
   mkdirSync(root, { recursive: true });
-  const tarball = join(mkdtempSync(join(tmpdir(), "scriptc-src-")), "src.tar.gz");
+  const tarball = join(
+    mkdtempSync(join(tmpdir(), "scriptc-src-")),
+    "src.tar.gz",
+  );
   const url = `https://codeload.github.com/vercel-labs/scriptc/tar.gz/refs/tags/v${version}`;
   execFileSync("curl", ["-sSL", "--fail", "-o", tarball, url], {
     stdio: "inherit",
@@ -311,29 +318,41 @@ export function patchRuntime(): RuntimePatchReport[] {
       object,
     };
     reports.push(report);
-    // The pack already carries the build this patch made: nothing to do.
-    if (existsSync(object) && sha256(object) === installed[variant.id])
-      continue;
-    if (!existsSync(built) || statSync(built).mtimeMs < statSync(source).mtimeMs)
-      compile(root, variant, built, macros);
-    const hash = sha256(built);
-    if (existsSync(object) && hash === sha256(object)) {
-      // Installed already, but by hand or before the record existed.
-      installed[variant.id] = hash;
-      continue;
+    // The pack already carries the build this patch made, so there is nothing
+    // to compile. `rename` (below) replaces the directory entry rather than
+    // writing through it, which keeps Bun's hard-linked install cache pristine.
+    if (!existsSync(object) || sha256(object) !== installed[variant.id]) {
+      if (
+        !existsSync(built) ||
+        statSync(built).mtimeMs < statSync(source).mtimeMs
+      )
+        compile(root, variant, built, macros);
+      const hash = sha256(built);
+      if (existsSync(object) && hash === sha256(object)) {
+        // Installed already, but by hand or before the record existed.
+        installed[variant.id] = hash;
+      } else {
+        mkdirSync(join(object, ".."), { recursive: true });
+        renameSync(built, object);
+        installed[variant.id] = hash;
+        report.changed = true;
+      }
     }
-    const bytes = statSync(built).size;
-    mkdirSync(join(object, ".."), { recursive: true });
-    renameSync(built, object);
-    installed[variant.id] = hash;
-    if (variant.sha256 !== hash || variant.size !== bytes) {
+    // The manifest must declare what is on disk. A later `bun install` can
+    // restore runtime-pack.json on its own while the patched objects stay, and
+    // the compiler then refuses to link the pack.
+    const size = statSync(object).size;
+    const hash = sha256(object);
+    if (variant.sha256 !== hash || variant.size !== size) {
       variant.sha256 = hash;
-      variant.size = bytes;
+      variant.size = size;
       changed = true;
     }
-    report.changed = true;
   }
-  writeFileSync(join(root, "installed.json"), `${JSON.stringify(installed, null, 2)}\n`);
+  writeFileSync(
+    join(root, "installed.json"),
+    `${JSON.stringify(installed, null, 2)}\n`,
+  );
   if (changed) {
     writeFileSync(packFile, `${JSON.stringify(pack, null, 2)}\n`);
     // The pack's own integrity cache records the shipped files; the next

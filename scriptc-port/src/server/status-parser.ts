@@ -11,7 +11,11 @@
 //   "! <path>"
 //   "# branch.head <name>" | "# branch.upstream <name>"
 //   "# branch.ab +<ahead> -<behind>" | "# branch.oid <sha>"
-import type { BranchInfo, ChangeKind, FileChange } from "../../../src/shared/types.ts";
+import type {
+  BranchInfo,
+  ChangeKind,
+  FileChange,
+} from "../../../src/shared/types.ts";
 
 interface ParsedStatus {
   branch: BranchInfo;

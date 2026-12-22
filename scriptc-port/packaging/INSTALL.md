@@ -104,13 +104,13 @@ Put that in `~/.profile`, or accept the first launch taking a moment longer.
 
 ## Troubleshooting
 
-| Symptom                                   | What to do                                                                                       |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| "Git is not installed."                   | `sudo pacman -S git`; the program looks for `git` on `PATH`                                        |
-| The browser opens but the page is blank   | Reload once. The token in the URL is valid for one exchange; the cookie then carries the session   |
-| "Address already in use"                  | Set `GIT_CLIENT_PORT` to another port, or stop the other instance                                  |
-| The window opens on the wrong port        | A running instance holds the port; the new launch opens a tab on it                                |
-| The folder dialog does not appear         | Install `kdialog` or `zenity`, or use the folder browser in the page                               |
+| Symptom                                     | What to do                                                                                       |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| "Git is not installed."                     | `sudo pacman -S git`; the program looks for `git` on `PATH`                                      |
+| The browser opens but the page is blank     | Reload once. The token in the URL is valid for one exchange; the cookie then carries the session |
+| "Address already in use"                    | Set `GIT_CLIENT_PORT` to another port, or stop the other instance                                |
+| The window opens on the wrong port          | A running instance holds the port; the new launch opens a tab on it                              |
+| The folder dialog does not appear           | Install `kdialog` or `zenity`, or use the folder browser in the page                             |
 | It refuses to start: "another user owns it" | The folder belongs to another user; the program will not touch it                                |
 
 For anything else, start it with `--no-open` and read what it prints: it says

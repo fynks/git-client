@@ -27,19 +27,19 @@ This opens the browser. To install it, copy the one file `release/git-client-ser
 | `--version`     | Print the version                             |
 | `--dev`         | Turn authentication off. For development only |
 
-| Variable                        | Default        | Effect                                                                                     |
-| ------------------------------- | -------------- | ------------------------------------------------------------------------------------------ |
-| `GIT_CLIENT_PORT`               | a free port    | Port to use                                                                                |
-| `GIT_CLIENT_HOST`               | `127.0.0.1`    | Address to listen on                                                                       |
-| `GIT_CLIENT_UI_DIR`             | built-in copy  | Serve the UI from this folder                                                              |
-| `GIT_CLIENT_TRUSTED_HOSTS`      | none           | Host names (comma separated) this server answers to, for a reverse proxy in front of it     |
-| `GIT_CLIENT_MAX_BODY_BYTES`     | 1048576        | Largest JSON body accepted; bigger ones get 413                                            |
-| `GIT_CLIENT_MAX_HEADERS`        | 100            | Header fields per request; more get 431                                                    |
-| `GIT_CLIENT_HEADERS_TIMEOUT_MS` | 10000          | Time allowed to send the request head                                                      |
-| `GIT_CLIENT_REQUEST_TIMEOUT_MS` | 30000          | Time allowed for a whole request                                                           |
-| `GIT_CLIENT_KEEP_ALIVE_MS`      | 5000           | How long an idle kept-alive connection is kept                                             |
-| `GIT_CLIENT_EXIT_GRACE_MS`      | 8000           | How long the server waits for another tab after the last one leaves                        |
-| `GIT_CLIENT_IDLE_EXIT_MS`       | 0 (off)        | Exit after this much silence, as a fallback after a crash. Off unless you ask for it       |
+| Variable                        | Default       | Effect                                                                                  |
+| ------------------------------- | ------------- | --------------------------------------------------------------------------------------- |
+| `GIT_CLIENT_PORT`               | a free port   | Port to use                                                                             |
+| `GIT_CLIENT_HOST`               | `127.0.0.1`   | Address to listen on                                                                    |
+| `GIT_CLIENT_UI_DIR`             | built-in copy | Serve the UI from this folder                                                           |
+| `GIT_CLIENT_TRUSTED_HOSTS`      | none          | Host names (comma separated) this server answers to, for a reverse proxy in front of it |
+| `GIT_CLIENT_MAX_BODY_BYTES`     | 1048576       | Largest JSON body accepted; bigger ones get 413                                         |
+| `GIT_CLIENT_MAX_HEADERS`        | 100           | Header fields per request; more get 431                                                 |
+| `GIT_CLIENT_HEADERS_TIMEOUT_MS` | 10000         | Time allowed to send the request head                                                   |
+| `GIT_CLIENT_REQUEST_TIMEOUT_MS` | 30000         | Time allowed for a whole request                                                        |
+| `GIT_CLIENT_KEEP_ALIVE_MS`      | 5000          | How long an idle kept-alive connection is kept                                          |
+| `GIT_CLIENT_EXIT_GRACE_MS`      | 8000          | How long the server waits for another tab after the last one leaves                     |
+| `GIT_CLIENT_IDLE_EXIT_MS`       | 0 (off)       | Exit after this much silence, as a fallback after a crash. Off unless you ask for it    |
 
 The launcher token in the URL is exchanged for an HttpOnly `SameSite=Strict` cookie; every endpoint but `/api/health` needs it, and every mutation also needs an `Origin` this server answers as.
 
@@ -75,23 +75,23 @@ The program never reads or writes your global Git configuration and never touche
 
 ## Commands
 
-| Command                    | What it does                                                                                                                    |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `bun run dev`              | Run the server from source in Node.js, with Vite for the UI. Nothing is compiled                                                  |
-| `bun run check`            | Type check, and ask ScriptC whether everything can be compiled                                                                   |
+| Command                     | What it does                                                                                                                    |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `bun run dev`               | Run the server from source in Node.js, with Vite for the UI. Nothing is compiled                                                |
+| `bun run check`             | Type check, and ask ScriptC whether everything can be compiled                                                                  |
 | `bun test` (`bun run test`) | Test the executable over HTTP, security and lifecycle cases included                                                            |
-| `bun run test:unit`        | Unit tests in Node.js                                                                                                            |
-| `bun run test:dual`        | Run the unit tests in Node.js and as native code, and compare                                                                    |
-| `bun run test:browser`     | Click through the UI in Chromium                                                                                                 |
-| `bun run test:original`    | Run the same HTTP tests against the Bun executable (port-only cases skip)                                                        |
-| `bun run coverage`         | Show how much of the code ScriptC compiles statically                                                                            |
-| `bun run build`            | Build the UI, then the executable                                                                                                |
-| `bun run build:server`     | Only the executable; `patch:runtime` is part of it                                                                                |
-| `bun run patch:runtime`    | Apply the pipelining fix to the runtime pack, on its own                                                                          |
-| `bun run package`          | Pack `release/*.tar.gz` and `release/SHA256SUMS`                                                                                  |
-| `bun run release`          | Install, check, build, test, and pack                                                                                             |
-| `bun run clean`            | Delete everything the build creates                                                                                               |
-| `bun run benchmark`        | Compare the two executables. About 15 minutes, or 2 with `-- --quick`; see [the method](../comparison/benchmark-methodology.md)  |
+| `bun run test:unit`         | Unit tests in Node.js                                                                                                           |
+| `bun run test:dual`         | Run the unit tests in Node.js and as native code, and compare                                                                   |
+| `bun run test:browser`      | Click through the UI in Chromium                                                                                                |
+| `bun run test:original`     | Run the same HTTP tests against the Bun executable (port-only cases skip)                                                       |
+| `bun run coverage`          | Show how much of the code ScriptC compiles statically                                                                           |
+| `bun run build`             | Build the UI, then the executable                                                                                               |
+| `bun run build:server`      | Only the executable; `patch:runtime` is part of it                                                                              |
+| `bun run patch:runtime`     | Apply the pipelining fix to the runtime pack, on its own                                                                        |
+| `bun run package`           | Pack `release/*.tar.gz` and `release/SHA256SUMS`                                                                                |
+| `bun run release`           | Install, check, build, test, and pack                                                                                           |
+| `bun run clean`             | Delete everything the build creates                                                                                             |
+| `bun run benchmark`         | Compare the two executables. About 15 minutes, or 2 with `-- --quick`; see [the method](../comparison/benchmark-methodology.md) |
 
 Bun runs the build scripts and the tests; it is never the runtime of the server. `bunfig.toml` raises the per-test timeout, because some cases wait out a 5 s Git timeout or a 6 s keep-alive window on purpose. The test files have no `.test` in their names, so `bun test` in the parent folder does not run them.
 
@@ -99,13 +99,13 @@ Bun runs the build scripts and the tests; it is never the runtime of the server.
 
 The UI, the status parser, the preferences and the shared types are **one copy**: both builds compile `../src/ui` and `../src/shared`. What depends on Bun or Hono was replaced:
 
-| Original             | Port                                                              | Why                                        |
-| -------------------- | ----------------------------------------------------------------- | ------------------------------------------ |
-| Hono and `Bun.serve` | `src/server/http.ts`, about 200 lines on `node:http`              | ScriptC 0.6.0 cannot compile Hono natively |
-| `Bun.spawn`          | `node:child_process` in `git.ts`, `index.ts` and `folder-picker.ts` | Bun API                                  |
-| `Bun.which`          | `src/server/which.ts`                                             | Bun API                                    |
-| `Bun.file`           | `node:fs`                                                         | Bun API                                    |
-| `--asset ./dist`     | `scripts/embed-ui.ts` turns the built UI into a TypeScript module | ScriptC cannot embed files                 |
+| Original             | Port                                                                | Why                                        |
+| -------------------- | ------------------------------------------------------------------- | ------------------------------------------ |
+| Hono and `Bun.serve` | `src/server/http.ts`, about 200 lines on `node:http`                | ScriptC 0.6.0 cannot compile Hono natively |
+| `Bun.spawn`          | `node:child_process` in `git.ts`, `index.ts` and `folder-picker.ts` | Bun API                                    |
+| `Bun.which`          | `src/server/which.ts`                                               | Bun API                                    |
+| `Bun.file`           | `node:fs`                                                           | Bun API                                    |
+| `--asset ./dist`     | `scripts/embed-ui.ts` turns the built UI into a TypeScript module   | ScriptC cannot embed files                 |
 
 The executable contains the UI. It is built with `--node-islands=off --strip --optimization release`, so the build fails rather than running any part in an embedded Node.js.
 

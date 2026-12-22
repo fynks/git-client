@@ -196,52 +196,62 @@ PATH='${process.env.PATH}' exec git "$@"`,
     assert.equal((await server.api("POST", "/api/fetch")).http, 200);
   });
 
-  test("a hung Git is killed at its timeout and reported", { timeout: 120_000 }, async () => {
-    using dir = tempDir();
-    const repo = Repo.init(join(dir.path, "repo")).write("a", "1").commit("1");
-    const slow = join(dir.path, "slow");
-    const PATH = fakeBin(join(dir.path, "bin"), {
-      git: `case "$*" in *' rev-parse '*) [ -f '${slow}' ] && exec sleep 60;; esac
+  test(
+    "a hung Git is killed at its timeout and reported",
+    { timeout: 120_000 },
+    async () => {
+      using dir = tempDir();
+      const repo = Repo.init(join(dir.path, "repo"))
+        .write("a", "1")
+        .commit("1");
+      const slow = join(dir.path, "slow");
+      const PATH = fakeBin(join(dir.path, "bin"), {
+        git: `case "$*" in *' rev-parse '*) [ -f '${slow}' ] && exec sleep 60;; esac
 PATH='${process.env.PATH}' exec git "$@"`,
-    });
-    // Launched with the repository remembered, so the first refresh is the one
-    // that has to resolve the work-tree root (`git rev-parse`) and can hang:
-    // after a repository is opened the root is cached and refreshes skip it.
-    const home = join(dir.path, "home");
-    mkdirSync(join(home, "git-client"), { recursive: true });
-    writeFileSync(
-      join(home, "git-client", "config.json"),
-      JSON.stringify({ lastRepositoryPath: repo.dir }),
-    );
-    await using server = await Server.start({ env: { PATH }, home });
-    writeFileSync(slow, "");
-    const started = Date.now();
-    const status = await server.status(); // rev-parse has a 5 s timeout
-    const seconds = (Date.now() - started) / 1000;
-    assert.ok(seconds > 4 && seconds < 8, `${seconds} s`);
-    assert.equal(status.open, false);
-    assert.equal(status.error, "Opening the repository timed out.");
-    assert.deepEqual(server.children(), []);
-  });
+      });
+      // Launched with the repository remembered, so the first refresh is the one
+      // that has to resolve the work-tree root (`git rev-parse`) and can hang:
+      // after a repository is opened the root is cached and refreshes skip it.
+      const home = join(dir.path, "home");
+      mkdirSync(join(home, "git-client"), { recursive: true });
+      writeFileSync(
+        join(home, "git-client", "config.json"),
+        JSON.stringify({ lastRepositoryPath: repo.dir }),
+      );
+      await using server = await Server.start({ env: { PATH }, home });
+      writeFileSync(slow, "");
+      const started = Date.now();
+      const status = await server.status(); // rev-parse has a 5 s timeout
+      const seconds = (Date.now() - started) / 1000;
+      assert.ok(seconds > 4 && seconds < 8, `${seconds} s`);
+      assert.equal(status.open, false);
+      assert.equal(status.error, "Opening the repository timed out.");
+      assert.deepEqual(server.children(), []);
+    },
+  );
 
-  test("a helper that Git started ends with it", { timeout: 120_000 }, async () => {
-    using dir = tempDir();
-    const repo = Repo.init(join(dir.path, "repo"));
-    const helper = join(dir.path, "helper");
-    // Like git-remote-https on a dead connection: it holds Git's pipes open.
-    const PATH = fakeBin(join(dir.path, "bin"), {
-      git: `case "$*" in *' rev-parse '*) sleep 60 & echo $! > '${helper}'; wait;; esac
+  test(
+    "a helper that Git started ends with it",
+    { timeout: 120_000 },
+    async () => {
+      using dir = tempDir();
+      const repo = Repo.init(join(dir.path, "repo"));
+      const helper = join(dir.path, "helper");
+      // Like git-remote-https on a dead connection: it holds Git's pipes open.
+      const PATH = fakeBin(join(dir.path, "bin"), {
+        git: `case "$*" in *' rev-parse '*) sleep 60 & echo $! > '${helper}'; wait;; esac
 PATH='${process.env.PATH}' exec git "$@"`,
-    });
-    await using server = await Server.start({ env: { PATH } });
-    const started = Date.now();
-    const status = await server.open(repo); // rev-parse has a 5 s timeout
-    const seconds = (Date.now() - started) / 1000;
-    assert.ok(seconds > 4 && seconds < 8, `${seconds} s`);
-    assert.equal(status.error, "Opening the repository timed out.");
-    const pid = Number(readFileSync(helper, "utf8"));
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-  });
+      });
+      await using server = await Server.start({ env: { PATH } });
+      const started = Date.now();
+      const status = await server.open(repo); // rev-parse has a 5 s timeout
+      const seconds = (Date.now() - started) / 1000;
+      assert.ok(seconds > 4 && seconds < 8, `${seconds} s`);
+      assert.equal(status.error, "Opening the repository timed out.");
+      const pid = Number(readFileSync(helper, "utf8"));
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    },
+  );
 
   test("a status larger than 16 MB fails instead of looking clean", async () => {
     using dir = tempDir();

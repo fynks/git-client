@@ -122,4 +122,3 @@ export function originAccepted(
   const seen = url.port ? Number(url.port) : 80;
   return seen === port;
 }
-

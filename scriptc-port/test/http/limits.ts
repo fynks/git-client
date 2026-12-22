@@ -30,14 +30,21 @@ function raw(
 
 const bodyOf = (bytes: number): string => "x".repeat(bytes);
 
-test("a body over 1 MiB is refused with 413", { skip: !PORT_ONLY }, async () => {
-  await using server = await Server.start();
-  const reply = await server
-    .request("POST", "/api/open", { raw: bodyOf(2 * 1024 * 1024) })
-    .catch((error: NodeJS.ErrnoException) => ({ status: 413, text: error.code }));
-  assert.equal(reply.status, 413);
-  assert.equal((await server.status()).http, 200);
-});
+test(
+  "a body over 1 MiB is refused with 413",
+  { skip: !PORT_ONLY },
+  async () => {
+    await using server = await Server.start();
+    const reply = await server
+      .request("POST", "/api/open", { raw: bodyOf(2 * 1024 * 1024) })
+      .catch((error: NodeJS.ErrnoException) => ({
+        status: 413,
+        text: error.code,
+      }));
+    assert.equal(reply.status, 413);
+    assert.equal((await server.status()).http, 200);
+  },
+);
 
 test("a body just under the limit is read", { skip: !PORT_ONLY }, async () => {
   using dir = tempDir();
@@ -74,44 +81,52 @@ test("too many header fields are refused", { skip: !PORT_ONLY }, async () => {
   assert.equal((await server.status()).http, 200);
 });
 
-test("a head that arrives too slowly is cut off", { skip: !PORT_ONLY }, async () => {
-  await using server = await Server.start({
-    env: { GIT_CLIENT_HEADERS_TIMEOUT_MS: "300" },
-  });
-  const started = performance.now();
-  const reply = await new Promise<string>((resolve) => {
-    const socket = net.connect(server.port, "127.0.0.1");
-    let out = "";
-    socket.setEncoding("utf8");
-    socket.on("data", (chunk: string) => (out += chunk));
-    socket.on("close", () => resolve(out));
-    socket.on("error", () => resolve(out));
-    socket.write("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n");
-    setTimeout(() => socket.destroy(), 3000);
-  });
-  const waited = performance.now() - started;
-  // Either a 408 answer or a closed connection, but not after 3 s of waiting.
-  assert.ok(waited < 2500, `${waited} ms`);
-  assert.ok(reply === "" || /^HTTP\/1\.1 408 /.test(reply), reply);
-});
-
-test("an idle kept-alive connection is closed", { skip: !PORT_ONLY }, async () => {
-  await using server = await Server.start({
-    env: { GIT_CLIENT_KEEP_ALIVE_MS: "400" },
-  });
-  const closedAfter = await new Promise<number>((resolve) => {
-    const socket = net.connect(server.port, "127.0.0.1");
+test(
+  "a head that arrives too slowly is cut off",
+  { skip: !PORT_ONLY },
+  async () => {
+    await using server = await Server.start({
+      env: { GIT_CLIENT_HEADERS_TIMEOUT_MS: "300" },
+    });
     const started = performance.now();
-    // A browser reads the answer; a socket that never reads holds the
-    // server's write, so read it here too.
-    socket.setEncoding("utf8");
-    socket.on("data", () => {});
-    socket.on("error", () => resolve(performance.now() - started));
-    socket.on("close", () => resolve(performance.now() - started));
-    socket.write(
-      `GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\n\r\n`,
-    );
-    setTimeout(() => resolve(-1), 4000);
-  });
-  assert.ok(closedAfter >= 0 && closedAfter < 3500, `${closedAfter} ms`);
-});
+    const reply = await new Promise<string>((resolve) => {
+      const socket = net.connect(server.port, "127.0.0.1");
+      let out = "";
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => (out += chunk));
+      socket.on("close", () => resolve(out));
+      socket.on("error", () => resolve(out));
+      socket.write("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+      setTimeout(() => socket.destroy(), 3000);
+    });
+    const waited = performance.now() - started;
+    // Either a 408 answer or a closed connection, but not after 3 s of waiting.
+    assert.ok(waited < 2500, `${waited} ms`);
+    assert.ok(reply === "" || /^HTTP\/1\.1 408 /.test(reply), reply);
+  },
+);
+
+test(
+  "an idle kept-alive connection is closed",
+  { skip: !PORT_ONLY },
+  async () => {
+    await using server = await Server.start({
+      env: { GIT_CLIENT_KEEP_ALIVE_MS: "400" },
+    });
+    const closedAfter = await new Promise<number>((resolve) => {
+      const socket = net.connect(server.port, "127.0.0.1");
+      const started = performance.now();
+      // A browser reads the answer; a socket that never reads holds the
+      // server's write, so read it here too.
+      socket.setEncoding("utf8");
+      socket.on("data", () => {});
+      socket.on("error", () => resolve(performance.now() - started));
+      socket.on("close", () => resolve(performance.now() - started));
+      socket.write(
+        `GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\n\r\n`,
+      );
+      setTimeout(() => resolve(-1), 4000);
+    });
+    assert.ok(closedAfter >= 0 && closedAfter < 3500, `${closedAfter} ms`);
+  },
+);

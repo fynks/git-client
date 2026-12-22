@@ -196,14 +196,19 @@ suite("UI in Chromium", () => {
     // (src/server/lifecycle.ts). A backend without the feature is never
     // contacted, and this test then fails on the exit — so it runs only when
     // the executable advertises it.
-    const health = await server.api<{ features?: string[] }>("GET", "/api/health");
+    const health = await server.api<{ features?: string[] }>(
+      "GET",
+      "/api/health",
+    );
     if (!health.features?.includes("exit-on-close")) return;
     // Cookies are keyed by host and ignore the port, so the second server's
     // session cookie replaces this one: keep a copy and put it back after.
     const mine = (await page.cookies(server.origin)).find(
       (cookie: any) => cookie.name === "git_client_session",
     );
-    const other = await Server.start({ env: { GIT_CLIENT_EXIT_GRACE_MS: "300" } });
+    const other = await Server.start({
+      env: { GIT_CLIENT_EXIT_GRACE_MS: "300" },
+    });
     try {
       const [, value = ""] = other.cookie.split("=");
       await page.setCookie({
