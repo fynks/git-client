@@ -119,7 +119,7 @@ export function DiffViewer({
         <span className="diff-tags">
           {kindBadge && (
             <span
-              className={`badge ${selected.kind === "added" ? "add" : selected.kind === "deleted" ? "del" : ""}`}
+              className={`badge diff-badge ${selected.kind === "added" ? "add" : selected.kind === "deleted" ? "del" : ""}`}
             >
               {kindBadge}
             </span>

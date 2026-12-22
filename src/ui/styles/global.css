@@ -599,6 +599,12 @@ a {
   background: rgba(224, 164, 91, 0.16);
   color: var(--warn);
 }
+/* The diff header names the change in full, so this badge sizes to its text. */
+.diff-badge {
+  width: auto;
+  min-width: 18px;
+  padding: 0 6px;
+}
 
 .row-action,
 .section-action {
