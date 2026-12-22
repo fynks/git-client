@@ -129,13 +129,9 @@ const mtree = (dir: string, rel: string): string[] => {
         .flatMap((entry) => mtree(dir, `${rel}/${entry}`)),
     ];
   if (st.isSymbolicLink())
-    return [
-      `./${rel} type=link ${common} link=${readlinkSync(full)}`,
-    ];
+    return [`./${rel} type=link ${common} link=${readlinkSync(full)}`];
   const hash = createHash("sha256").update(readFileSync(full)).digest("hex");
-  return [
-    `./${rel} type=file ${common} size=${st.size} sha256digest=${hash}`,
-  ];
+  return [`./${rel} type=file ${common} size=${st.size} sha256digest=${hash}`];
 };
 const manifest = [
   "#mtree",
@@ -144,10 +140,7 @@ const manifest = [
     .sort()
     .flatMap((entry) => mtree(staging, entry)),
 ].join("\n");
-writeFileSync(
-  join(staging, ".MTREE"),
-  gzipSync(Buffer.from(`${manifest}\n`)),
-);
+writeFileSync(join(staging, ".MTREE"), gzipSync(Buffer.from(`${manifest}\n`)));
 
 // Archive entries must live at the root of the tarball (no "./" prefix), or
 // libalpm cannot find .PKGINFO. Root-owned, as a system package must be.
