@@ -143,15 +143,28 @@ Three more were only in the original: a JSON body of `null` and the path `/%00` 
 ```sh
 bun install --frozen-lockfile
 bun run build
-bun run test           # HTTP, security and lifecycle, against the executable
-bun run test:ui        # every React component rendered to HTML
-bun run test:unit      # unit tests in Node.js
-bun run test:dual      # the same unit tests in Node.js and as native code
-bun run test:browser   # Chromium
+bun run test           # the rules, then the executable over real HTTP
+bun run test:browser   # the real UI in Chromium
 ```
 
-Bun runs the build scripts and the tests; it is never the runtime of the server. The cases that measure memory over thousands of Git calls or a 300 MB file set their own two-minute timeout, because Bun ignores the one in `bunfig.toml`; everything else finishes inside the default five seconds.
+These are the commands of the tree as it is now: the suite was later cut to what earns its place (see below), so `test:ui`, `test:unit` and `test:dual` no longer exist. The counts in the table describe the run of 22 December 2026, before that cut.
+
+Bun runs the build scripts and the tests; it is never the runtime of the server.
 
 ## Tests that were removed
 
 The suite is meant to prove behaviour, not to be long. Three cases were deleted because another test already covered what they claimed: "ten requests in one packet get ten answers" (the same parser loop as the three-request case), "a batch after an idle connection is answered" (the same keep-alive reuse as the test that spaces requests out), and a unit test of a partially staged file (covered end to end against a real repository, with its diff, in the HTTP suite). Nothing was removed to make a number look better: the count went from 139 to 140 because three dashboard and shutdown cases were added and three were dropped.
+
+## The suite after the simplification
+
+The suite was then cut to the cases that prove something a change could plausibly break, in three files instead of twelve:
+
+|            | Before                                          | After                               |
+| ---------- | ----------------------------------------------- | ----------------------------------- |
+| Test files | 12 (plus a harness and a dual-run script)       | 3 (plus a harness)                  |
+| Test lines | 3,991                                           | 1,063                               |
+| Cases      | 175 (140 HTTP, 13 browser, 22 unit, 22 dual)    | 34 (28 in `test`, 6 in the browser) |
+| Runtime    | about 35 s for HTTP, 22 s for the dual run      | 0.7 s and 2 s                       |
+| CI         | 17 steps, Node.js 26 installed for the dual run | 11 steps, Bun only                  |
+
+The 22 dual-run cases went with the dual run itself: the same rules are covered by `test/unit.ts`, and running them a second time in Node.js proved the compiler, not the program. The 13 React render cases went because the browser suite renders the same components for real. The remaining browser cases are the six that need a browser to mean anything: the launcher exchange, opening a repository through the dialog, a text and a binary diff, stage and commit, the dashboard stopping the server, and no console or CSP errors along the way.

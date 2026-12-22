@@ -1,8 +1,8 @@
 name: CI
 
-# One program, one workflow: build the executable, run every suite against it,
-# and check that it links to nothing but libc. The server itself is compiled
-# ahead of time by ScriptC; Bun and Node.js appear here only as tooling.
+# One program, one workflow: check the types, build the executable, run the
+# suites against it, and check that it links to nothing but libc. The server is
+# compiled ahead of time by ScriptC; Bun appears here only as tooling.
 
 on:
   push:
@@ -29,40 +29,8 @@ jobs:
         with:
           bun-version: "1.5.x"
 
-      # The dual run compares the native code with Node.js, so the reference
-      # must be the version the project targets: the runner's own Node.js is
-      # older and cannot run TypeScript.
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "26.x"
-
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
-
-      # ScriptC and every build tool are pinned exactly in package.json, and
-      # bun.lock pins what they resolve to. Build dependencies are dev
-      # dependencies; the executable has no runtime dependencies at all.
-      - name: Pinned versions
-        run: |
-          bun --version
-          node --version
-          node -e 'const major = Number(process.versions.node.split(".")[0]);
-            if (major < 26) {
-              console.error(`Node.js ${process.version} cannot run TypeScript; the reference must be 26 or newer.`);
-              process.exit(1);
-            }'
-          bun -e 'const p = await Bun.file("package.json").json();
-            console.log("scriptc", p.devDependencies.scriptc);
-            console.log("typescript", p.devDependencies.typescript);
-            console.log("vite", p.devDependencies.vite);
-            console.log("zig", p.devDependencies["@zigc/cli"]);'
-
-      # The runtime pack ships with the pipelining bug; `build:server` patches
-      # it before compiling (see native/README.md). A no-op means it was already
-      # patched, and the check below proves the patch is in place.
-      - name: Patch the runtime pack
-        run: bun scripts/runtime-patch.ts
 
       - name: Type check and ScriptC coverage
         run: bun run check
@@ -73,20 +41,10 @@ jobs:
       - name: Build the executable
         run: bun run build
 
-      # Everything below runs against the compiled executable, not against
-      # Node.js: the HTTP suite spawns it, the unit tests compile to native
-      # binaries and compare with Node.js, and the browser suite drives Chromium.
-      - name: HTTP, security and lifecycle tests
+      # Everything below runs against the compiled executable, not against a
+      # runtime: the suites spawn it and drive it over real HTTP and Chromium.
+      - name: Unit and HTTP tests
         run: bun run test
-
-      - name: UI render tests
-        run: bun run test:ui
-
-      - name: Unit tests (Node.js and native)
-        run: bun run test:unit
-
-      - name: Same report from Node.js and the native build
-        run: bun run test:dual
 
       - name: Browser tests
         run: bun run test:browser

@@ -82,36 +82,33 @@ The program never reads or writes your global Git configuration and never touche
 
 ## Commands
 
-| Command                 | What it does                                                                     |
-| ----------------------- | -------------------------------------------------------------------------------- |
-| `bun run dev`           | Run the server from source in Node.js, with Vite for the UI. Nothing is compiled |
-| `bun run check`         | Type check, and ask ScriptC whether everything can be compiled                   |
-| `bun run test`          | Test the executable over HTTP, security and lifecycle cases included             |
-| `bun run test:ui`       | Render every React component to HTML in Bun, to catch a broken prop or icon      |
-| `bun run test:unit`     | Unit tests in Node.js                                                            |
-| `bun run test:dual`     | Run the unit tests in Node.js and as native code, and compare                    |
-| `bun run test:browser`  | Click through the UI in Chromium                                                 |
-| `bun run coverage`      | Show how much of the code ScriptC compiles statically                            |
-| `bun run build`         | Build the UI, then the executable                                                |
-| `bun run build:server`  | Only the executable; `patch:runtime` is part of it                               |
-| `bun run patch:runtime` | Apply the pipelining fix to the runtime pack, on its own                         |
-| `bun run package`       | Pack `release/*.tar.gz` and `release/SHA256SUMS`                                 |
-| `bun run release`       | Install, check, build, test and pack                                             |
-| `bun run clean`         | Delete everything the build creates                                              |
+| Command                 | What it does                                                                      |
+| ----------------------- | --------------------------------------------------------------------------------- |
+| `bun run dev`           | Run the server from source in Node.js, with Vite for the UI. Nothing is compiled  |
+| `bun run check`         | Type check, and ask ScriptC whether everything can be compiled                    |
+| `bun run test`          | The unit rules and the executable driven over real HTTP: 28 cases, under a second |
+| `bun run test:browser`  | Click through the UI in Chromium: 6 cases, end to end                             |
+| `bun run coverage`      | Show how much of the code ScriptC compiles statically                             |
+| `bun run build`         | Build the UI, then the executable                                                 |
+| `bun run build:server`  | Only the executable; `patch:runtime` is part of it                                |
+| `bun run patch:runtime` | Apply the pipelining fix to the runtime pack, on its own                          |
+| `bun run package`       | Pack `release/*.tar.gz` and `release/SHA256SUMS`                                  |
+| `bun run release`       | Install, check, build, test and pack                                              |
+| `bun run clean`         | Delete everything the build creates                                               |
 
-Bun runs the build scripts and the tests; it is never the runtime of the server. The HTTP and unit suites are `node:test` files without `.test` in their names, so a plain `bun test` does not pick them up — the scripts above name them. `bunfig.toml` asks for a two-minute per-test timeout, but Bun ignores it for these files: the three cases that measure memory over thousands of Git calls or a 300 MB file set their own timeout, and the rest finish in the default five seconds.
+Bun runs the build scripts and the tests; it is never the runtime of the server. There are three test files and no more: `test/unit.ts` (the rules worth pinning down — Git output parsing, cookie and origin checks), `test/server.ts` (the compiled executable driven over real HTTP against real repositories) and `test/browser/ui.ts` (the real UI in Chromium). `test/harness.ts` is the launcher they share.
 
 ## How it is built
 
-`src/server` is the HTTP layer, the Git calls, the lifecycle and the embedding of the UI; `src/ui` is the React front end; `src/shared` holds the types both use. ScriptC cannot compile Bun or Hono, so what those provided was replaced:
+`src/server` is seven files: `http.ts` (node:http, replies as a discriminated union), `app.ts` (one dispatch function over a table of routes, and the handlers), `repo.ts` (porcelain parsing, status, diffs, preferences), `git.ts` (child processes, error messages, the per-repository queue), `security.ts` (token, cookie, Host and Origin rules, CSP), `ui.ts` (the embedded UI, the file server, the folder dialog) and `index.ts` (flags, the single-instance lock, presence, the browser launch). `src/ui` is the React front end; `src/shared` holds the types both use. ScriptC cannot compile Bun or Hono, so what those provided was replaced:
 
-| Replaced             | With                                                                | Why                                        |
-| -------------------- | ------------------------------------------------------------------- | ------------------------------------------ |
-| Hono and `Bun.serve` | `src/server/http.ts`, about 200 lines on `node:http`                | ScriptC 0.6.0 cannot compile Hono natively |
-| `Bun.spawn`          | `node:child_process` in `git.ts`, `index.ts` and `folder-picker.ts` | Bun API                                    |
-| `Bun.which`          | `src/server/which.ts`                                               | Bun API                                    |
-| `Bun.file`           | `node:fs`                                                           | Bun API                                    |
-| `--asset ./dist`     | `scripts/embed-ui.ts` turns the built UI into a TypeScript module   | ScriptC cannot embed files                 |
+| Replaced             | With                                                              | Why                                        |
+| -------------------- | ----------------------------------------------------------------- | ------------------------------------------ |
+| Hono and `Bun.serve` | `src/server/http.ts`, about 200 lines on `node:http`              | ScriptC 0.6.0 cannot compile Hono natively |
+| `Bun.spawn`          | `node:child_process` in `git.ts`, `index.ts` and `ui.ts`          | Bun API                                    |
+| `Bun.which`          | a `PATH` scan in `git.ts` and `ui.ts`, run once per lookup        | Bun API                                    |
+| `Bun.file`           | `node:fs`                                                         | Bun API                                    |
+| `--asset ./dist`     | `scripts/embed-ui.ts` turns the built UI into a TypeScript module | ScriptC cannot embed files                 |
 
 The executable contains the UI. It is built with `--node-islands=off --strip --optimization release`, so the build fails rather than running any part in an embedded Node.js.
 
@@ -121,7 +118,7 @@ One thing is a patch rather than a replacement: ScriptC 0.6.0 answers only the f
 
 - **Cookies ignore the port.** A browser sends the session cookie to every server on `127.0.0.1`, whatever port it uses, so another local program can read it if you point your browser at it. The cookie is HttpOnly and `SameSite=Strict`, the server is loopback-only, and the token is single-use and rotates.
 - **Range requests** for UI files return the whole file.
-- **`HEAD`** answers with the headers of a `GET` but no body, without a `content-length`.
+- **`HEAD`** answers with the headers of a `GET`, `content-length` included, and no body.
 - **Charset** is spelt `charset=utf-8`.
 - **File names with emoji** sort last instead of by code point, because ScriptC's `localeCompare` does not read the host locale.
 - **Idle exit** is off by default; see above if you want it.

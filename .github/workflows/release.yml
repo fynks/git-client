@@ -1,8 +1,8 @@
 name: Release
 
-# Manual trigger only. Builds the native executable, runs every suite against
-# it, and publishes it as a GitHub release whose tag/title follows
-# YYYY-MM-DD-VX, where X auto-increments (1, 2, ...) within each calendar day.
+# Manual trigger only. Builds the native executable, runs the suites against it,
+# and publishes it as a GitHub release whose tag/title follows YYYY-MM-DD-VX,
+# where X auto-increments (1, 2, ...) within each calendar day.
 
 on:
   workflow_dispatch:
@@ -34,16 +34,8 @@ jobs:
         with:
           bun-version: "1.5.x"
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "26.x"
-
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
-
-      - name: Patch the runtime pack
-        run: bun scripts/runtime-patch.ts
 
       - name: Type check, and ask ScriptC whether everything can be compiled
         run: bun run check
@@ -51,17 +43,8 @@ jobs:
       - name: Build the UI and the executable
         run: bun run build
 
-      - name: HTTP, security and lifecycle tests
+      - name: Unit and HTTP tests
         run: bun run test
-
-      - name: UI render tests
-        run: bun run test:ui
-
-      - name: Unit tests (Node.js and native)
-        run: bun run test:unit
-
-      - name: Same report from Node.js and the native build
-        run: bun run test:dual
 
       - name: Browser tests
         run: bun run test:browser

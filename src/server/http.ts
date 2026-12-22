@@ -1,269 +1,238 @@
-// The HTTP layer, on node:http: exact routes, a fallback for every other GET,
-// JSON bodies with a size limit, and replies.
-//
-// It replaces Hono and Bun.serve and keeps the parts of `app` and `c.req` that
-// app.ts uses. Hono 5.0.3 is outside the native subset of ScriptC 0.6.0: the
-// build refuses it with `--node-islands=off` (SC8002), and without that flag
-// its default router and `c.json`/`c.text` fail at run time.
+// HTTP on node:http: JSON bodies with a cap, replies as a discriminated union,
+// files streamed at the client's pace. No router class: `app.ts` dispatches.
 import { createReadStream } from "node:fs";
-import {
-  createServer,
-  type IncomingMessage,
-  type Server,
-  type ServerResponse,
-} from "node:http";
+import { createServer, type IncomingMessage, type Server } from "node:http";
 
-function environmentNumber(name: string, fallback: number): number {
+const num = (name: string, fallback: number): number => {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && value > 0 ? value : fallback;
-}
+};
 
-/**
- * Bodies are JSON commands (a path, a commit message), so 1 MiB is far more
- * than any route needs and keeps a local process from making the server
- * buffer hundreds of megabytes. node:http has no limit of its own.
- */
-export const MAX_BODY_BYTES = environmentNumber(
-  "GIT_CLIENT_MAX_BODY_BYTES",
-  1024 * 1024,
+/** Bodies are JSON commands (a path, a message): 1 MiB is far above any need. */
+export const MAX_BODY_BYTES = num("GIT_CLIENT_MAX_BODY_BYTES", 1 << 20);
+
+/** Socket limits for a local single-user server. */
+export const LIMITS = {
+  maxHeadersCount: num("GIT_CLIENT_MAX_HEADERS", 100),
+  headersTimeout: num("GIT_CLIENT_HEADERS_TIMEOUT_MS", 10_000),
+  requestTimeout: num("GIT_CLIENT_REQUEST_TIMEOUT_MS", 30_000),
+  keepAliveTimeout: num("GIT_CLIENT_KEEP_ALIVE_MS", 5_000),
+};
+
+export type Headers = Readonly<Record<string, string>>;
+
+/** Every reply the server can make; `send` is the only code that writes one. */
+export type Reply = { status: number; headers?: Headers } & (
+  | { type: "json"; data: unknown }
+  | { type: "text"; text: string }
+  | { type: "bytes"; body: Buffer }
+  | { type: "file"; path: string; size: number }
 );
 
-/**
- * Limits and timeouts of the listening socket. They are the settings a local
- * single-user server wants: small header budgets, a short idle keep-alive (the
- * UI opens a new connection when it needs one), and a request deadline that
- * still fits a slow Git operation's *response*.
- */
-export const SERVER_LIMITS = {
-  /** Header names a request may carry (node:http's default is 2000). */
-  maxHeadersCount: environmentNumber("GIT_CLIENT_MAX_HEADERS", 100),
-  /** The whole head, in bytes. The runtime's parser refuses 431 above it. */
-  maxHeaderSize: 16 * 1024,
-  /** A client that sends its head slowly is cut off. */
-  headersTimeout: environmentNumber("GIT_CLIENT_HEADERS_TIMEOUT_MS", 10_000),
-  /** The whole request (head and body) has to arrive within this. */
-  requestTimeout: environmentNumber("GIT_CLIENT_REQUEST_TIMEOUT_MS", 30_000),
-  /** An idle kept-alive connection is closed after this. */
-  keepAliveTimeout: environmentNumber("GIT_CLIENT_KEEP_ALIVE_MS", 5_000),
-} as const;
+/** The same reply with more headers: the UI adds its policy this way. */
+export const withHeaders = (reply: Reply, headers: Headers): Reply => ({
+  ...reply,
+  headers: { ...reply.headers, ...headers },
+});
 
-export interface Reply {
+const API_HEADERS: Headers = {
+  "content-type": "application/json; charset=utf-8",
+  "content-security-policy": "default-src 'none'",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+};
+
+export const json = (data: unknown, status = 200): Reply => ({
+  type: "json",
+  status,
+  data,
+});
+export const errorReply = (
+  message: string,
+  status = 400,
+  code?: string,
+): Reply => json({ error: message, code }, status);
+export const text = (body: string, status: number): Reply => ({
+  type: "text",
+  status,
+  text: body,
+});
+export const bytes = (
+  body: Buffer,
+  status: number,
+  headers: Headers,
+): Reply => ({
+  type: "bytes",
+  status,
+  headers,
+  body,
+});
+
+/** Thrown by a handler or by body reading; the dispatcher turns it into a reply. */
+export class HttpError extends Error {
   status: number;
-  headers: Record<string, string>;
-  body: Buffer;
-  /** A file to stream instead of `body`, and its size. */
-  file?: { path: string; size: number };
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
 }
 
-export function plainText(message: string, status: number): Reply {
-  const headers = { "content-type": "text/plain; charset=UTF-8" };
-  return { status, headers, body: Buffer.from(message) };
+export interface Req {
+  readonly method: string;
+  readonly url: URL;
+  /** A request header, lower-cased; the first value when it repeats. */
+  header(name: string): string | undefined;
+  /** The JSON object in the body, or `{}` when absent or malformed. */
+  json(): Promise<Record<string, unknown>>;
 }
 
-class BodyTooLargeError extends Error {}
+const tooLarge = (): HttpError =>
+  new HttpError(
+    413,
+    `The request body is larger than ${MAX_BODY_BYTES} bytes.`,
+    "body_too_large",
+  );
 
-function parseObject(text: string): Record<string, unknown> {
+function parseObject(raw: string): Record<string, unknown> {
   try {
-    return (JSON.parse(text) as Record<string, unknown> | null) ?? {};
+    const value: unknown = JSON.parse(raw);
+    return typeof value === "object" && value !== null
+      ? (value as Record<string, unknown>)
+      : {};
   } catch {
     return {};
   }
 }
 
-class RouteRequest {
-  readonly method: string;
-  readonly url: URL;
-  readonly #message: IncomingMessage;
-
-  constructor(message: IncomingMessage, url: URL) {
-    this.method = message.method ?? "GET";
-    this.url = url;
-    this.#message = message;
-  }
-
-  header(name: "cookie" | "origin" | "content-length"): string | undefined {
-    return this.#message.headers[name];
-  }
-
-  query(name: string): string | undefined {
-    return this.url.searchParams.get(name) ?? undefined;
-  }
-
-  /** The JSON object in the body, or `{}` when it is absent or malformed. */
-  json(): Promise<Record<string, unknown>> {
-    const { promise, resolve, reject } =
-      Promise.withResolvers<Record<string, unknown>>();
-    let chunks: Buffer[] = [];
-    // The declared size counts first, so an oversized upload is not read.
-    let size = Number(this.header("content-length") ?? "0");
-    if (size > MAX_BODY_BYTES) {
-      reject(new BodyTooLargeError());
-      return promise;
+/** A request body, read once, capped, and parsed as an object. */
+function readJson(message: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    if (Number(message.headers["content-length"] ?? "0") > MAX_BODY_BYTES) {
+      reject(tooLarge());
+      return;
     }
-    size = 0;
-    this.#message.on("data", (chunk: Buffer) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    message.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size <= MAX_BODY_BYTES) chunks.push(chunk);
-      else {
-        chunks = [];
-        reject(new BodyTooLargeError());
-      }
+      if (size > MAX_BODY_BYTES) reject(tooLarge());
+      else chunks.push(chunk);
     });
-    this.#message.on("end", () => {
-      resolve(parseObject(Buffer.concat(chunks).toString("utf8")));
-    });
-    // The client went away. After "end" the promise is settled and this does
-    // nothing.
-    this.#message.on("error", reject);
-    this.#message.on("close", () => {
-      reject(new Error("The request was aborted."));
-    });
-    return promise;
-  }
+    message.on("end", () =>
+      resolve(parseObject(Buffer.concat(chunks).toString("utf8"))),
+    );
+    message.on("error", reject);
+    message.on("close", () => reject(new Error("The request was aborted.")));
+  });
 }
 
-export interface Context {
-  req: RouteRequest;
+export function makeRequest(message: IncomingMessage, url: URL): Req {
+  let body: Promise<Record<string, unknown>> | null = null;
+  return {
+    method: message.method ?? "GET",
+    url,
+    header: (name) => {
+      const value = message.headers[name.toLowerCase()];
+      return Array.isArray(value) ? value[0] : value;
+    },
+    json: () => (body ??= readJson(message)),
+  };
 }
 
-type Handler = (c: Context) => Promise<Reply>;
-type Guard = (c: Context) => Reply | null;
-
-/** Escapes are decoded before matching, so `/api/%73tatus` is `/api/status`
- *  and cannot slip past a route's own checks. */
-function decodePath(path: string): string {
-  if (!path.includes("%")) return path;
-  try {
-    return decodeURI(path);
-  } catch {
-    return path;
-  }
-}
-
-export class Router {
-  readonly #routes = new Map<string, Handler>();
-  #fallback: Handler | null = null;
-  #guard: Guard = () => null;
-
-  /** Runs before every request; a reply from it ends the request there. */
-  use(guard: Guard): void {
-    this.#guard = guard;
-  }
-
-  /** Register a GET route; "*" handles every GET without a route of its own. */
-  get(path: string, handler: Handler): void {
-    if (path === "*") this.#fallback = handler;
-    else this.#routes.set(`GET ${path}`, handler);
-  }
-
-  post(path: string, handler: Handler): void {
-    this.#routes.set(`POST ${path}`, handler);
-  }
-
-  async handle(req: RouteRequest): Promise<Reply> {
-    // HEAD runs the GET route; `send` drops the body.
-    const method = req.method === "HEAD" ? "GET" : req.method;
-    const refused = this.#guard({ req });
-    if (refused) return refused;
-    const handler =
-      this.#routes.get(`${method} ${decodePath(req.url.pathname)}`) ??
-      (method === "GET" ? this.#fallback : null);
-    if (!handler) return plainText("404 Not Found", 404);
-    try {
-      return await handler({ req });
-    } catch (err) {
-      if (err instanceof BodyTooLargeError)
-        return {
-          status: 413,
-          headers: { "content-type": "application/json; charset=utf-8" },
-          body: Buffer.from(
-            JSON.stringify({
-              error: `The request body is larger than ${MAX_BODY_BYTES} bytes.`,
-              code: "body_too_large",
-            }),
-          ),
-        };
-      console.error(err);
-      return plainText("Internal Server Error", 500);
-    }
-  }
-}
-
-function send(res: ServerResponse, reply: Reply, withBody: boolean): void {
-  res.statusCode = reply.status;
-  for (const name of Object.keys(reply.headers))
-    res.setHeader(name, reply.headers[name] ?? "");
-  const file = reply.file;
-  res.setHeader("content-length", file ? file.size : reply.body.length);
-  if (!withBody) res.end();
-  else if (!file) res.end(reply.body);
-  else sendFile(res, file.path);
-}
-
-/** Stream a file no faster than the client reads it, so memory use does not
- *  grow with its size. (ScriptC cannot `pipe` into a ServerResponse.) */
-function sendFile(res: ServerResponse, path: string): void {
+/** Stream a file, and never faster than the client reads it. */
+function sendFile(res: import("node:http").ServerResponse, path: string): void {
   const stream = createReadStream(path);
-  stream.on("data", (chunk: string | Buffer) => {
-    if (!res.write(chunk)) stream.pause();
+  stream.on("data", (chunk) => {
+    if (!res.write(chunk)) {
+      stream.pause();
+      res.once("drain", () => stream.resume());
+    }
   });
-  res.on("drain", () => {
-    stream.resume();
-  });
-  stream.on("end", () => {
-    res.end();
-  });
-  // The status is already sent, so a failed read can only cut the reply off.
-  stream.on("error", () => {
-    res.destroy();
-  });
-  res.on("close", () => {
-    stream.destroy();
-  });
+  stream.on("end", () => res.end());
+  stream.on("error", () => res.destroy());
+  res.on("close", () => stream.destroy());
 }
 
-/** Serve the routes; port 0 asks the system for a free one. */
+function send(
+  res: import("node:http").ServerResponse,
+  reply: Reply,
+  withBody: boolean,
+): void {
+  res.statusCode = reply.status;
+  const headers =
+    reply.type === "json"
+      ? { ...API_HEADERS, ...reply.headers }
+      : (reply.headers ?? {});
+  for (const [name, value] of Object.entries(headers))
+    res.setHeader(name, value);
+  switch (reply.type) {
+    case "json": {
+      const body = JSON.stringify(reply.data);
+      res.setHeader("content-length", Buffer.byteLength(body));
+      res.end(withBody ? body : undefined);
+      return;
+    }
+    case "text":
+      res.setHeader("content-type", "text/plain; charset=UTF-8");
+      res.setHeader("content-length", Buffer.byteLength(reply.text));
+      res.end(withBody ? reply.text : undefined);
+      return;
+    case "bytes":
+      res.setHeader("content-length", reply.body.length);
+      res.end(withBody ? reply.body : undefined);
+      return;
+    case "file":
+      res.setHeader("content-length", reply.size);
+      if (withBody) sendFile(res, reply.path);
+      else res.end();
+      return;
+  }
+}
+
+export type Handler = (req: Req) => Promise<Reply>;
+
+/** Listen; port 0 asks the system for a free one. */
 export function listen(
-  app: Router,
+  handle: Handler,
   port: number,
   hostname: string,
 ): Promise<{ server: Server; port: number }> {
-  const { promise, resolve, reject } = Promise.withResolvers<{
-    server: Server;
-    port: number;
-  }>();
-  const server = createServer((message, res) => {
-    // The socket outlives one request on keep-alive; these limits are read by
-    // the runtime's parser for every message on it.
-    server.maxHeadersCount = SERVER_LIMITS.maxHeadersCount;
-    server.headersTimeout = SERVER_LIMITS.headersTimeout;
-    server.requestTimeout = SERVER_LIMITS.requestTimeout;
-    const target = message.url ?? "/";
-    // HTTP/1.0 clients may omit Host; proxies may send an absolute URL.
-    const url = URL.parse(
-      target.startsWith("/")
-        ? `http://${message.headers.host ?? hostname}${target}`
-        : target,
-    );
-    const withBody = message.method !== "HEAD";
-    // Two Host headers are ambiguous; RFC 9112 requires 400, node:http does not
-    // check.
-    const hosts = message.headersDistinct.host?.length ?? 0;
-    if (!url || hosts > 1)
-      send(res, plainText("400 Bad Request", 400), withBody);
-    else
-      void app
-        .handle(new RouteRequest(message, url))
-        .then((reply) => send(res, reply, withBody));
+  return new Promise((resolve, reject) => {
+    const server = createServer((message, res) => {
+      const withBody = message.method !== "HEAD";
+      const target = message.url ?? "/";
+      const url = URL.parse(
+        target.startsWith("/")
+          ? `http://${message.headers.host ?? hostname}${target}`
+          : target,
+      );
+      // Two Host headers are ambiguous, and RFC 9112 requires 400; node:http
+      // does not check. A URL that does not parse is refused the same way.
+      if (!url || (message.headersDistinct.host?.length ?? 0) > 1) {
+        send(res, text("400 Bad Request", 400), withBody);
+        return;
+      }
+      handle(makeRequest(message, url))
+        .then((reply) => send(res, reply, withBody))
+        .catch(() => {
+          if (res.headersSent) res.destroy();
+          else send(res, text("500 Internal Server Error", 500), withBody);
+        });
+    });
+    // Read by the runtime's parser for every message on a kept-alive socket.
+    server.maxHeadersCount = LIMITS.maxHeadersCount;
+    server.headersTimeout = LIMITS.headersTimeout;
+    server.requestTimeout = LIMITS.requestTimeout;
+    server.keepAliveTimeout = LIMITS.keepAliveTimeout;
+    server.on("error", reject);
+    server.listen(port, hostname, () => {
+      const address = server.address();
+      resolve({
+        server,
+        port: typeof address === "object" && address ? address.port : port,
+      });
+    });
   });
-  // An idle kept-alive connection is dropped (a browser that went away leaves
-  // nothing behind), and the socket itself has no other deadline.
-  server.keepAliveTimeout = SERVER_LIMITS.keepAliveTimeout;
-  server.on("error", reject);
-  server.listen(port, hostname, () => {
-    const address = server.address();
-    const bound = typeof address === "object" && address ? address.port : port;
-    resolve({ server, port: bound });
-  });
-  return promise;
 }

@@ -1,5 +1,6 @@
 # Bun runs the build scripts and the tests; the server is never Bun.
 [test]
-# The suite drives a real executable over raw sockets; some cases wait out a
-# 5 s Git timeout or a 6 s keep-alive window on purpose.
+# The suite drives a real executable over raw sockets, so a case may wait on a
+# Git process; Bun does not apply this to every file, so the slow cases pass
+# their own limit.
 timeout = 120000

@@ -67,7 +67,7 @@ is patched at run time, and the executable has no dependency on this folder.
   requests in one packet, requests spaced apart, a batch after an idle period,
   a body followed by more requests, and an unauthorised request in a batch).
   It passes against the original Bun executable and against this one.
-- The full HTTP, browser and dual-run suites and the 3,000-request memory
+- The HTTP and browser suites, and the 3,000-request memory
   check, run again with the patched runtime.
 - `curl --http1.1` with several URLs on one connection, as curl pipelines
   them.
