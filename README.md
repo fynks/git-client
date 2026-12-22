@@ -1,6 +1,6 @@
 # Git Client
 
-A local Git GUI for the desktop: review changes, stage and commit, fetch, pull and push, all in the browser, with Git doing the work. The server is one native Linux executable — compiled with [ScriptC](https://scriptc.dev), no Node.js or Bun inside it — that serves a React UI on `127.0.0.1` and exits when the last tab closes.
+A local Git GUI for the desktop: review changes, stage and commit, fetch, pull and push, all in the browser, with Git doing the work. The server is one native Linux executable — compiled with [ScriptC](https://scriptc.dev), no Node.js or Bun inside it — that serves a Preact UI on `127.0.0.1` and keeps running until you stop it.
 
 Installing it on EndeavourOS is one page: [`packaging/INSTALL.md`](packaging/INSTALL.md). [`comparison.md`](comparison.md) compares this build with the Bun one the repository started with, measured the same day, the same way.
 
@@ -37,18 +37,14 @@ This opens the browser. To install it, copy the one file `release/git-client` to
 | `GIT_CLIENT_HEADERS_TIMEOUT_MS` | 10000         | Time allowed to send the request head                                                   |
 | `GIT_CLIENT_REQUEST_TIMEOUT_MS` | 30000         | Time allowed for a whole request                                                        |
 | `GIT_CLIENT_KEEP_ALIVE_MS`      | 5000          | How long an idle kept-alive connection is kept                                          |
-| `GIT_CLIENT_EXIT_GRACE_MS`      | 8000          | How long the server waits for another tab after the last one leaves                     |
-| `GIT_CLIENT_IDLE_EXIT_MS`       | 0 (off)       | Exit after this much silence, as a fallback after a crash. Off unless you ask for it    |
 
 The launcher token in the URL is exchanged for an HttpOnly `SameSite=Strict` cookie; every endpoint but `/api/health` needs it, and every mutation also needs an `Origin` this server answers as.
 
-## Leaving when the browser has gone
+## Staying up like a service
 
-A tab that loads the UI registers itself (`POST /api/hello`) and says goodbye when it is hidden (`navigator.sendBeacon("/api/bye")`). The server exits once the last tab is gone — after the grace period, which is cancelled by any authenticated request, so a reload or a new tab keeps it. There are no heartbeats and no polling: an idle server is silent.
+The server does not exit when browser tabs close. A tab announces itself (`POST /api/hello`) and says goodbye when it is hidden (`navigator.sendBeacon("/api/bye")`) so the dashboard can show how many tabs are open, but the server keeps running until you stop it from the **Server** panel or send `SIGINT`/`SIGTERM` (for example with `systemctl --user stop git-client.service`). Closing the browser and opening the URL again just reconnects to the same server.
 
 The lock file is removed by the exit handler, so a crash leaves at most a lock that names a dead process, which the next start recognises as stale and replaces.
-
-Set `GIT_CLIENT_IDLE_EXIT_MS` if you want the server to die on its own after a period without requests (for example after a browser crash that never sent the goodbye). It is off by default because a long session with a static page would otherwise be killed.
 
 ## The dashboard, and stopping the server
 
@@ -123,7 +119,6 @@ One thing is a patch rather than a replacement: ScriptC 0.6.0 answers only the f
 - **`HEAD`** answers with the headers of a `GET`, `content-length` included, and no body.
 - **Charset** is spelt `charset=utf-8`.
 - **File names with emoji** sort last instead of by code point, because ScriptC's `localeCompare` does not read the host locale.
-- **Idle exit** is off by default; see above if you want it.
 - **Linux x64 only.** `SCRIPTC_TARGET` can name another target, but none has been tried.
 - ScriptC leaves compiler processes and the LLVM cache behind after a build to speed up the next one. To clean up: `pkill -f 'scriptc.*--keep-llvm'` if a build was interrupted, and `bun run clean` removes this project's caches.
 

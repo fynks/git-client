@@ -1,5 +1,5 @@
-// The program: flags, the single-instance lock, the presence protocol that ends
-// the server when the browser has gone, and the browser launch.
+// The program: flags, the single-instance lock, tab presence for the dashboard,
+// and the browser launch.
 import { spawn } from "node:child_process";
 import {
   existsSync,
@@ -25,69 +25,21 @@ const numberFrom = (name: string, fallback: number): number => {
 };
 
 // ---------------------------------------------------------------------------
-// Presence: the last browser tab closing ends the server.
-//
-//   1. A page announces itself (`POST /api/hello`) with an id it makes up.
-//   2. It says goodbye with `navigator.sendBeacon("/api/bye")` when unloaded.
-//   3. With no tab left, the server waits a grace period (a reload sends its
-//      bye before its hello) and exits, unless a tab appears or any
-//      authenticated request arrives first.
-//   4. Optionally, silence for a long time also ends it (off by default).
-//
-// No polling, no heartbeats: two messages per page lifetime.
+// Presence: counts open browser tabs for the dashboard. The server is a
+// service, so closing every tab never stops it; only /api/shutdown or a signal
+// ends the process.
 // ---------------------------------------------------------------------------
 
-function createPresence(
-  graceMs: number,
-  idleMs: number,
-  onExit: (reason: string) => void,
-): Presence {
+function createPresence(onStop: (reason: string) => void): Presence {
   const tabs = new Set<string>();
-  let grace: ReturnType<typeof setTimeout> | null = null;
-  let idle: ReturnType<typeof setTimeout> | null = null;
-  let exited = false;
-
-  const fire = (reason: string): void => {
-    if (exited) return;
-    exited = true;
-    if (grace !== null) clearTimeout(grace);
-    if (idle !== null) clearTimeout(idle);
-    grace = idle = null;
-    onExit(reason);
-  };
-  const armIdle = (): void => {
-    if (idle !== null) clearTimeout(idle);
-    idle = null;
-    if (idleMs > 0 && !exited)
-      idle = setTimeout(
-        () => fire(`nothing heard for ${Math.round(idleMs / 1000)} s`),
-        idleMs,
-      );
-  };
-  const touch = (): void => {
-    if (grace !== null) clearTimeout(grace);
-    grace = null;
-    armIdle();
-  };
-  armIdle();
-
   return {
-    touch,
-    stop: (reason) => fire(reason),
+    stop: (reason) => onStop(reason),
     count: () => tabs.size,
     hello: (id) => {
-      if (!id) return;
-      tabs.add(id);
-      touch();
+      if (id) tabs.add(id);
     },
     bye: (id) => {
       tabs.delete(id);
-      armIdle();
-      if (tabs.size > 0 || exited) return;
-      if (grace !== null) clearTimeout(grace);
-      if (graceMs <= 0) fire("the last browser tab closed");
-      else
-        grace = setTimeout(() => fire("the last browser tab closed"), graceMs);
     },
   };
 }
@@ -292,13 +244,12 @@ async function main(): Promise<number> {
     viteUrl: process.env.GIT_CLIENT_VITE_URL || null,
     port: 0,
     presence: {
-      touch: () => {},
       hello: () => {},
       bye: () => {},
       stop: () => {},
       count: () => 0,
     },
-    features: ["exit-on-close", "shutdown", "server-info"],
+    features: ["tab-presence", "shutdown", "server-info"],
     state: createRepoState(readPreferences().lastRepositoryPath ?? null),
   };
 
@@ -323,11 +274,7 @@ async function main(): Promise<number> {
     setTimeout(() => server.closeIdleConnections(), 10).unref();
     setTimeout(finish, 250).unref();
   };
-  ctx.presence = createPresence(
-    numberFrom("GIT_CLIENT_EXIT_GRACE_MS", 8000),
-    numberFrom("GIT_CLIENT_IDLE_EXIT_MS", 0),
-    (reason) => shutdown(reason),
-  );
+  ctx.presence = createPresence((reason) => shutdown(reason));
 
   const { server, port: boundPort } = await listen(createApp(ctx), port, host);
   ctx.port = boundPort; // origins are derived from the port actually bound

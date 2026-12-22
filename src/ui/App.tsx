@@ -169,7 +169,7 @@ export function App() {
       .then((answer) => {
         if (!live) return;
         setHealth(answer);
-        if (!answer.features?.includes("exit-on-close")) return;
+        if (!answer.features?.includes("tab-presence")) return;
         void announceTab(client).catch(() => {});
         leave = () => sendBye(client);
         window.addEventListener("pagehide", leave);

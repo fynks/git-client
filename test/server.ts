@@ -415,18 +415,20 @@ describe("lifecycle", () => {
     assert.equal(exit.code, 0);
   });
 
-  test("the server exits when the last tab closes", async () => {
-    await using server = await Server.start({
-      env: { GIT_CLIENT_EXIT_GRACE_MS: "0" },
-    });
+  test("the server keeps running when the last tab closes", async () => {
+    await using server = await Server.start();
     await server.api("POST", "/api/hello", { client: "tab-1" });
     assert.equal(
       (await server.api<{ tabs: number }>("GET", "/api/server")).tabs,
       1,
     );
-    // A reload sends its bye before its hello, so only the hello matters.
     await server.api("POST", "/api/bye", { client: "tab-1" });
-    assert.equal((await server.exit).code, 0);
+    assert.equal(
+      (await server.api<{ tabs: number }>("GET", "/api/server")).tabs,
+      0,
+    );
+    assert.equal((await server.api("GET", "/api/status")).http, 200);
+    assert.equal(server.child.exitCode, null);
   });
 
   test("a second launch defers to the running instance", async () => {

@@ -150,11 +150,7 @@ export function ServerPanel({
                   {info.tabs} {info.tabs === 1 ? "tab" : "tabs"}
                 </span>
                 <span className="muted">
-                  {info.host.features.includes("exit-on-close")
-                    ? info.tabs === 1
-                      ? "the server leaves when it closes"
-                      : "the server leaves when the last one closes"
-                    : "the server keeps running"}
+                  the server keeps running when they close
                 </span>
               </Row>
               <Row label="Repository">

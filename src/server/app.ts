@@ -45,9 +45,8 @@ import { openFolderPicker, serveUi } from "./ui.ts";
 
 export const APP_VERSION = "0.1.0";
 
-/** The presence protocol of `index.ts`: the last tab closing ends the server. */
+/** Open browser tabs, counted for the dashboard. */
 export interface Presence {
-  touch(): void;
   hello(id: string): void;
   bye(id: string): void;
   count(): number;
@@ -618,7 +617,6 @@ export function createApp(ctx: Ctx): Handler {
     if (
       parseCookies(req.header("cookie") ?? null)[COOKIE_NAME] === ctx.session
     ) {
-      ctx.presence.touch();
       return served({});
     }
     if (req.url.searchParams.get("token") === ctx.token) {
@@ -663,7 +661,6 @@ export function createApp(ctx: Ctx): Handler {
           ctx.session
         )
           return errorReply("Authentication required.", 401, "unauthorized");
-        ctx.presence.touch();
       }
       if (found?.mutate && !ctx.devMode) {
         if (

@@ -89,10 +89,10 @@ systemctl --user daemon-reload
 systemctl --user enable --now git-client.service
 ```
 
-With the exit protocol the server ends itself when its last tab closes, so a
-session-wide service is only useful if you want it to start with Plasma. Check
-it with `systemctl --user status git-client.service`; the URL with the token is
-in `journalctl --user -u git-client.service`.
+The server keeps running when browser tabs close, so the service stays up until
+you stop it with `systemctl --user stop git-client.service`. Check it with
+`systemctl --user status git-client.service`; the URL with the token is in
+`journalctl --user -u git-client.service`.
 
 ## What to expect on this machine
 

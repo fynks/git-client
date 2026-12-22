@@ -52,8 +52,8 @@ package() {
   install -Dm644 "$top/packaging/icons/git-client.svg" \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/git-client.svg"
 
-  # Optional user service (KDE/Plasma graphical session). Not enabled:
-  # the server exits when its last browser tab closes.
+  # Optional user service (KDE/Plasma graphical session). Not enabled by
+  # default; the server stays up until the service is stopped.
   install -Dm644 "$top/packaging/git-client.service" \
     "$pkgdir/usr/lib/systemd/user/git-client.service"
 
