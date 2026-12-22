@@ -331,10 +331,8 @@ export function App() {
   const repoName = status?.repoPath ? basename(status.repoPath) : null;
   const openParentDir = status?.repoPath ?? status?.home ?? "";
 
-  // Keep the browser tab's title in step with the open repository.
-  useEffect(() => {
-    document.title = repoName ? `${repoName} — Git Client` : "Git Client";
-  }, [repoName]);
+  // The tab title is always "Git Client" (index.html); it never names the
+  // open repository, so a tab stays recognisable in any tab bar.
 
   if (serverStopped) return <ServerStopped />;
 
@@ -342,6 +340,7 @@ export function App() {
     <div className="app">
       <Toolbar
         repoName={repoName}
+        user={status?.user ?? null}
         branch={
           status?.branch ?? { head: null, unborn: false, detached: false }
         }

@@ -19,7 +19,26 @@ sudo pacman -S --needed kdialog               # optional: the native folder dial
 - `kdialog` or `zenity` is used by the "Browse…" button inside the app. Without
   either, the built-in folder browser in the web UI still works.
 
-## Install
+## Install on Arch Linux (ready-made package)
+
+Every release ships a binary Arch package. It installs the executable to
+`/usr/bin`, the KDE menu entry with its icon, and the optional user systemd
+service — no unpacking, no desktop-entry fiddling:
+
+```sh
+sudo pacman -U git-client-0.1.0-x86_64.pkg.tar.zst   # from the release page
+```
+
+Check the download first with `sha256sum -c SHA256SUMS` (the release page
+lists the file). To remove it: `sudo pacman -Rns git-client`.
+
+Or build the same package from source tarball yourself:
+
+```sh
+cd packaging/arch && makepkg -si   # fetches the latest release tarball
+```
+
+## Install by hand (any distro)
 
 Unpack the release tarball and copy one file:
 
@@ -30,14 +49,14 @@ cd git-client-0.1.0-linux-x64
 # Optional but recommended: check the download
 sha256sum -c ../SHA256SUMS --ignore-missing
 
-install -Dm755 git-client-server ~/.local/bin/git-client-server
+install -Dm755 git-client ~/.local/bin/git-client
 ```
 
 Put `~/.local/bin` on your `PATH` if it is not already (it is on EndeavourOS
 with KDE by default). Then:
 
 ```sh
-git-client-server            # starts, prints a URL with a one-time token, opens the browser
+git-client            # starts, prints a URL with a one-time token, opens the browser
 ```
 
 `--no-open` starts it without the browser; `--version` prints the version;
@@ -51,10 +70,15 @@ except a lock file in `~/.cache/git-client/`, which it removes when it exits.
 
 ```sh
 install -Dm644 git-client.desktop ~/.local/share/applications/git-client.desktop
+# The entry names Icon=git-client, so install the icons too:
+install -Dm644 icons/git-client-48.png  ~/.local/share/icons/hicolor/48x48/apps/git-client.png
+install -Dm644 icons/git-client-128.png ~/.local/share/icons/hicolor/128x128/apps/git-client.png
+install -Dm644 icons/git-client-256.png ~/.local/share/icons/hicolor/256x256/apps/git-client.png
+install -Dm644 icons/git-client.svg     ~/.local/share/icons/hicolor/scalable/apps/git-client.svg
 kbuildsycoca6      # refresh the menu; or log out and back in
 ```
 
-The entry launches `git-client-server`; a second launch while it is already
+The entry launches `git-client`; a second launch while it is already
 running just opens a new tab on the running instance.
 
 ## Start it with your session (optional)
@@ -96,7 +120,7 @@ kernel to keep it in memory between sessions:
 
 ```sh
 # optional: read it into the page cache at login
-cat ~/.local/bin/git-client-server > /dev/null
+cat ~/.local/bin/git-client > /dev/null
 ```
 
 Put that in `~/.profile`, or accept the first launch taking a moment longer.

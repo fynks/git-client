@@ -9,13 +9,6 @@ function duration(ms: number): string {
   return `${ms} ms`;
 }
 
-/** Bytes as a short unit, e.g. "1.0 MiB". */
-function bytes(value: number): string {
-  if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MiB`;
-  if (value >= 1024) return `${Math.round(value / 1024)} KiB`;
-  return `${value} B`;
-}
-
 /** Uptime as "2 h 14 min", "14 min", "8 s". */
 function uptime(seconds: number): string {
   if (seconds < 60) return `${seconds} s`;
@@ -139,6 +132,14 @@ export function ServerPanel({
           </Row>
           {info && (
             <>
+              {info.user && (
+                <Row label="Signed in">
+                  <span>Signed in as</span>
+                  <span className="mono" title={info.user}>
+                    {info.user}
+                  </span>
+                </Row>
+              )}
               <Row label="Version">
                 <span className="mono">{info.version}</span>
                 <span className="muted nowrap">pid {info.pid}</span>
@@ -181,14 +182,6 @@ export function ServerPanel({
 
         {info && (
           <div className="server-card">
-            <Row label="Requests">
-              <span className="muted">
-                bodies to {bytes(info.limits.maxBodyBytes)}, up to{" "}
-                {info.limits.maxHeaders} headers,{" "}
-                {duration(info.limits.headersTimeoutMs)} to send the head,{" "}
-                {duration(info.limits.requestTimeoutMs)} per request
-              </span>
-            </Row>
             <Row label="Connections">
               <span className="muted">
                 idle kept-alive closed after {duration(info.limits.keepAliveMs)}

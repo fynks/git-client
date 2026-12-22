@@ -20,11 +20,14 @@
     "build:ui": "bunx vite build && bun scripts/embed-ui.ts",
     "patch:runtime": "bun scripts/runtime-patch.ts",
     "build:server": "bun scripts/build-server.ts",
+    "icons": "bun scripts/render-icons.ts",
     "package": "bun scripts/package.ts",
-    "release": "bun install --frozen-lockfile && bun run check && bun run build && bun run test && bun run test:browser && bun run package",
+    "package:arch": "bun scripts/package-arch.ts",
+    "release": "bun install --frozen-lockfile && bun run check && bun run build && bun run test && bun run test:browser && bun run package && bun run package:arch",
     "clean": "bun scripts/clean.ts"
   },
   "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
     "@sparticuz/chromium": "158.0.1",
     "@types/bun": "1.5.0",
     "@types/node": "26.6.12",

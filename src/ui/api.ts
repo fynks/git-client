@@ -43,6 +43,8 @@ export interface ServerInfo {
   ok: boolean;
   name: string;
   version: string;
+  /** The login name this server runs as. */
+  user?: string;
   pid: number;
   port: number;
   uptimeSeconds: number;

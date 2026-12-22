@@ -85,7 +85,8 @@ suite("UI in Chromium", () => {
     await fill("Manual path", repo.dir);
     await page.locator(".fb-actions .primary").click();
     await see("notes.txt");
-    assert.equal(await page.title(), "repo — Git Client");
+    // The tab title is always "Git Client", never the open repository's name.
+    assert.equal(await page.title(), "Git Client");
   });
 
   test("a diff and a binary file both render", async () => {

@@ -46,7 +46,10 @@ function wrap(Icon: LucideIcon) {
   };
 }
 
-/** The brand mark: a circled plus, used in the toolbar, welcome tile and favicon. */
+/**
+ * The brand mark: a git graph — one main diagonal and one branch off the
+ * centre node — matching the favicon. Used in the toolbar and welcome tile.
+ */
 export function LogoIcon(props: IconProps) {
   return (
     <svg
@@ -55,16 +58,19 @@ export function LogoIcon(props: IconProps) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={2}
+      strokeWidth={1.9}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden={true}
       focusable={false}
       {...props}
     >
-      <circle cx="12" cy="12" r="9" />
-      <path d="M9 12h6" />
-      <path d="M12 9v6" />
+      <path d="M6 18 L12 12 L18 6" />
+      <path d="M12 12 C 15 15, 16.4 16.4, 18 18" />
+      <circle cx="6" cy="18" r="2.3" fill="currentColor" stroke="none" />
+      <circle cx="18" cy="6" r="2.3" fill="currentColor" stroke="none" />
+      <circle cx="18" cy="18" r="2.3" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="2.7" fill="currentColor" stroke="none" />
     </svg>
   );
 }

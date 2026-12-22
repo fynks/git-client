@@ -1,0 +1,16 @@
+pkgbase = git-client
+	pkgdesc = Local native Git GUI: a ScriptC-compiled server serving a browser UI
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/fynks/git-client
+	license = custom
+	arch = x86_64
+	depends = git
+	optdepends = kdialog: native folder dialog in the web UI
+	optdepends = zenity: fallback folder dialog in the web UI
+	provides = git-client
+	conflicts = git-client-bin
+	source = git-client-0.1.0-linux-x64.tar.gz::https://github.com/fynks/git-client/releases/latest/download/git-client-0.1.0-linux-x64.tar.gz
+	md5sums = SKIP
+
+pkgname = git-client

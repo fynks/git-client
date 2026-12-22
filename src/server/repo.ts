@@ -180,6 +180,31 @@ export const createRepoState = (
   defaultRemote,
 });
 
+/**
+ * The login name this process runs as: `USER`, then `LOGNAME`, then the last
+ * part of the home folder. Resolved once and cached — an environment lookup
+ * and (at most) one `homedir()`, never a child process, so showing it costs
+ * nothing on any request after the first.
+ */
+let cachedUser: string | null = null;
+
+export function usernameFromEnv(
+  env: Record<string, string | undefined>,
+  home: string,
+): string {
+  return (
+    env.USER?.trim() ||
+    env.LOGNAME?.trim() ||
+    home.replace(/\/+$/, "").split("/").pop() ||
+    "user"
+  );
+}
+
+export function localUsername(): string {
+  if (cachedUser === null) cachedUser = usernameFromEnv(process.env, homedir());
+  return cachedUser;
+}
+
 export const noRepo = (gitAvailable: boolean, error?: string): RepoStatus => ({
   open: false,
   repoPath: null,
@@ -195,6 +220,7 @@ export const noRepo = (gitAvailable: boolean, error?: string): RepoStatus => ({
   push: { allowed: false, reason: "No repository is open." },
   pull: { allowed: false, reason: "No repository is open." },
   home: homedir(),
+  user: localUsername(),
 });
 
 /** Push only on the remote's default branch; unknown (null) blocks it. */
@@ -352,6 +378,7 @@ export async function statusOf(
     repoPath: root,
     isGitRepo: true,
     gitAvailable: true,
+    user: localUsername(),
     branch: parsed.branch,
     files: parsed.files,
     stagedCount: parsed.stagedCount,

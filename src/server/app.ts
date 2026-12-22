@@ -27,6 +27,7 @@ import {
 import {
   changesOf,
   diffOf,
+  localUsername,
   saveRepository,
   statusOf,
   type RepoState,
@@ -321,6 +322,7 @@ export function createApp(ctx: Ctx): Handler {
         ok: true,
         name: "Git Client",
         version: APP_VERSION,
+        user: localUsername(),
         pid: process.pid,
         port: ctx.port,
         uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
