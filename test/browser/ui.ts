@@ -2,7 +2,6 @@
 // proof that the page, the session, the CSP and the API work together. It needs
 // a Chromium, so it is a separate script (`test:browser`).
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, suite, test } from "node:test";
 import { Repo, Server, tempDir } from "../harness.ts";
@@ -34,26 +33,14 @@ suite("UI in Chromium", () => {
 
   before(async () => {
     const puppeteer = (await load("puppeteer-core")).default;
-    // Prefer a full browser already on the machine (GitHub runners ship Chrome)
-    // over extracting the 221 MB serverless Chromium payload. The extracted one
-    // is a headless shell, while a full browser uses new headless mode.
-    const systemBrowser =
-      process.env.CHROMIUM ??
-      [
-        "/usr/bin/google-chrome",
-        "/usr/bin/google-chrome-stable",
-        "/opt/google/chrome/google-chrome",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-      ].find((path) => existsSync(path));
     browser = await puppeteer.launch({
       // Not the flags @sparticuz/chromium suggests: those turn web security off,
       // and Chromium would then send no Origin header and ignore the CSP.
       args: ["--no-sandbox", "--disable-gpu"],
       executablePath:
-        systemBrowser ??
+        process.env.CHROMIUM ??
         (await (await load("@sparticuz/chromium")).default.executablePath()),
-      headless: systemBrowser ? true : "shell",
+      headless: "shell",
     });
     page = await browser.newPage();
     page.setDefaultTimeout(5000);
