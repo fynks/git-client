@@ -150,7 +150,11 @@ async function paths(call: Call): Promise<string[]> {
 }
 
 /** Before the first commit there is no HEAD to restore from. */
-async function unstage(repo: string, list: string[]): Promise<string[]> {
+async function unstage(
+  repo: string,
+  list: string[],
+  recursive = false,
+): Promise<string[]> {
   const head = await runGit(
     repo,
     ["rev-parse", "--verify", "--quiet", "HEAD"],
@@ -161,7 +165,15 @@ async function unstage(repo: string, list: string[]): Promise<string[]> {
   );
   return head.ok
     ? ["restore", "--staged", "--", ...list]
-    : ["rm", "--cached", "--force", "--quiet", "--", ...list];
+    : [
+        "rm",
+        "--cached",
+        "--force",
+        "--quiet",
+        ...(recursive ? ["-r"] : []),
+        "--",
+        ...list,
+      ];
 }
 
 /** Resolve the remote's default branch; best effort, and it never guesses. */
@@ -278,6 +290,17 @@ async function cloneRepo(url: string, destination: string): Promise<string> {
  *  exists on disk. */
 const URL_SHAPE =
   /^(https?:\/\/|ssh:\/\/|git:\/\/|git@|file:\/\/)|^[\w.-]+@[^:/]+:|\.git$/;
+
+const CHANGE_KINDS: readonly ChangeKind[] = [
+  "modified",
+  "added",
+  "deleted",
+  "renamed",
+  "copied",
+  "untracked",
+  "unmerged",
+  "typechange",
+];
 
 export function createApp(ctx: Ctx): Handler {
   // `get` and `post` carry the checks a route always needs; `open` is public.
@@ -406,6 +429,28 @@ export function createApp(ctx: Ctx): Handler {
         ),
       );
     }),
+
+    "POST /api/stage-all": post(true, async (call) =>
+      mutate(ctx, call.repo, async () =>
+        ensureOk(
+          "Staging the changes",
+          ["add"],
+          await runGit(call.repo, ["add", "-A"], { timeoutMs: 30000 }),
+        ),
+      ),
+    ),
+
+    "POST /api/unstage-all": post(true, async (call) =>
+      mutate(ctx, call.repo, async () =>
+        ensureOk(
+          "Unstaging the changes",
+          ["restore"],
+          await runGit(call.repo, await unstage(call.repo, ["."], true), {
+            timeoutMs: 30000,
+          }),
+        ),
+      ),
+    ),
 
     "POST /api/commit": post(true, async (call) => {
       const message = field(await call.req.json(), "message").trim();
@@ -544,19 +589,19 @@ export function createApp(ctx: Ctx): Handler {
       const staged = call.req.url.searchParams.get("staged") === "1";
       if (!path)
         throw new HttpError(422, "A file path is required.", "no_path");
-      // Only this path's change is read, so a diff never scans the whole tree.
-      const files = await changesOf(call.repo, path);
-      const file = files.find(
-        (change) => change.section === (staged ? "staged" : "unstaged"),
-      );
-      return json(
-        await diffOf(
-          call.repo,
-          path,
-          staged,
-          (file?.kind ?? "modified") as ChangeKind,
-        ),
-      );
+      // The UI already knows the kind from its status; skip the extra status
+      // scan when it passes one. Other callers still get the lookup.
+      const requestedKind = call.req.url.searchParams.get("kind");
+      let kind = CHANGE_KINDS.find((value) => value === requestedKind);
+      if (!kind) {
+        // Only this path's change is read, so a diff never scans the whole tree.
+        const files = await changesOf(call.repo, path);
+        const file = files.find(
+          (change) => change.section === (staged ? "staged" : "unstaged"),
+        );
+        kind = (file?.kind ?? "modified") as ChangeKind;
+      }
+      return json(await diffOf(call.repo, path, staged, kind));
     }),
   };
 

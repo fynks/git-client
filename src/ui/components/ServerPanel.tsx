@@ -132,14 +132,6 @@ export function ServerPanel({
           </Row>
           {info && (
             <>
-              {info.user && (
-                <Row label="Signed in">
-                  <span>Signed in as</span>
-                  <span className="mono" title={info.user}>
-                    {info.user}
-                  </span>
-                </Row>
-              )}
               <Row label="Version">
                 <span className="mono">{info.version}</span>
                 <span className="muted nowrap">pid {info.pid}</span>

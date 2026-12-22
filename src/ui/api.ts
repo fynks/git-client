@@ -123,6 +123,14 @@ export async function unstageFile(
   });
 }
 
+export async function stageAll(): Promise<RepoStatus> {
+  return request<RepoStatus>("/api/stage-all", { method: "POST" });
+}
+
+export async function unstageAll(): Promise<RepoStatus> {
+  return request<RepoStatus>("/api/unstage-all", { method: "POST" });
+}
+
 export async function commit(message: string): Promise<RepoStatus> {
   return request<RepoStatus>("/api/commit", {
     method: "POST",
@@ -177,8 +185,12 @@ export async function listFs(
 export async function getDiff(
   path: string,
   staged: boolean,
+  kind?: string,
 ): Promise<DiffResult> {
-  return request<DiffResult>(
-    `/api/diff?path=${encodeURIComponent(path)}&staged=${staged ? "1" : "0"}`,
-  );
+  const query = new URLSearchParams({
+    path,
+    staged: staged ? "1" : "0",
+    ...(kind ? { kind } : {}),
+  });
+  return request<DiffResult>(`/api/diff?${query}`);
 }

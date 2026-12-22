@@ -52,7 +52,7 @@ Set `GIT_CLIENT_IDLE_EXIT_MS` if you want the server to die on its own after a p
 
 ## The dashboard, and stopping the server
 
-**Server** in the toolbar opens a panel that describes the running program: its address (with a copy button), the user it runs as, version, pid, uptime, resident memory, open tabs and the open repository. It reads `GET /api/server`, which, like every endpoint but `/api/health`, needs the session cookie. The toolbar also shows "Signed in as $USER" from the status response — the name is read once at startup and rides on requests already made, so it costs no extra request.
+**Server** in the toolbar opens a panel that describes the running program: its address (with a copy button), version, pid, uptime, resident memory, open tabs and the open repository. It reads `GET /api/server`, which, like every endpoint but `/api/health`, needs the session cookie.
 
 The same panel has the one control that ends the program from the page: **Stop server**, behind a second click, calls `POST /api/shutdown` — which also needs this server's own `Origin` — and the server answers `{"ok":true,"stopping":true}` before exiting, so the page learns that the stop was accepted rather than seeing a dropped connection. The exit is the ordinary one: the lock file is removed and the process ends with code 0. The page then shows a "server stopped" screen with the command to start it again.
 
@@ -82,21 +82,21 @@ The program never reads or writes your global Git configuration and never touche
 
 ## Commands
 
-| Command                 | What it does                                                                      |
-| ----------------------- | --------------------------------------------------------------------------------- |
-| `bun run dev`           | Run the server from source in Node.js, with Vite for the UI. Nothing is compiled  |
-| `bun run check`         | Type check, and ask ScriptC whether everything can be compiled                    |
-| `bun run test`          | The unit rules and the executable driven over real HTTP: 28 cases, under a second |
-| `bun run test:browser`  | Click through the UI in Chromium: 6 cases, end to end                             |
-| `bun run coverage`      | Show how much of the code ScriptC compiles statically                             |
-| `bun run build`         | Build the UI, then the executable                                                 |
-| `bun run build:server`  | Only the executable; `patch:runtime` is part of it                                |
-| `bun run patch:runtime` | Apply the pipelining fix to the runtime pack, on its own                          |
-| `bun run package`       | Pack `release/*.tar.gz` and `release/SHA256SUMS`                                  |
+| Command                 | What it does                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------------ |
+| `bun run dev`           | Run the server from source in Node.js, with Vite for the UI. Nothing is compiled     |
+| `bun run check`         | Type check, and ask ScriptC whether everything can be compiled                       |
+| `bun run test`          | The unit rules and the executable driven over real HTTP: 28 cases, under a second    |
+| `bun run test:browser`  | Click through the UI in Chromium: 6 cases, end to end                                |
+| `bun run coverage`      | Show how much of the code ScriptC compiles statically                                |
+| `bun run build`         | Build the UI, then the executable                                                    |
+| `bun run build:server`  | Only the executable; `patch:runtime` is part of it                                   |
+| `bun run patch:runtime` | Apply the pipelining fix to the runtime pack, on its own                             |
+| `bun run package`       | Pack `release/*.tar.gz` and `release/SHA256SUMS`                                     |
 | `bun run package:arch`  | Build the Arch Linux package `release/*-x86_64.pkg.tar.zst` (needs `bsdtar`, `zstd`) |
-| `bun run icons`         | Regenerate every PNG icon from `src/ui/public/favicon.svg`                        |
-| `bun run release`       | Install, check, build, test and pack                                              |
-| `bun run clean`         | Delete everything the build creates                                               |
+| `bun run icons`         | Regenerate every PNG icon from `src/ui/public/favicon.svg`                           |
+| `bun run release`       | Install, check, build, test and pack                                                 |
+| `bun run clean`         | Delete everything the build creates                                                  |
 
 Bun runs the build scripts and the tests; it is never the runtime of the server. There are three test files and no more: `test/unit.ts` (the rules worth pinning down — Git output parsing, cookie and origin checks), `test/server.ts` (the compiled executable driven over real HTTP against real repositories) and `test/browser/ui.ts` (the real UI in Chromium). `test/harness.ts` is the launcher they share.
 

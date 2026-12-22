@@ -12,8 +12,10 @@ import {
   pull as apiPull,
   push as apiPush,
   sendBye,
+  stageAll,
   stageFile,
   type Health,
+  unstageAll,
   unstageFile,
 } from "./api";
 import { Toolbar } from "./components/Toolbar";
@@ -113,7 +115,7 @@ export function App() {
       }
       const seq = ++diffSeq.current;
       setDiffLoading(true);
-      getDiff(file.path, file.section === "staged")
+      getDiff(file.path, file.section === "staged", file.kind)
         .then((d) => {
           if (seq !== diffSeq.current) return; // stale
           setDiff(d);
@@ -211,15 +213,18 @@ export function App() {
       fn: () => Promise<RepoStatus>,
       opLabel: string,
       successMsg?: string,
+      forceDiff = false,
     ) => {
       setBusy(opLabel);
       try {
+        const previous = selected;
         const next = await fn();
-        // Resolve the selection against the NEW status and reload its diff:
-        // after stage/unstage/commit a file can move between sections, so the
-        // previously displayed diff would otherwise be stale.
-        const keep = applyStatus(next, selected);
-        if (next.open) loadDiff(keep);
+        // Resolve the selection against the NEW status. Reload its diff only
+        // when it actually changed (or a commit moved the base): staging other
+        // files should not re-fetch a possibly large selected diff.
+        const keep = applyStatus(next, previous);
+        if (next.open && (forceDiff || keep?.id !== previous?.id))
+          loadDiff(keep);
         if (successMsg) showToast("success", successMsg);
       } catch (e) {
         showToast("error", (e as Error).message ?? "Operation failed.");
@@ -258,10 +263,29 @@ export function App() {
     [busy, runOp],
   );
 
+  const onStageAll = useCallback(() => {
+    if (busy) return;
+    runOp(() => stageAll(), "Staging all changes…", "Staged all changes.");
+  }, [busy, runOp]);
+
+  const onUnstageAll = useCallback(() => {
+    if (busy) return;
+    runOp(
+      () => unstageAll(),
+      "Unstaging all changes…",
+      "Unstaged all changes.",
+    );
+  }, [busy, runOp]);
+
   const onCommit = useCallback(
     (message: string) => {
       if (busy) return;
-      runOp(() => apiCommit(message), "Committing changes…", "Committed.");
+      runOp(
+        () => apiCommit(message),
+        "Committing changes…",
+        "Committed.",
+        true,
+      );
     },
     [busy, runOp],
   );
@@ -340,7 +364,6 @@ export function App() {
     <div className="app">
       <Toolbar
         repoName={repoName}
-        user={status?.user ?? null}
         branch={
           status?.branch ?? { head: null, unborn: false, detached: false }
         }
@@ -377,6 +400,8 @@ export function App() {
             busy={busy !== null}
             onSelect={onSelectFile}
             onToggle={onToggle}
+            onStageAll={onStageAll}
+            onUnstageAll={onUnstageAll}
           />
           <DiffViewer
             diff={diff}

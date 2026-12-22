@@ -112,6 +112,24 @@ suite("UI in Chromium", () => {
     assert.deepEqual(repo.porcelain(), []);
   });
 
+  test("stage all and unstage all work from the section headers", async () => {
+    repo
+      .write("README.md", "# Example\nchanged\nagain\n")
+      .write("extra.txt", "extra\n");
+    await page.reload();
+    await see("extra.txt");
+    await click("Stage all changes");
+    await see("2 files staged");
+    await click("Unstage all changes");
+    await page.waitForFunction(
+      () =>
+        (globalThis as any).document.querySelector(
+          'button[aria-label="Unstage all changes"]',
+        )?.disabled === true,
+    );
+    assert.deepEqual(repo.porcelain().sort(), [" M README.md", "?? extra.txt"]);
+  });
+
   test("the dashboard shows the server and stops it", async () => {
     // Last: it ends a server, and cookies are keyed by host and ignore the
     // port, so this one replaces the session of the server above.

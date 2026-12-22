@@ -209,6 +209,41 @@ describe("repository", () => {
     assert.deepEqual([noPath.http, noPath.code], [422, "no_path"]);
   });
 
+  test("stage-all and unstage-all handle working trees and unborn HEAD", async () => {
+    await using server = await Server.start();
+    const repo = workingTree();
+    await server.open(repo);
+    const staged = await server.api("POST", "/api/stage-all");
+    assert.equal(staged.http, 200);
+    assert.deepEqual([staged.stagedCount, staged.unstagedCount], [4, 0]);
+    assert.deepEqual(repo.porcelain().sort(), [
+      "A  binary.bin",
+      "A  staged.txt",
+      "A  untracked.txt",
+      "M  README.md",
+    ]);
+    const unstaged = await server.api("POST", "/api/unstage-all");
+    assert.equal(unstaged.http, 200);
+    assert.deepEqual([unstaged.stagedCount, unstaged.unstagedCount], [0, 4]);
+    assert.deepEqual(repo.porcelain().sort(), [
+      " M README.md",
+      "?? binary.bin",
+      "?? staged.txt",
+      "?? untracked.txt",
+    ]);
+
+    const fresh = Repo.init(join(tempDir().path, "fresh-bulk")).write(
+      "nested/a.txt",
+      "a\n",
+    );
+    await server.open(fresh);
+    const freshStaged = await server.api("POST", "/api/stage-all");
+    assert.equal(freshStaged.stagedCount, 1);
+    const freshUnstaged = await server.api("POST", "/api/unstage-all");
+    assert.equal(freshUnstaged.http, 200);
+    assert.deepEqual(fresh.porcelain(), ["?? nested/a.txt"]);
+  });
+
   test("diff: text, staged, binary and untracked", async () => {
     await using server = await Server.start();
     const repo = workingTree();
