@@ -15,10 +15,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { COMPARISON } from "../scripts/paths.ts";
 import { builds } from "./build.ts";
-import { subjects, type Settings } from "./common.ts";
+import { machine, subjects, type Settings } from "./common.ts";
 import { git } from "./git.ts";
 import { http } from "./http.ts";
 import { memoryUse } from "./memory.ts";
+import { shutdown } from "./shutdown.ts";
 import { sizes } from "./size.ts";
 import { soak } from "./soak.ts";
 import { startup } from "./startup.ts";
@@ -29,6 +30,7 @@ const PARTS: Record<string, (settings: Settings) => unknown> = {
   http,
   git,
   memory: memoryUse,
+  shutdown,
   soak,
   build: builds,
 };
@@ -48,6 +50,7 @@ const settings: Record<string, Settings> = {
   startup: { rounds: 3, warmup: 10, measured: 30, seconds: 0 },
   git: { rounds: 3, warmup: 10, measured: 30, seconds: 0 },
   size: { rounds: 1, warmup: 0, measured: 1, seconds: 0 },
+  shutdown: { rounds: 3, warmup: 0, measured: 0, seconds: 0 },
   // 8 readings per phase, 5 seconds apart.
   soak: { rounds: 1, warmup: 0, measured: 8, seconds: 5 },
 };
@@ -78,6 +81,8 @@ const environment = {
   git: output("git", "--version"),
   node: process.version,
   bun: output("bun", "--version"),
+  machine: machine(),
+  machineNote: process.env.GIT_CLIENT_BENCH_NOTE ?? "",
   scriptc: output(
     join(import.meta.dirname, "../node_modules/.bin/scriptc"),
     "--version",

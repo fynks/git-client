@@ -13,8 +13,9 @@ import { join } from "node:path";
 import { buildApp, type ServerContext } from "./app.ts";
 import { isGitAvailable } from "./git.ts";
 import { listen } from "./http.ts";
+import { createPresence, EXIT_DEFAULTS, noPresence } from "./lifecycle.ts";
 import { readPreferences } from "./preferences.ts";
-import { generateToken, isLocal } from "./security.ts";
+import { generateToken, isLocalHostName, parseHostList } from "./security.ts";
 import { embeddedUiRoot } from "./ui-assets.ts";
 import { APP_VERSION } from "./version.ts";
 import { which } from "./which.ts";
@@ -269,6 +270,10 @@ async function main(): Promise<number> {
   // Default to the loopback only. GIT_CLIENT_HOST=0.0.0.0 may be set to expose
   // the server behind a local reverse proxy / preview tunnel; never the default.
   const host = process.env.GIT_CLIENT_HOST || "127.0.0.1";
+  // Names the server answers to on purpose, for a reverse proxy or a preview
+  // tunnel: `GIT_CLIENT_TRUSTED_HOSTS=git.example,preview.example`. Loopback
+  // names are always answered; nothing is trusted by default.
+  const trustedHosts = parseHostList(process.env.GIT_CLIENT_TRUSTED_HOSTS);
   const prefs = readPreferences();
   const ctx: ServerContext = {
     token,
@@ -278,9 +283,48 @@ async function main(): Promise<number> {
     defaultRemote: "origin",
     repoPath: prefs.lastRepositoryPath ?? null,
     devMode,
-    localOnly: !devMode && isLocal(new URL(`http://${host}`)),
+    // A server bound to a loopback address can only be reached locally (or
+    // through DNS rebinding, which the Host check refuses). Binding anywhere
+    // else is an explicit decision, so the check then accepts other names.
+    localOnly: isLocalHostName(host),
+    allowedHosts: trustedHosts,
+    port: 0,
+    toplevel: null,
+    // Replaced below, once the server is listening and can be shut down.
+    presence: noPresence(),
+    features: [],
     repoMeta: null,
   };
+
+  // Exit when the last browser tab has closed, so a closed window leaves no
+  // process, lock file or port behind. The grace period covers a reload.
+  let shutDown = false;
+  const shutdown = (reason?: string): void => {
+    if (shutDown) return;
+    shutDown = true;
+    if (reason) console.log(`Git Client is exiting: ${reason}.`);
+    // Stop accepting, let in-flight answers finish, then end the rest. The
+    // close callback runs as soon as the last connection is gone — usually a
+    // few milliseconds, since the answer to the request that asked us to exit
+    // is the last thing on the wire — and 250 ms is the ceiling for a client
+    // that lingers.
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      server.closeAllConnections();
+      process.exit(0); // removes the lock through the "exit" handler
+    };
+    server.close(finish);
+    server.closeIdleConnections();
+    // A reply that was still being written a moment ago is on the wire; by the
+    // next turn its socket is idle, and this closes it.
+    setTimeout(() => server.closeIdleConnections(), 10).unref();
+    setTimeout(finish, 250).unref();
+  };
+  const presence = createPresence({ ...EXIT_DEFAULTS, onExit: shutdown });
+  ctx.presence = presence;
+  ctx.features = ["exit-on-close"];
 
   const app = buildApp(ctx);
   const portArg = process.env.GIT_CLIENT_PORT
@@ -291,6 +335,8 @@ async function main(): Promise<number> {
     Number.isFinite(portArg) ? portArg : 0,
     host,
   );
+  // Mutating requests are checked against origins derived from this port.
+  ctx.port = port;
 
   // Publish the bound port into the lock we already own.
   finalizeLock({ pid: process.pid, port, instanceId });
@@ -299,13 +345,8 @@ async function main(): Promise<number> {
     `Git Client is running at http://127.0.0.1:${port}/?token=${token}`,
   );
 
-  const shutdown = () => {
-    server.close();
-    server.closeAllConnections();
-    process.exit(0); // removes the lock through the "exit" handler
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", () => shutdown());
+  process.on("SIGTERM", () => shutdown());
 
   if (args.openOnly || !args.noOpen) {
     void openBrowser(`http://127.0.0.1:${port}/?token=${token}`);

@@ -1,6 +1,6 @@
 // What every part of the benchmark shares: the two executables, statistics and
 // readings from /proc.
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { ORIGINAL_BINARY, PORT_BINARY } from "../scripts/paths.ts";
 
 export type Name = "original" | "port";
@@ -153,3 +153,55 @@ export function memory(pid: number): Memory {
 
 export const threads = (pid: number): number =>
   readdirSync(`/proc/${pid}/task`).length;
+
+export interface DiskRead {
+  /** MiB this process made the kernel fetch from storage (page cache misses). */
+  storage: number;
+  /** MiB read in total, including what came from the page cache. */
+  total: number;
+  /** Read calls, which on a spinning disk is what the seeks follow. */
+  calls: number;
+}
+
+/** What a process has read so far, from /proc/<pid>/io, in MiB. */
+export function diskRead(pid: number): DiskRead {
+  const io = readFileSync(`/proc/${pid}/io`, "utf8");
+  const field = (name: string) =>
+    Number(new RegExp(`^${name}:\\s+(\\d+)`, "m").exec(io)?.[1] ?? 0);
+  return {
+    storage: field("read_bytes") / 2 ** 20,
+    total: field("rchar") / 2 ** 20,
+    calls: field("syscr"),
+  };
+}
+
+/** What kind of machine ran the benchmark, so a reader can tell a VM on a
+ *  laptop from the laptop itself. Cannot detect every virtual machine. */
+export function machine(): {
+  class: "virtual machine" | "physical or unknown";
+  vendor: string;
+  product: string;
+  note: string;
+} {
+  const read = (path: string) => {
+    try {
+      return readFileSync(path, "utf8").trim();
+    } catch {
+      return "";
+    }
+  };
+  const vendor = read("/sys/class/dmi/id/sys_vendor");
+  const product = read("/sys/class/dmi/id/product_name");
+  const virtual =
+    /qemu|kvm|virtualbox|vmware|innotek|amazon|xen|google|microsoft|bochs|parallels|openstack|digitalocean|hetzner/i.test(
+      `${vendor} ${product}`,
+    ) || existsSync("/.dockerenv");
+  return {
+    class: virtual ? "virtual machine" : "physical or unknown",
+    vendor,
+    product,
+    note: virtual
+      ? "Timings from a virtual machine say little about a real disk: the host, its cache and its other tenants are all in the way."
+      : "Set GIT_CLIENT_BENCH_NOTE to record the distribution, desktop and disk (for example \"EndeavourOS, KDE Plasma 6, Wayland, 7200 rpm HDD\").",
+  };
+}

@@ -2,7 +2,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { suite, test } from "node:test";
@@ -190,7 +196,7 @@ PATH='${process.env.PATH}' exec git "$@"`,
     assert.equal((await server.api("POST", "/api/fetch")).http, 200);
   });
 
-  test("a hung Git is killed at its timeout and reported", async () => {
+  test("a hung Git is killed at its timeout and reported", { timeout: 120_000 }, async () => {
     using dir = tempDir();
     const repo = Repo.init(join(dir.path, "repo")).write("a", "1").commit("1");
     const slow = join(dir.path, "slow");
@@ -198,8 +204,16 @@ PATH='${process.env.PATH}' exec git "$@"`,
       git: `case "$*" in *' rev-parse '*) [ -f '${slow}' ] && exec sleep 60;; esac
 PATH='${process.env.PATH}' exec git "$@"`,
     });
-    await using server = await Server.start({ env: { PATH } });
-    await server.open(repo);
+    // Launched with the repository remembered, so the first refresh is the one
+    // that has to resolve the work-tree root (`git rev-parse`) and can hang:
+    // after a repository is opened the root is cached and refreshes skip it.
+    const home = join(dir.path, "home");
+    mkdirSync(join(home, "git-client"), { recursive: true });
+    writeFileSync(
+      join(home, "git-client", "config.json"),
+      JSON.stringify({ lastRepositoryPath: repo.dir }),
+    );
+    await using server = await Server.start({ env: { PATH }, home });
     writeFileSync(slow, "");
     const started = Date.now();
     const status = await server.status(); // rev-parse has a 5 s timeout
@@ -210,7 +224,7 @@ PATH='${process.env.PATH}' exec git "$@"`,
     assert.deepEqual(server.children(), []);
   });
 
-  test("a helper that Git started ends with it", async () => {
+  test("a helper that Git started ends with it", { timeout: 120_000 }, async () => {
     using dir = tempDir();
     const repo = Repo.init(join(dir.path, "repo"));
     const helper = join(dir.path, "helper");

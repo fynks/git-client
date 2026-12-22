@@ -10,6 +10,9 @@ import { basename, join } from "node:path";
 import { CACHE, ROOT } from "./paths.ts";
 import { scriptc } from "./scriptc.ts";
 
+/** The Node.js the native build is compared against. */
+const NODE = process.env.NODE ?? "node";
+
 /** Run a program and drop what differs by nature: durations and stack traces. */
 function report(command: string, args: string[]): string {
   const { NODE_TEST_CONTEXT: _, ...env } = process.env;
@@ -37,7 +40,9 @@ for (const file of globSync("test/unit/*.ts", { cwd: ROOT }).toSorted()) {
     console.log(`✖ ${file}: does not compile\n${build.stderr}`);
     continue;
   }
-  const node = report(process.execPath, [file]);
+  // Node.js is the reference, so name it rather than using `process.execPath`:
+  // this script runs under Bun, whose executable is not Node.js.
+  const node = report(NODE, [file]);
   const native = report(binary, []);
   const passed = /ℹ pass (\d+)/.exec(node)?.[1] ?? 0;
   if (node === native && node.endsWith("exit 0")) {

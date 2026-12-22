@@ -26,6 +26,37 @@ export function getStatus(): Promise<RepoStatus> {
   return request<RepoStatus>("/api/status");
 }
 
+/** What the backend says about itself; `features` lists optional ones. */
+export interface Health {
+  ok: boolean;
+  version: string;
+  git: { available: boolean };
+  features?: string[];
+}
+
+export function getHealth(): Promise<Health> {
+  return request<Health>("/api/health");
+}
+
+/** Announce this tab, so the backend knows the app is open. */
+export function announceTab(client: string): Promise<unknown> {
+  return request("/api/hello", {
+    method: "POST",
+    body: JSON.stringify({ client }),
+  });
+}
+
+/**
+ * Say goodbye as the page goes away. `navigator.sendBeacon` is the one request
+ * a browser guarantees to deliver during unload; a fetch would be cancelled.
+ */
+export function sendBye(client: string): void {
+  navigator.sendBeacon(
+    "/api/bye",
+    new Blob([JSON.stringify({ client })], { type: "application/json" }),
+  );
+}
+
 export async function openRepo(path: string): Promise<RepoStatus> {
   return request<RepoStatus>("/api/open", {
     method: "POST",

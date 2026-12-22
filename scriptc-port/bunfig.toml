@@ -1,0 +1,5 @@
+# Bun runs the build scripts and the tests; the server is never Bun.
+[test]
+# The suite drives a real executable over raw sockets; some cases wait out a
+# 5 s Git timeout or a 6 s keep-alive window on purpose.
+timeout = 120000

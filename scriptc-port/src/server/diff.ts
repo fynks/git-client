@@ -2,7 +2,7 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ensureOk, gitErrorFrom, runGit } from "./git.ts";
-import type { ChangeKind, DiffResult } from "../shared/types.ts";
+import type { ChangeKind, DiffResult } from "../../../src/shared/types.ts";
 
 const MAX_BYTES = 2 * 1024 * 1024; // ~2 MB
 const MAX_LINES = 2000;

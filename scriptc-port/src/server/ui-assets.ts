@@ -5,7 +5,7 @@
 // the executable. Embedded files are mounted below a virtual root, the same
 // idea as Bun's `/$bunfs/root`, so path handling and traversal checks do not
 // need to know where a file comes from.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { UI_ASSETS } from "../generated/ui-assets.ts";
 import type { Reply } from "./http.ts";
 
@@ -45,10 +45,17 @@ export function uiFileReply(
     const body = embeddedFiles().get(path);
     return body ? { status: 200, headers, body } : null;
   }
-  if (!existsSync(path)) return null;
-  const st = statSync(path);
-  if (!st.isFile()) return null;
-  const file = { path, size: st.size };
+  // One `stat` decides existence, kind and size: `existsSync` would add a
+  // syscall per request, and a page load asks for a dozen files.
+  let size: number;
+  try {
+    const st = statSync(path);
+    if (!st.isFile()) return null;
+    size = st.size;
+  } catch {
+    return null;
+  }
+  const file = { path, size };
   return file.size > STREAM_THRESHOLD
     ? { status: 200, headers, body: Buffer.alloc(0), file }
     : { status: 200, headers, body: readFileSync(path) };

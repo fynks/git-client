@@ -6,7 +6,9 @@ import {
   COOKIE_NAME,
   CSP,
   generateToken,
-  originOk,
+  hostAccepted,
+  originAccepted,
+  parseHostList,
   parseCookies,
 } from "../../src/server/security.ts";
 
@@ -44,20 +46,52 @@ test("the CSP allows only this origin and no framing", () => {
   assert.ok(!CSP.includes("unsafe-eval"));
 });
 
-test("only this server's exact origin is accepted", () => {
-  const own = "http://127.0.0.1:4317";
-  assert.equal(originOk(own, own, false), true);
-  assert.equal(originOk(undefined, own, true), true);
-  assert.equal(originOk(undefined, own, false), false);
+test("only the origins this server answers as are accepted", () => {
+  const local = { localOnly: true, allowedHosts: new Set<string>() };
+  const port = 4317;
+  assert.equal(originAccepted("http://127.0.0.1:4317", local, port, false), true);
+  assert.equal(originAccepted("http://localhost:4317", local, port, true), true);
+  assert.equal(originAccepted(undefined, local, port, true), true);
+  assert.equal(originAccepted(undefined, local, port, false), false);
   for (const origin of [
     "null",
     "http://127.0.0.1",
     "http://127.0.0.1:4318",
     "https://127.0.0.1:4317",
-    "http://localhost:4317",
     "http://127.0.0.1:4317.evil.example",
-    "http://127.0.0.1:4317/",
     "http://127.0.0.1:4317, http://127.0.0.1:4317",
+    "file:///etc/passwd",
+    "chrome-extension://abcdef",
   ])
-    assert.equal(originOk(origin, own, true), false, origin);
+    assert.equal(originAccepted(origin, local, port, true), false, origin);
+  // A trusted proxy name is accepted on whatever port it terminates TLS, and
+  // an exposed server (not local-only) does not pin the port.
+  // A trailing slash is the same origin; the header never carries one, but
+  // parsing it that way loses nothing.
+  assert.equal(originAccepted("http://127.0.0.1:4317/", local, port, true), true);
+  const proxied = { localOnly: true, allowedHosts: parseHostList("Git.Example") };
+  assert.equal(originAccepted("https://git.example", proxied, port, false), true);
+  assert.equal(originAccepted("https://other.example", proxied, port, false), false);
+  const exposed = { localOnly: false, allowedHosts: new Set<string>() };
+  assert.equal(originAccepted("http://10.0.0.5:8080", exposed, port, false), true);
+});
+
+test("the Host names a request may use come from configuration", () => {
+  const local = { localOnly: true, allowedHosts: new Set<string>() };
+  assert.equal(hostAccepted("127.0.0.1", local), true);
+  assert.equal(hostAccepted("LOCALHOST", local), true);
+  assert.equal(hostAccepted("[::1]", local), true);
+  for (const name of ["evil.example", "127.0.0.1.evil.example", "", "0.0.0.0"])
+    assert.equal(hostAccepted(name, local), false, name);
+  const proxied = { localOnly: true, allowedHosts: parseHostList("git.example") };
+  assert.equal(hostAccepted("git.example", proxied), true);
+  assert.equal(hostAccepted("other.example", proxied), false);
+  // Exposed on purpose: any name, unless a list says which ones.
+  const exposed = { localOnly: false, allowedHosts: new Set<string>() };
+  assert.equal(hostAccepted("anything.example", exposed), true);
+  assert.equal(
+    hostAccepted("anything.example", { localOnly: false, allowedHosts: parseHostList("git.example") }),
+    false,
+  );
+  assert.deepEqual([...parseHostList(" a.EXAMPLE , b.example,, ")], ["a.example", "b.example"]);
 });

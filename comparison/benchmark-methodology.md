@@ -10,7 +10,7 @@ Both programs are the optimized executables they would ship as. No development s
 | -------------------- | ------------------------------------------------ | --------------------------------------------------- |
 | Source               | commit `9512fae`, unchanged                      | `scriptc-port/`                                     |
 | Compiler             | Bun 1.5.0                                        | ScriptC 0.6.0, linked with zig 0.17.0               |
-| Build                | `bun run build && bun run build:server`          | `npm run build`                                     |
+| Build                | `bun run build && bun run build:server`          | `bun run build`                                     |
 | Options              | the project's own (`--compile --aot --minify …`) | `--optimization release --strip --node-islands=off` |
 | Executable (SHA-256) | `199465fb17535c40…`                              | `4da75af1797d860c…`                                 |
 
@@ -26,9 +26,9 @@ Build both executables, then:
 
 ```sh
 cd scriptc-port
-npm run benchmark                       # everything, about 15 minutes
-npm run benchmark -- --quick            # a short run, about 2 minutes
-npm run benchmark -- --only http,git    # some parts
+bun run benchmark                       # everything, about 15 minutes
+bun run benchmark -- --quick            # a short run, about 2 minutes
+bun run benchmark -- --only http,git,memory,shutdown   # some parts
 node benchmark/tables.ts                # print the results as tables
 ```
 
@@ -53,6 +53,8 @@ Close other programs first. Before each part, the script checks whether other pr
 | Git operations | 3 rounds of 10 warm-up and 30 measured cycles, so 90 samples      | One change goes through status, diff, stage, unstage, commit and push; then two changes from another developer come back through fetch and pull. Remotes are local folders |
 | Memory         | 1 session (short run)                                             | Idle, 5,000-file repository, 600 changed files, large diff, 10 clients, idle again                                                                                         |
 | Build          | 1 clean build, 1 unchanged, 3 after changing one line (short run) | In copies of both projects. Clean builds start with empty compiler caches                                                                                                  |
+| Memory, disk   | the same snapshots as Memory                                      | Adds the `read_bytes` and `rchar` counters from `/proc/<pid>/io`: what was fetched from storage, and what was read in total                                     |
+| Shutdown       | 3 rounds of SIGTERM, plus the port's exit protocol                 | SIGTERM on an idle server and on one with a repository open; then the last tab's goodbye, with a zero grace period and with the default 8 s. The Bun build has no goodbye, so those rows have no original figure and say so |
 
 **Repositories:** 10, 500 and 5,000 files; 1,000 files with 300 modified and 300 untracked; and one with a 50,000-line change, a 900-line change and a 5 MB binary file.
 
@@ -61,6 +63,12 @@ Close other programs first. Before each part, the script checks whether other pr
 **Memory over time.** An endurance run (`--only soak`: 40 seconds without Git, then 40 seconds with Git) exposed the memory leak in an earlier build of the port. It was not repeated in full after the fix. Instead, the port was checked with more than 40,000 mixed requests, during which it stayed at about 5.5 MiB, and with a new test that starts 3,000 Git processes. Requests with a file path of 1 MB raise it to about 47 MiB, where it stays; the original reaches 40 MiB.
 
 **Memory** is resident memory from `/proc/<pid>/smaps_rollup`. It includes the parts of the executable that are in use, which the system can drop and read again.
+
+**Disk reads** come from the kernel's own counters, so they do not depend on a tool being installed. On a machine with little free memory they are the figure that decides how long a refresh takes.
+
+**Machine label.** Every result carries the distribution, kernel, CPU, core count, memory, and the versions of Git, Node.js, Bun and ScriptC, plus a `machine` field that says whether the run was in a virtual machine. The benchmark cannot tell a laptop from a desktop, so set `GIT_CLIENT_BENCH_NOTE="EndeavourOS, KDE Plasma 6, Wayland, 7200 rpm HDD"` when you run it there; the note is stored with the results.
+
+**This revision did not re-run the benchmark**, as instructed. `benchmark-results.json` therefore still holds the earlier run, which has no `shutdown` part, no disk-read rows and no machine label; the next `bun run benchmark` adds them and leaves the other parts alone. The shutdown and disk-read figures quoted in the report are single quick runs made while verifying the work, and are marked as such.
 
 ## Limits
 

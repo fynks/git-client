@@ -9,6 +9,7 @@ import type { Difference, Name, Summary } from "./common.ts";
 import type { GitRow } from "./git.ts";
 import type { HttpRow } from "./http.ts";
 import type { MemoryRow } from "./memory.ts";
+import type { ShutdownRow } from "./shutdown.ts";
 import type { Size } from "./size.ts";
 import type { SoakPoint } from "./soak.ts";
 import type { StartupRow } from "./startup.ts";
@@ -19,6 +20,7 @@ interface Results {
   http: { results: HttpRow[] };
   git: { results: GitRow[] };
   memory: { results: MemoryRow[] };
+  shutdown?: { results: ShutdownRow[] };
   soak?: { results: Record<Name, SoakPoint[]> };
   build: { results: { rows: BuildRow[]; reproducible: Record<Name, boolean> } };
 }
@@ -193,6 +195,22 @@ table(
     ];
   }),
 );
+
+if (data.shutdown)
+  table(
+    "Shutdown, in ms",
+    ["What ends the server", "Runs", "Original", "Port", "Difference"],
+    data.shutdown.results.map((r) => [
+      r.what,
+      r.port.n,
+      // "—" where the Bun version has no such protocol, rather than a guess.
+      r.original ? number(r.original.median) : "—",
+      number(r.port.median),
+      r.difference
+        ? change(r.difference)
+        : "no equivalent in the original",
+    ]),
+  );
 
 table(
   "Memory, threads and idle CPU",

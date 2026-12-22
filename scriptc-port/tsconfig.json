@@ -18,5 +18,13 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "scripts", "test", "benchmark", "vite.config.ts"]
+  "include": [
+    "src",
+    "scripts",
+    "test",
+    "benchmark",
+    "vite.config.ts",
+    "../src/ui",
+    "../src/shared"
+  ]
 }

@@ -190,6 +190,57 @@ suite("UI in Chromium", () => {
     await context.close();
   });
 
+  test("closing the last tab ends the server", async () => {
+    // The page announces itself and, when it is unloaded, says goodbye with
+    // `navigator.sendBeacon`; the backend may then exit instead of lingering
+    // (src/server/lifecycle.ts). A backend without the feature is never
+    // contacted, and this test then fails on the exit — so it runs only when
+    // the executable advertises it.
+    const health = await server.api<{ features?: string[] }>("GET", "/api/health");
+    if (!health.features?.includes("exit-on-close")) return;
+    // Cookies are keyed by host and ignore the port, so the second server's
+    // session cookie replaces this one: keep a copy and put it back after.
+    const mine = (await page.cookies(server.origin)).find(
+      (cookie: any) => cookie.name === "git_client_session",
+    );
+    const other = await Server.start({ env: { GIT_CLIENT_EXIT_GRACE_MS: "300" } });
+    try {
+      const [, value = ""] = other.cookie.split("=");
+      await page.setCookie({
+        name: "git_client_session",
+        value,
+        url: other.origin,
+        httpOnly: true,
+        sameSite: "Strict",
+      });
+      await page.goto(`${other.origin}/`, { waitUntil: "domcontentloaded" });
+      await see("Open a repository");
+      // Give the page's hello a moment to arrive before it says goodbye.
+      await new Promise((r) => setTimeout(r, 300));
+      const sent = await page.evaluate(() => {
+        const calls: string[] = [];
+        const original = navigator.sendBeacon.bind(navigator);
+        (navigator as any).sendBeacon = (url: string, data?: any) => {
+          calls.push(url);
+          return original(url, data);
+        };
+        window.dispatchEvent(new PageTransitionEvent("pagehide"));
+        return calls;
+      });
+      assert.deepEqual(sent, ["/api/bye"]);
+      const exit = await Promise.race([
+        other.exit,
+        new Promise((r) => setTimeout(() => r(null), 5000)),
+      ]);
+      assert.ok(exit, "the server exited after its last tab left");
+      assert.equal((exit as { code: number | null }).code, 0);
+    } finally {
+      await other[Symbol.asyncDispose]();
+      if (mine) await page.setCookie(mine);
+      await page.goto(`${server.origin}/`);
+    }
+  });
+
   test("no script errors and no CSP violations", () => {
     // The refused folder above is the one expected failure (422).
     assert.deepEqual(

@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DiffResult, FileChange, RepoStatus } from "../shared/types";
 import {
+  announceTab,
   clone as apiClone,
   commit as apiCommit,
   fetchRemote as apiFetch,
   getDiff,
+  getHealth,
   getStatus,
   openRepo as apiOpenRepo,
   pull as apiPull,
   push as apiPush,
+  sendBye,
   stageFile,
   unstageFile,
 } from "./api";
@@ -141,6 +144,31 @@ export function App() {
   useEffect(() => {
     refresh().finally(() => setBooted(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** Tell a backend that supports it that this tab is open, and say goodbye
+   *  when the page goes away, so it can exit instead of lingering in the
+   *  background (ScriptC port: src/server/lifecycle.ts). A backend that does
+   *  not advertise the feature is never contacted, so both versions share
+   *  this file unchanged. One request each way per page load, no heartbeats. */
+  useEffect(() => {
+    const client = crypto.randomUUID();
+    let leave: (() => void) | null = null;
+    let live = true;
+    getHealth()
+      .then((health) => {
+        if (!live || !health.features?.includes("exit-on-close")) return;
+        void announceTab(client).catch(() => {});
+        leave = () => sendBye(client);
+        window.addEventListener("pagehide", leave);
+      })
+      .catch(() => {
+        /* an older backend without /api/health details */
+      });
+    return () => {
+      live = false;
+      if (leave) window.removeEventListener("pagehide", leave);
+    };
   }, []);
 
   /** Re-read the status when the window regains focus, so changes made

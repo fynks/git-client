@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Server, tempDir } from "../test/harness.ts";
 import {
   difference,
+  diskRead,
   memory,
   perSubject,
   subjects,
@@ -47,6 +48,11 @@ export async function memoryUse(settings: Settings): Promise<MemoryRow[]> {
         const { rss, anonymous } = memory(pid);
         record(what, "MiB resident", rss);
         record(what, "MiB not file-backed", anonymous);
+        // Read from storage so far, and read in total: the difference is what
+        // the page cache saved, which matters on a spinning disk.
+        const io = diskRead(pid);
+        record(what, "MiB read from storage", io.storage);
+        record(what, "MiB read in total", io.total);
       };
       const repeat = async (
         times: number,

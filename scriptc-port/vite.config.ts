@@ -1,13 +1,18 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// Same settings as the original. scripts/embed-ui.ts then turns dist/ into a
-// TypeScript module, because ScriptC has no way to embed files.
+// The UI is the original project's, built unchanged: one copy of the React and
+// Vite sources serves both backends, so a UI change can never drift between
+// them. Only the entry and the output differ — dist/ here, which
+// scripts/embed-ui.ts turns into a TypeScript module because ScriptC cannot
+// embed files.
+const repo = fileURLToPath(new URL("..", import.meta.url));
 export default defineConfig({
   plugins: [react()],
-  root: "src/ui",
+  root: fileURLToPath(new URL("../src/ui", import.meta.url)),
   build: {
-    outDir: "../../dist",
+    outDir: fileURLToPath(new URL("./dist", import.meta.url)),
     emptyOutDir: true,
     target: "es2022",
     assetsInlineLimit: 0,
@@ -15,5 +20,7 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: false,
+    // The sources live one level up, outside this project.
+    fs: { allow: [repo] },
   },
 });

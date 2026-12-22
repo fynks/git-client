@@ -5,7 +5,7 @@ import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { suite, test } from "node:test";
-import { fakeBin, Repo, Server, tempDir } from "../harness.ts";
+import { fakeBin, Repo, Server, tempDir, PORT_ONLY} from "../harness.ts";
 
 const READS = ["/api/status", "/api/fs/list?path=/", "/api/diff?path=a"];
 const MUTATIONS = [
@@ -122,6 +122,49 @@ suite("authentication", () => {
 });
 
 suite("cross-origin requests", () => {
+  test("the other loopback name is the same origin", { skip: !PORT_ONLY }, async () => {
+    // localhost and 127.0.0.1 reach the same server, so a mutation from the
+    // other one is not cross-origin; a different port still is.
+    using dir = tempDir();
+    await using server = await Server.start();
+    await server.open(Repo.init(dir.path).write("a", "1"));
+    for (const origin of [
+      `http://localhost:${server.port}`,
+      `http://127.0.0.1:${server.port}`,
+      `http://[::1]:${server.port}`,
+    ]) {
+      const reply = await server.request("POST", "/api/stage", {
+        origin,
+        body: { path: "a" },
+      });
+      assert.deepEqual([origin, reply.status], [origin, 200]);
+    }
+  });
+
+  test("a trusted proxy name is the origin it forwards", { skip: !PORT_ONLY }, async () => {
+    // GIT_CLIENT_TRUSTED_HOSTS is the explicit configuration for a reverse
+    // proxy: the proxy's name is answered, and its Origin is accepted.
+    using dir = tempDir();
+    await using server = await Server.start({
+      env: { GIT_CLIENT_TRUSTED_HOSTS: "git.example, preview.example" },
+    });
+    await server.open(Repo.init(dir.path).write("a", "1"));
+    const reply = await server.request("POST", "/api/stage", {
+      origin: "https://git.example",
+      headers: { host: "git.example" },
+      body: { path: "a" },
+    });
+    assert.equal(reply.status, 200);
+    // A name that is not trusted is still refused, with and without a session.
+    const refused = await server.request("POST", "/api/stage", {
+      origin: "https://other.example",
+      headers: { host: "other.example" },
+      body: { path: "a" },
+    });
+    assert.equal(refused.status, 403);
+    assert.equal(JSON.parse(refused.text).code, "bad_host");
+  });
+
   test("mutations need this server's own Origin", async () => {
     using dir = tempDir();
     await using server = await Server.start();
@@ -132,10 +175,9 @@ suite("cross-origin requests", () => {
       "null",
       "http://evil.example",
       `http://evil.example:${server.port}`,
-      `https://127.0.0.1:${server.port}`,
-      `http://localhost:${server.port}`,
       `http://127.0.0.1:${server.port + 1}`,
       `http://127.0.0.1:${server.port}.evil.example`,
+      `http://localhost.evil.example:${server.port}`,
     ];
     for (const origin of origins) {
       for (const path of MUTATIONS) {

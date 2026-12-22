@@ -1,15 +1,16 @@
 # Functional test results
 
-Tested on 22 December 2026: the original (Bun 1.5.0) and the port in `scriptc-port/` (ScriptC 0.6.0), both with the bug fixes listed below and as the finished executables they would ship as.
+Tested on 22 December 2026: the original (Bun 1.5.0) and the port in `scriptc-port/` (ScriptC 0.6.0), both with the bug fixes listed below and as the finished executables they would ship as — not development builds.
 
-**Both versions pass every test. No test was skipped.**
+**Both versions pass every test that applies to them.** Nineteen cases test features only the port has (the exit protocol, trusted hosts, its caching) and skip when the suite is pointed at the Bun executable; nothing fails.
 
-| Test suite                           | How it tests                                                                                   | Original (Bun) | Port (ScriptC)                   |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------- | -------------- | -------------------------------- |
-| HTTP suite, `npm test`               | Starts the executable and uses it over real HTTP, with real Git repositories and local remotes | 114 of 114     | 114 of 114                       |
-| Browser suite, `test/browser/ui.ts`  | Clicks through the React UI in Chromium 158                                                    | 11 of 11       | 11 of 11                         |
-| Dual-run, `npm run test:dual`        | Runs the port's unit tests in Node.js and as native code, then compares the reports            | not applicable | 22 of 22, same report both ways  |
-| The original's own tests, `bun test` | Calls the Hono app inside Bun                                                                  | 69 of 69       | cannot run, because it needs Bun |
+| Test suite                                | How it tests                                                                                   | Original (Bun)  | Port (ScriptC)                  |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------- | --------------- | ------------------------------- |
+| HTTP, security, lifecycle: `bun test`     | Starts the executable and uses it over real HTTP, with real Git repositories and local remotes  | 120 of 139, 19 skip | 139 of 139                 |
+| Browser suite, `bun run test:browser`     | Clicks through the React UI in Chromium 158                                                    | 12 of 12        | 12 of 12                        |
+| Unit tests, `bun run test:unit`           | Pure functions: Git output parsing, cookies, origins, status parsing                            | not applicable  | 23 of 23                        |
+| Dual run, `bun run test:dual`             | Runs the unit tests in Node.js and as native code, then compares the reports                    | not applicable  | 23 of 23, same report both ways |
+| The original's own tests, `bun test`      | Calls the Hono app inside Bun                                                                  | 69 of 69        | cannot run, because it needs Bun |
 
 The HTTP suite treats the program as a black box, so exactly the same tests ran against both executables.
 
@@ -43,22 +44,56 @@ Each scenario passed on both executables.
 | Cross-origin change                           | mutations need this server's own Origin                                                               |
 | Malicious path                                | stage and diff cannot reach outside the repository; traversal never leaves the UI folder              |
 
-Beyond this list, the suite also covers hung Git processes, clients that disconnect, bodies above 128 MB, memory use, shutdown with open connections, stale lock files and leftover processes.
+Beyond this list, the suite also covers hung Git processes, clients that disconnect, oversized bodies, memory use, shutdown with open connections, stale lock files and leftover processes.
 
-## A fault that the tests had missed
+## The cases added for this round
+
+Each of these is a test that would fail on the state before the work, and each runs against the compiled executable.
+
+| What had to be covered                         | Test(s)                                                                                                  | Where                  |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------- |
+| Host-header attacks                            | "a foreign name is refused, even with a session and a matching Origin"; "invalid HTTP is refused and the server keeps working" (Host with a port, a user part, a space, `127.0.0.1.evil.example`); "only the loopback interface accepts connections" | `security.ts`, `robustness.ts` |
+| Origin and Host combined                       | "mutations need this server's own Origin"; "the other loopback name is the same origin"; "a trusted proxy name is the origin it forwards"; "any name is accepted when the server is exposed on purpose" | `security.ts` |
+| Several requests on one connection             | six raw-TCP cases: three and ten in one packet, spaced apart, after an idle period, a body followed by others, and an unauthorised request in a batch | `pipelining.ts` |
+| Oversized bodies                               | "a body over 1 MiB is refused with 413", "a body just under the limit is read", "the refusal names the limit in JSON", and "bodies above 128 MB are refused" | `limits.ts`, `robustness.ts` |
+| Slow and incomplete requests                   | "a head that arrives too slowly is cut off", "too many header fields are refused", "an idle kept-alive connection is closed", "a client that disconnects mid-request is harmless" | `limits.ts`, `robustness.ts` |
+| Browser close and reconnect                    | "closing the last tab ends the server" (Chromium); "a request in the grace period keeps the server"; "a reload is covered by the grace period" | `lifecycle.ts`, `browser/ui.ts` |
+| Several tabs                                   | "the server stays while another tab is open"; "announcing a tab needs the session"                            | `lifecycle.ts` |
+| Repeated startup                               | "GIT_CLIENT_PORT picks the port; one in use is a clean failure"; "stale and corrupt locks are replaced"; "the last repository is stored under XDG_CONFIG_HOME and reopened"; "a second launch defers to the first" | `lifecycle.ts` |
+| Memory over thousands of Git operations         | "memory does not grow with the number of Git calls": 3,000 more Git processes, memory may not grow          | `robustness.ts` |
+| Large static files, streamed                   | "a large file is streamed at the client's pace, not buffered" (a 300 MiB file, read slowly); "the UI can be served from GIT_CLIENT_UI_DIR, large files included" | `robustness.ts`, `lifecycle.ts` |
+| Hashed assets and `index.html`                 | "the page and its assets are served with security headers": the hashed asset is `immutable` for a year, `index.html` is `no-cache` | `security.ts` |
+| Graceful shutdown, no cut-off replies          | "the last tab leaving ends the server and its lock" (exit code 0, lock removed); "a request in the grace period keeps the server" | `lifecycle.ts` |
+| One Git process per refresh, no tree scan      | "a refresh on a repository with a remote is one Git process"; "a diff asks Git about that path, not the whole tree"; "a repository without a remote re-reads the remote list" | `repository.ts` |
+
+## A fault the tests had missed
 
 Until the benchmark kept the port busy for 40 seconds, all its tests passed, yet it had a memory leak. Every Git process it started left 8 KB behind, and after 10,000 requests it used 232 MiB instead of 6.
 
 The cause was a listener on Git's output that referred back to the process. In Node.js and Bun this is ordinary code, and the garbage collector cleans it up. ScriptC never frees such a loop, and none of its tools reported it. The port now drops the reference when the process ends, and a new test covers it. That test fails on the old build, where memory grows by 24 MiB, and passes on both current executables.
 
+## The fault in ScriptC, and its fix
+
+**Until this round, the port answered only the first of several requests sent on one connection.** The same source answers all of them in Node.js, so it was a fault in ScriptC 0.6.0's runtime pack, not in the port's code. Browsers reuse one connection and rarely pipeline, which is why the UI worked.
+
+The fix is a patch to the runtime pack: one forward declaration and a call that restarts the parser when a response finishes, in `scr_http_conn_response_finished`. `scripts/runtime-patch.ts` applies it, verifies the source's SHA-256 before patching and the object's after, installs it into all eight affected variants, and does nothing on a second run. `scripts/build-server.ts` calls it before compiling, so the executable cannot be built without it, and a fresh `bun install` re-applies it (observed today: two variants rebuilt after reinstall).
+
+The native executable now passes all six raw-TCP cases, which is the only evidence that counts. `native/README.md` has the details and how to remove the patch when a later ScriptC release contains the fix.
+
 ## Where the port behaves differently
 
 None of these affects the UI. They came from sending unusual requests to both executables and comparing the answers.
 
+**Deliberate hardening**
+
+- **`Origin: https://127.0.0.1:<port>`** is refused: this server speaks plain HTTP, so a page with that origin is not this server. The original accepts it.
+- **`Origin: http://localhost:<port>`** is accepted and treated as the same origin as `http://127.0.0.1:<port>`; the original refuses it. Both names reach the same loopback server on that port.
+- **`GIT_CLIENT_TRUSTED_HOSTS`** exists only in the port, for a reverse proxy in front of it. The original has no such setting.
+
 **Can matter to other clients**
 
-- **Several requests sent at once on one connection:** the port answers only the first; the original answers all. This is a fault in ScriptC 0.6.0's HTTP server, not in the port's code: the same source answers all of them in Node.js. Browsers do not send requests this way.
 - **Range requests for UI files:** the port sends the whole file (200); the original sends the requested part (206).
+- **Bodies:** the port caps a JSON body at 1 MiB (413 above it); the original reads up to 128 MB.
 
 **Cosmetic**
 
@@ -66,7 +101,8 @@ None of these affects the UI. They came from sending unusual requests to both ex
 - Bare line feeds instead of CR LF give 400 instead of 505.
 - After a DELETE body without a length, the port closes the connection or answers 400; the original answers 404.
 - The port keeps the connection open after refusing `OPTIONS *`, after an HTTP/1.0 request that asks for keep-alive, and when a client sends only blank lines; the original closes it.
-- HEAD replies also carry `content-length`, and replies carry `Connection: keep-alive`.
+- HEAD replies carry no `content-length`.
+- Charset is spelt `charset=utf-8`; the original writes `charset=UTF-8`.
 - In the folder list, names that start with an emoji come last instead of first.
 - If the port number is taken, the error text differs.
 
@@ -95,18 +131,22 @@ Three more were only in the original: a JSON body of `null` and the path `/%00` 
 
 - **A real desktop.** Opening the browser and the native folder dialogs ran against stand-in `xdg-open`, `kdialog` and `zenity` programs.
 - **Real remote servers.** Clone, fetch, pull and push used local servers for http, https and git, and an `ssh` stand-in that runs the remote side on the same machine.
-- **Other systems.** Everything ran on one Debian 12 x64 virtual machine with Git 2.39.5.
+- **Other systems.** Everything ran on one Debian 12 x64 virtual machine with Git 2.39.5, not on the EndeavourOS laptop the port targets.
+- **Days of use.** The longest session was 40,000 mixed requests in one run; a week of daily use was not simulated.
 
 ## Run the tests
 
 ```sh
 cd scriptc-port
-npm ci
-npm run build
-npm test                # the port
-npm run test:dual       # unit tests in Node.js and native
-npm run test:original   # the original; build it first with
-                        # `bun run build && bun run build:server` in the repository root
+bun install --frozen-lockfile
+bun run build
+bun test                    # the port: HTTP, security and lifecycle
+bun run test:unit           # unit tests in Node.js
+bun run test:dual           # unit tests in Node.js and native, compared
+bun run test:browser        # Chromium
+bun run test:original       # the same HTTP suite against the original; build it
+                            # first with `bun run build && bun run build:server`
+                            # in the repository root
 ```
 
-The browser suite needs Chromium and is described in `scriptc-port/README.md`.
+Bun runs the build scripts and the tests; it is never the runtime of the server. `bunfig.toml` raises the per-test timeout to two minutes, because some cases wait out a 5 s Git timeout or a 6 s keep-alive window on purpose.

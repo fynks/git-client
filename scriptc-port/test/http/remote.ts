@@ -96,7 +96,7 @@ suite("clone", () => {
     assert.equal(existsSync(target), false);
   });
 
-  test("an option-like or command-running URL cannot execute anything", async () => {
+  test("an option-like or command-running URL cannot execute anything", { timeout: 120_000 }, async () => {
     using dir = tempDir();
     await using server = await Server.start();
     const marker = join(dir.path, "pwned");

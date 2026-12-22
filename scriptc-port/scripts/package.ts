@@ -1,5 +1,5 @@
 // Pack the executable with its desktop entry and service file, and write the
-// checksums. Run `npm run build` first.
+// checksums. Run `bun run build` first.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {

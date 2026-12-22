@@ -13,8 +13,39 @@ import {
   type ServerResponse,
 } from "node:http";
 
-/** The default `maxRequestBodySize` of Bun.serve; node:http has no limit. */
-const MAX_BODY_BYTES = 128 * 1024 * 1024;
+function environmentNumber(name: string, fallback: number): number {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+/**
+ * Bodies are JSON commands (a path, a commit message), so 1 MiB is far more
+ * than any route needs and keeps a local process from making the server
+ * buffer hundreds of megabytes. node:http has no limit of its own.
+ */
+export const MAX_BODY_BYTES = environmentNumber(
+  "GIT_CLIENT_MAX_BODY_BYTES",
+  1024 * 1024,
+);
+
+/**
+ * Limits and timeouts of the listening socket. They are the settings a local
+ * single-user server wants: small header budgets, a short idle keep-alive (the
+ * UI opens a new connection when it needs one), and a request deadline that
+ * still fits a slow Git operation's *response*.
+ */
+export const SERVER_LIMITS = {
+  /** Header names a request may carry (node:http's default is 2000). */
+  maxHeadersCount: environmentNumber("GIT_CLIENT_MAX_HEADERS", 100),
+  /** The whole head, in bytes. The runtime's parser refuses 431 above it. */
+  maxHeaderSize: 16 * 1024,
+  /** A client that sends its head slowly is cut off. */
+  headersTimeout: environmentNumber("GIT_CLIENT_HEADERS_TIMEOUT_MS", 10_000),
+  /** The whole request (head and body) has to arrive within this. */
+  requestTimeout: environmentNumber("GIT_CLIENT_REQUEST_TIMEOUT_MS", 30_000),
+  /** An idle kept-alive connection is closed after this. */
+  keepAliveTimeout: environmentNumber("GIT_CLIENT_KEEP_ALIVE_MS", 5_000),
+} as const;
 
 export interface Reply {
   status: number;
@@ -144,8 +175,13 @@ export class Router {
       if (err instanceof BodyTooLargeError)
         return {
           status: 413,
-          headers: { connection: "close" },
-          body: Buffer.alloc(0),
+          headers: { "content-type": "application/json; charset=utf-8" },
+          body: Buffer.from(
+            JSON.stringify({
+              error: `The request body is larger than ${MAX_BODY_BYTES} bytes.`,
+              code: "body_too_large",
+            }),
+          ),
         };
       console.error(err);
       return plainText("Internal Server Error", 500);
@@ -197,6 +233,11 @@ export function listen(
     port: number;
   }>();
   const server = createServer((message, res) => {
+    // The socket outlives one request on keep-alive; these limits are read by
+    // the runtime's parser for every message on it.
+    server.maxHeadersCount = SERVER_LIMITS.maxHeadersCount;
+    server.headersTimeout = SERVER_LIMITS.headersTimeout;
+    server.requestTimeout = SERVER_LIMITS.requestTimeout;
     const target = message.url ?? "/";
     // HTTP/1.0 clients may omit Host; proxies may send an absolute URL.
     const url = URL.parse(
@@ -215,6 +256,9 @@ export function listen(
         .handle(new RouteRequest(message, url))
         .then((reply) => send(res, reply, withBody));
   });
+  // An idle kept-alive connection is dropped (a browser that went away leaves
+  // nothing behind), and the socket itself has no other deadline.
+  server.keepAliveTimeout = SERVER_LIMITS.keepAliveTimeout;
   server.on("error", reject);
   server.listen(port, hostname, () => {
     const address = server.address();
