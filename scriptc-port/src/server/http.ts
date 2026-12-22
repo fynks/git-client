@@ -96,6 +96,7 @@ export interface Context {
 }
 
 type Handler = (c: Context) => Promise<Reply>;
+type Guard = (c: Context) => Reply | null;
 
 /** Escapes are decoded before matching, so `/api/%73tatus` is `/api/status`
  *  and cannot slip past a route's own checks. */
@@ -111,6 +112,12 @@ function decodePath(path: string): string {
 export class Router {
   readonly #routes = new Map<string, Handler>();
   #fallback: Handler | null = null;
+  #guard: Guard = () => null;
+
+  /** Runs before every request; a reply from it ends the request there. */
+  use(guard: Guard): void {
+    this.#guard = guard;
+  }
 
   /** Register a GET route; "*" handles every GET without a route of its own. */
   get(path: string, handler: Handler): void {
@@ -125,6 +132,8 @@ export class Router {
   async handle(req: RouteRequest): Promise<Reply> {
     // HEAD runs the GET route; `send` drops the body.
     const method = req.method === "HEAD" ? "GET" : req.method;
+    const refused = this.#guard({ req });
+    if (refused) return refused;
     const handler =
       this.#routes.get(`${method} ${decodePath(req.url.pathname)}`) ??
       (method === "GET" ? this.#fallback : null);

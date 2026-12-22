@@ -1,15 +1,15 @@
 # Functional test results
 
-Tested on 22 December 2026: the original at commit `9512fae` (Bun 1.5.0) and the port in `scriptc-port/` (ScriptC 0.6.0). Both were tested as the finished executables they would ship as.
+Tested on 22 December 2026: the original (Bun 1.5.0) and the port in `scriptc-port/` (ScriptC 0.6.0), both with the bug fixes listed below and as the finished executables they would ship as.
 
 **Both versions pass every test. No test was skipped.**
 
 | Test suite                           | How it tests                                                                                   | Original (Bun) | Port (ScriptC)                   |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------- | -------------- | -------------------------------- |
-| HTTP suite, `npm test`               | Starts the executable and uses it over real HTTP, with real Git repositories and local remotes | 108 of 108     | 108 of 108                       |
+| HTTP suite, `npm test`               | Starts the executable and uses it over real HTTP, with real Git repositories and local remotes | 114 of 114     | 114 of 114                       |
 | Browser suite, `test/browser/ui.ts`  | Clicks through the React UI in Chromium 158                                                    | 11 of 11       | 11 of 11                         |
-| Dual-run, `npm run test:dual`        | Runs the port's unit tests in Node.js and as native code, then compares the reports            | not applicable | 20 of 20, same report both ways  |
-| The original's own tests, `bun test` | Calls the Hono app inside Bun                                                                  | 58 of 58       | cannot run, because it needs Bun |
+| Dual-run, `npm run test:dual`        | Runs the port's unit tests in Node.js and as native code, then compares the reports            | not applicable | 22 of 22, same report both ways  |
+| The original's own tests, `bun test` | Calls the Hono app inside Bun                                                                  | 69 of 69       | cannot run, because it needs Bun |
 
 The HTTP suite treats the program as a black box, so exactly the same tests ran against both executables.
 
@@ -62,23 +62,34 @@ None of these affects the UI. They came from sending unusual requests to both ex
 
 **Cosmetic**
 
-- `/%00` returns the start page instead of error 500, a malformed Host header gives 400 instead of 200, and a JSON body of `null` gives 422 instead of 500.
+- A malformed Host header gives 400 instead of 403.
 - Bare line feeds instead of CR LF give 400 instead of 505.
 - After a DELETE body without a length, the port closes the connection or answers 400; the original answers 404.
 - The port keeps the connection open after refusing `OPTIONS *`, after an HTTP/1.0 request that asks for keep-alive, and when a client sends only blank lines; the original closes it.
 - HEAD replies also carry `content-length`, and replies carry `Connection: keep-alive`.
 - In the folder list, names that start with an emoji come last instead of first.
-- If the port number is taken, the error text differs, and the port leaves no lock file behind (the original does).
+- If the port number is taken, the error text differs.
 
-## Problems found in both versions
+## Bugs found in both versions, now fixed
 
-The port keeps these on purpose, because it is meant to behave like the original. They are worth fixing in the original:
+The port had inherited these from the original. Both versions got the same fixes, and tests that fail without them.
 
-- **Diverged branches:** with Git 2.39.5, a pull that cannot fast-forward shows `Git operation failed (pull): From <remote>` instead of the intended message, because the code does not recognise Git's wording. The pull is still correctly refused.
-- **Deleted repository:** staging a file after the open repository was deleted reports "Git is not installed."
-- **README:** it says every `/api/*` call needs the cookie, but `/api/health` does not.
-- **Caching:** UI files with a hash in their name are sent as `no-cache`. The rule expects `.<hash>.`, but Vite writes `index-<hash>.js`.
-- **Host header:** there is no list of allowed hosts. A request whose Host and Origin both name another site passes if it has a valid cookie.
+| Before                                                                                                        | Now                                                                                   |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| A pull with diverged branches failed with `From <remote>`                                                     | The message says that the branch has diverged                                         |
+| When Git timed out, the app went on waiting for Git's helper processes: a 5 s limit took 11 s                 | The helpers end together with Git                                                     |
+| A file could not be unstaged before the first commit                                                          | It can                                                                                |
+| A remote added in a terminal went unnoticed until the repository was opened again                             | The next refresh shows it                                                             |
+| A failed clone showed `Cloning into '…'...`                                                                   | It shows the reason Git gives                                                         |
+| After the open folder was deleted, staging a file reported "Git is not installed."                            | "The folder no longer exists."                                                        |
+| A repository that belongs to another user was "Not a Git repository."                                         | The message names the owner as the reason, and Git's `safe.directory` setting         |
+| A long diff was cut after 1,300 to 1,850 lines, although the note promises 2,000                              | It is cut after exactly 2,000                                                         |
+| The folder and clone dialogs started at `/`                                                                   | They start in the home folder, or for a clone next to the open repository             |
+| UI files with a hash in their name were sent as `no-cache`                                                    | The browser may keep them                                                             |
+| A request for a foreign host name passed if it had a valid cookie, also a change with that name as its Origin | It is refused (403), except with `--dev` or when `GIT_CLIENT_HOST` is another address |
+| The README said that every `/api/*` call needs the cookie                                                     | It names the exception, `/api/health`                                                 |
+
+Three more were only in the original: a JSON body of `null` and the path `/%00` caused error 500, and a start on a port in use left a lock file behind.
 
 ## What was not tested
 

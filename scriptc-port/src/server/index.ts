@@ -14,7 +14,7 @@ import { buildApp, type ServerContext } from "./app.ts";
 import { isGitAvailable } from "./git.ts";
 import { listen } from "./http.ts";
 import { readPreferences } from "./preferences.ts";
-import { generateToken } from "./security.ts";
+import { generateToken, isLocal } from "./security.ts";
 import { embeddedUiRoot } from "./ui-assets.ts";
 import { APP_VERSION } from "./version.ts";
 import { which } from "./which.ts";
@@ -266,6 +266,9 @@ async function main(): Promise<number> {
       "WARNING: dev mode is on — authentication and origin checks are disabled.",
     );
   }
+  // Default to the loopback only. GIT_CLIENT_HOST=0.0.0.0 may be set to expose
+  // the server behind a local reverse proxy / preview tunnel; never the default.
+  const host = process.env.GIT_CLIENT_HOST || "127.0.0.1";
   const prefs = readPreferences();
   const ctx: ServerContext = {
     token,
@@ -275,13 +278,11 @@ async function main(): Promise<number> {
     defaultRemote: "origin",
     repoPath: prefs.lastRepositoryPath ?? null,
     devMode,
+    localOnly: !devMode && isLocal(new URL(`http://${host}`)),
     repoMeta: null,
   };
 
   const app = buildApp(ctx);
-  // Default to the loopback only. GIT_CLIENT_HOST=0.0.0.0 may be set to expose
-  // the server behind a local reverse proxy / preview tunnel; never the default.
-  const host = process.env.GIT_CLIENT_HOST || "127.0.0.1";
   const portArg = process.env.GIT_CLIENT_PORT
     ? Number.parseInt(process.env.GIT_CLIENT_PORT, 10)
     : 0;

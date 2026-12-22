@@ -2,6 +2,7 @@
 // `npm test`, because it needs a Chromium; see "Browser test" in README.md.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { after, before, suite, test } from "node:test";
 import { Repo, remoteAndClone, Server, tempDir } from "../harness.ts";
@@ -82,6 +83,7 @@ suite("UI in Chromium", () => {
       .write("huge.txt", "line\n".repeat(5000))
       .write("README.md", "# Example\nchanged\n");
     await click("Open Repository");
+    await see(homedir());
     await fill("Manual path", dir.path);
     await page.keyboard.press("Enter");
     await see("Not a Git repository.");
@@ -168,6 +170,11 @@ suite("UI in Chromium", () => {
     const target = join(dir.path, "from-dialog");
     await click("Clone Repository");
     await fill("Repository URL", `file://${dir.path}/remote.git`);
+    assert.equal(
+      await page.$eval(label("Destination directory"), (i: any) => i.value),
+      join(dir.path, "remote"),
+      "next to the open repository",
+    );
     await fill("Destination directory", target);
     await page.locator(".form-actions .primary").click();
     await see("Repository cloned.");

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, renameSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { suite, test } from "node:test";
 import { fakeBin, listed, Repo, Server, tempDir } from "../harness.ts";
@@ -16,6 +17,7 @@ suite("status", () => {
     assert.equal(status.repoPath, null);
     assert.equal(status.push.allowed, false);
     assert.equal(status.pull.allowed, false);
+    assert.equal(status.home, homedir());
   });
 
   test("empty repository without commits", async () => {
@@ -180,9 +182,20 @@ suite("invalid repositories", () => {
     const repo = Repo.init(join(dir.path, "gone")).write("a", "1").commit("1");
     await server.open(repo);
     rmSync(repo.dir, { recursive: true });
+    const gone = "The folder no longer exists.";
+    const stage = await server.api("POST", "/api/stage", { path: "a" });
+    assert.deepEqual([stage.http, stage.error], [400, gone]);
     const status = await server.status();
-    assert.equal(status.open, false);
-    assert.equal(status.error, "Not a Git repository.");
+    assert.deepEqual([status.open, status.error], [false, gone]);
+  });
+
+  test("a repository of another user", async () => {
+    using dir = tempDir();
+    const env = { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
+    await using server = await Server.start({ env });
+    const status = await server.open(Repo.init(dir.path));
+    assert.equal(status.http, 422);
+    assert.match(status.error ?? "", /another user owns it/);
   });
 
   test("file operations without an open repository", async () => {
@@ -255,7 +268,7 @@ suite("diffs", () => {
     await server.open(repo);
     const diff = await server.diff("rows");
     assert.equal(diff.truncated, true);
-    assert.ok(diff.diff.split("\n").length <= 2001);
+    assert.equal(diff.diff.split("\n").length, 2001, "2000 whole lines");
     assert.ok(diff.truncatedNote);
     assert.deepEqual(server.children(), [], "git was stopped");
   });
@@ -308,6 +321,19 @@ suite("staging", () => {
     const unstaged = await server.api("POST", "/api/unstage", { path: "a" });
     assert.deepEqual([unstaged.stagedCount, unstaged.unstagedCount], [0, 2]);
     assert.deepEqual(repo.porcelain(), [" M a", " M b"]);
+  });
+
+  test("unstage a file before the first commit", async () => {
+    using dir = tempDir();
+    await using server = await Server.start();
+    const repo = Repo.init(dir.path).write("a", "1").write("b", "1");
+    repo.git("add", "a", "b");
+    repo.write("a", "2");
+    await server.open(repo);
+    const reply = await server.api("POST", "/api/unstage", { path: "a" });
+    assert.deepEqual([reply.http, reply.stagedCount], [200, 1]);
+    assert.deepEqual(repo.porcelain(), ["A  b", "?? a"]);
+    assert.equal(repo.read("a"), "2");
   });
 
   test("stage a deletion", async () => {

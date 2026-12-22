@@ -27,6 +27,10 @@ function basename(p: string): string {
   return idx === -1 ? p : p.slice(idx + 1);
 }
 
+function dirname(p: string): string {
+  return p.replace(/\/[^/]*$/, "") || "/";
+}
+
 function resolveSelected(
   files: FileChange[],
   path: string | null,
@@ -56,7 +60,6 @@ export function App() {
   const [booted, setBooted] = useState(false);
 
   const diffSeq = useRef(0);
-  const home = typeof process !== "undefined" ? (process.env.HOME ?? "") : "";
 
   const showToast = useCallback((kind: ToastData["kind"], message: string) => {
     setToast({ kind, message, id: Date.now() });
@@ -271,7 +274,7 @@ export function App() {
   );
 
   const repoName = status?.repoPath ? basename(status.repoPath) : null;
-  const openParentDir = status?.repoPath ?? home ?? "";
+  const openParentDir = status?.repoPath ?? status?.home ?? "";
 
   // Keep the browser tab's title in step with the open repository.
   useEffect(() => {
@@ -360,7 +363,10 @@ export function App() {
       )}
       {showClone && (
         <CloneModal
-          initialParent={openParentDir}
+          // Next to the open repository, not inside it.
+          initialParent={
+            status?.repoPath ? dirname(status.repoPath) : openParentDir
+          }
           onClose={() => setShowClone(false)}
           onClone={onClone}
         />

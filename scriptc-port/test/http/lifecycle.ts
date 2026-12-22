@@ -75,9 +75,11 @@ suite("command line", () => {
     await new Promise((done) => blocker.once("listening", done));
     const { port } = blocker.address() as AddressInfo;
     const env = { GIT_CLIENT_PORT: String(port) };
-    const failed = await run({ args: ["--no-open"], env });
+    using home = tempDir();
+    const failed = await run({ args: ["--no-open"], env, home: home.path });
     assert.equal(failed.code, 1);
     assert.match(failed.stderr, /^Fatal: .*in use/);
+    assert.ok(!existsSync(join(home.path, "git-client.lock")), "no lock left");
     await new Promise((done) => blocker.close(done));
     await using server = await Server.start({ env });
     assert.equal(server.port, port);

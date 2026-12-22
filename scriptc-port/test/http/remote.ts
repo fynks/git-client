@@ -120,7 +120,7 @@ suite("clone", () => {
     const target = join(dir.path, "target");
     const reply = await clone(server, `file://${dir.path}/nope.git`, target);
     assert.equal(reply.http, 400);
-    assert.ok(reply.error);
+    assert.match(reply.error ?? "", /^Git operation failed \(clone\): fatal: /);
     assert.equal((await server.status()).repoPath, repo.dir);
   });
 
@@ -325,11 +325,9 @@ suite("fetch and pull", () => {
     clone.write("ours", "1").commit("Ours");
     const before = clone.head();
     await server.open(clone);
-    // The wording depends on the Git version: the check in doPull, shared with
-    // the original, does not recognise what Git 2.39 prints.
     const reply = await server.api("POST", "/api/pull");
     assert.equal(reply.http, 400);
-    assert.match(reply.error ?? "", /diverged|failed \(pull\)/);
+    assert.match(reply.error ?? "", /has diverged/);
     assert.equal(clone.head(), before);
     assert.deepEqual(clone.porcelain(), []);
   });
@@ -349,6 +347,18 @@ suite("fetch and pull", () => {
       const reply = await server.api("POST", `/api/${path}`);
       assert.deepEqual([path, reply.http, reply.code], [path, 409, code]);
     }
+  });
+
+  test("a remote added while the repository is open", async () => {
+    using dir = tempDir();
+    await using server = await Server.start();
+    const { bare } = remoteAndClone(dir.path);
+    const repo = Repo.init(join(dir.path, "new")).write("a", "1").commit("1");
+    await server.open(repo);
+    repo.git("remote", "add", "origin", bare.dir);
+    assert.deepEqual((await server.status()).remotes, ["origin"]);
+    const fetched = await server.api("POST", "/api/fetch");
+    assert.equal(fetched.remoteDefaultBranch, "main");
   });
 
   test("a remote that has disappeared", async () => {

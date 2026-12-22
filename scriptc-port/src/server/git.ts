@@ -1,6 +1,7 @@
 // Low-level git command execution via node:child_process.
 // Never build a shell command string; always pass argument arrays.
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { which } from "./which.ts";
 
@@ -15,7 +16,8 @@ export type RunResult = { stdout: string; stderr: string } & (
   { ok: true; code: 0 } | { ok: false; code: number; cause: FailureCause }
 );
 
-type FailureCause = "git" | "timeout" | "truncated" | "missing-git";
+type FailureCause =
+  "git" | "timeout" | "truncated" | "missing-git" | "missing-folder";
 
 export type FailedRun = Extract<RunResult, { ok: false }>;
 
@@ -91,15 +93,21 @@ function capture(
   let lines = 0;
   stream?.on("data", (chunk: Buffer) => {
     if (out.over) return; // keep draining, but stop buffering
-    bytes += chunk.length;
+    // Keep what still fits, so the cut is at the budget and not wherever the
+    // output happened to be split into chunks.
+    let end = chunk.length;
+    if (maxBytes) end = Math.min(end, maxBytes - bytes);
     if (maxLines)
-      for (let i = 0; i < chunk.length; i++) if (chunk[i] === NEWLINE) lines++;
-    if ((maxBytes && bytes > maxBytes) || (maxLines && lines > maxLines)) {
+      for (let i = 0; i < end; i++) {
+        if (lines === maxLines) end = i;
+        else if (chunk[i] === NEWLINE) lines++;
+      }
+    bytes += end;
+    out.text += decoder.decode(chunk.subarray(0, end), { stream: true });
+    if (end < chunk.length) {
       out.over = true;
       onOver();
-      return;
     }
-    out.text += decoder.decode(chunk, { stream: true });
   });
   stream?.on("end", () => {
     if (!out.over) out.text += decoder.decode();
@@ -108,6 +116,26 @@ function capture(
     /* stream torn down by kill */
   });
   return out;
+}
+
+/**
+ * Kill a process and everything it started. Git talks to a remote through
+ * helpers (git-remote-https, ssh); when only git is killed, they live on and
+ * keep its pipes open, so the operation would never end.
+ */
+function killTree(pid: number): void {
+  let children = "";
+  try {
+    children = readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8");
+  } catch {
+    /* already gone */
+  }
+  for (const child of children.split(" ")) if (child) killTree(Number(child));
+  try {
+    process.kill(pid);
+  } catch {
+    /* already gone */
+  }
 }
 
 /**
@@ -139,50 +167,61 @@ export function runGit(
     stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
   });
 
-  let timedOut = false;
-  const timer = opts.timeoutMs
-    ? setTimeout(() => {
-        timedOut = true;
-        child.kill();
-      }, opts.timeoutMs)
-    : undefined;
-
-  // A listener on the child's stdout that refers to the child closes a
-  // reference cycle, which ScriptC never frees: 8 KB per git call. So the
-  // reference is dropped as soon as the process has ended.
-  let running: ChildProcess | null = child;
+  // Null once git has ended: its number may belong to another process by then.
+  // `stop` refers to this and not to the child: when it referred to the child,
+  // ScriptC 0.6.0 leaked 8 KB per call.
+  let pid: number | null = child.pid ?? null;
+  const stop = () => {
+    if (pid !== null) killTree(pid);
+  };
   const out = capture(
     child.stdout,
     opts.maxBytes ?? 0,
     opts.maxLines ?? 0,
-    () => {
-      running?.kill();
-    },
+    stop,
   );
   const err = capture(child.stderr, STDERR_CAP_BYTES, 0, () => {});
 
-  // Emitted when the process could not be started. "close" may still follow;
-  // by then the promise is settled.
-  child.on("error", (e: NodeJS.ErrnoException) => {
+  let code = -1; // also when a signal ended git
+  let timedOut = false;
+  const finish = () => {
     clearTimeout(timer);
-    running = null;
-    if (e.code === "ENOENT")
-      resolve(failed("missing-git", 127, "", "git not found"));
-    else reject(e);
-  });
-
-  // "close" fires once the process has exited AND both pipes are drained. The
-  // code is null when a signal ended the process.
-  child.on("close", (exitCode: number | null) => {
-    clearTimeout(timer);
-    running = null;
-    const code = exitCode ?? -1;
     if (timedOut && code !== 0)
       resolve(failed("timeout", code, out.text, err.text));
     else if (out.over) resolve(failed("truncated", code, out.text, err.text));
     else if (code !== 0) resolve(failed("git", code, out.text, err.text));
     else resolve({ stdout: out.text, stderr: err.text, ok: true, code: 0 });
+  };
+  const timer = opts.timeoutMs
+    ? setTimeout(() => {
+        timedOut = true;
+        stop();
+        // Another process may still hold the pipes open; do not wait for it.
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        if (pid === null) finish();
+      }, opts.timeoutMs)
+    : undefined;
+
+  // Emitted when the process could not be started. "close" may still follow;
+  // by then the promise is settled.
+  child.on("error", (e: NodeJS.ErrnoException) => {
+    clearTimeout(timer);
+    pid = null;
+    // A missing working directory is an ENOENT too.
+    if (!existsSync(cwd)) resolve(failed("missing-folder", -1));
+    else if (e.code === "ENOENT")
+      resolve(failed("missing-git", 127, "", "git not found"));
+    else reject(e);
   });
+
+  child.on("exit", (exitCode: number | null) => {
+    pid = null;
+    code = exitCode ?? -1;
+    if (timedOut) finish();
+  });
+  // Fires once the process has exited AND both pipes are drained.
+  child.on("close", finish);
 
   if (stdin !== undefined) {
     // Git may exit before reading everything (e.g. a rejecting hook); the exit
@@ -206,6 +245,8 @@ export function gitErrorFrom(
   switch (r.cause) {
     case "missing-git":
       return new GitError("Git is not installed.", "git_missing");
+    case "missing-folder":
+      return new GitError("The folder no longer exists.", "no_folder");
     case "timeout":
       return new GitError(`${label} timed out.`, "timeout");
     case "truncated":
@@ -259,6 +300,10 @@ export class GitError extends Error {
   }
 }
 
+/** Lines in which git says what it is doing, not what went wrong. */
+const PROGRESS_LINE =
+  /^(Cloning into |From |To |Receiving |Resolving |Updating |warning: |hint: |remote: (Enumerating|Counting|Compressing|Total) )|^ [^!] /;
+
 /** Classify common git failures into concise, user-facing messages. */
 export function classifyGitError(
   args: string[],
@@ -270,7 +315,13 @@ export function classifyGitError(
 
   if (code === 127 || s.includes("git not found"))
     return "Git is not installed.";
-  if (s.includes("not a git repository")) return "Not a Git repository.";
+  if (
+    s.includes("not a git repository") ||
+    s.includes("must be run in a work tree")
+  )
+    return "Not a Git repository.";
+  if (s.includes("dubious ownership") || s.includes("unsafe repository"))
+    return "Git refuses this folder because another user owns it (see Git's safe.directory setting).";
   if (
     s.includes("authentication failed") ||
     s.includes("could not read username") ||
@@ -288,6 +339,7 @@ export function classifyGitError(
     s.includes("could not resolve host") ||
     s.includes("connection timed out") ||
     s.includes("unable to access") ||
+    s.includes("unable to connect") ||
     s.includes("network is unreachable") ||
     s.includes("failed to connect")
   )
@@ -303,5 +355,7 @@ export function classifyGitError(
   if (head === "pull" && s.includes("you have unstaged changes"))
     return "Cannot pull while uncommitted changes exist.";
   if (s.includes("already up to date")) return "Already up to date.";
-  return `Git operation failed (${head || "git"}): ${stderr.trim().split("\n")[0] || "unknown error"}`;
+  const lines = stderr.split(/[\r\n]+/).filter((line) => line.trim());
+  const reason = lines.find((line) => !PROGRESS_LINE.test(line)) ?? lines[0];
+  return `Git operation failed (${head || "git"}): ${reason?.trim() ?? "unknown error"}`;
 }

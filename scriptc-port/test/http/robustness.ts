@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { suite, test } from "node:test";
@@ -41,6 +41,7 @@ suite("malformed requests", () => {
       "[]",
       '"text"',
       "5",
+      "null",
       '{"path":5}',
       '{"path":null}',
       "\u0000",
@@ -205,7 +206,27 @@ PATH='${process.env.PATH}' exec git "$@"`,
     const seconds = (Date.now() - started) / 1000;
     assert.ok(seconds > 4 && seconds < 8, `${seconds} s`);
     assert.equal(status.open, false);
+    assert.equal(status.error, "Opening the repository timed out.");
     assert.deepEqual(server.children(), []);
+  });
+
+  test("a helper that Git started ends with it", async () => {
+    using dir = tempDir();
+    const repo = Repo.init(join(dir.path, "repo"));
+    const helper = join(dir.path, "helper");
+    // Like git-remote-https on a dead connection: it holds Git's pipes open.
+    const PATH = fakeBin(join(dir.path, "bin"), {
+      git: `case "$*" in *' rev-parse '*) sleep 60 & echo $! > '${helper}'; wait;; esac
+PATH='${process.env.PATH}' exec git "$@"`,
+    });
+    await using server = await Server.start({ env: { PATH } });
+    const started = Date.now();
+    const status = await server.open(repo); // rev-parse has a 5 s timeout
+    const seconds = (Date.now() - started) / 1000;
+    assert.ok(seconds > 4 && seconds < 8, `${seconds} s`);
+    assert.equal(status.error, "Opening the repository timed out.");
+    const pid = Number(readFileSync(helper, "utf8"));
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   });
 
   test("a status larger than 16 MB fails instead of looking clean", async () => {

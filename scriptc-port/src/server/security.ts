@@ -49,6 +49,15 @@ export const CSP = [
 ].join("; ");
 
 /**
+ * Whether a URL names this machine. A server that only listens locally cannot
+ * be reached under any other name, except through a foreign site whose DNS
+ * points here (DNS rebinding).
+ */
+export function isLocal(url: URL): boolean {
+  return ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+}
+
+/**
  * For same-origin navigations the browser often omits Origin (allowMissing);
  * for mutating requests it must be present and equal our own origin. A missing
  * Origin on a mutation is rejected, since the launcher/browser always sends it.

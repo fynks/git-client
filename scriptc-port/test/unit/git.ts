@@ -34,10 +34,12 @@ test("output is cut at the line and byte budgets", async () => {
   const args = ["diff", "--no-index", "--", "/dev/null", "lines"];
   const lines = await runGit(dir, args, { maxLines: 2000 });
   assert.equal(lines.ok ? "" : lines.cause, "truncated");
-  assert.ok(lines.stdout.length < 200_000);
+  assert.equal(lines.stdout.split("\n").length, 2001);
   const bytes = await runGit(dir, args, { maxBytes: 100_000 });
   assert.equal(bytes.ok ? "" : bytes.cause, "truncated");
-  assert.ok(bytes.stdout.length <= 100_000);
+  assert.equal(bytes.stdout.length, 100_000);
+  const exact = await runGit(dir, args, { maxLines: 100_006 });
+  assert.equal(exact.ok ? "" : exact.cause, "git", "exactly at the budget");
   const whole = await runGit(dir, args);
   assert.equal(whole.code, 1);
   assert.equal(whole.stdout.split("\n").length, 100_007);
@@ -50,6 +52,26 @@ test("a timeout kills the process", async () => {
   });
   assert.equal(slow.ok ? "" : slow.cause, "timeout");
   assert.ok(Date.now() - started < 5000);
+});
+
+test("a timeout does not wait for what Git leaves behind", async () => {
+  const run = (script: string) =>
+    runGit(dir, ["-c", `alias.x=!${script}`, "x"], { timeoutMs: 300 });
+  const started = Date.now();
+  // A helper that Git waits for ends with Git.
+  const helper = await run("echo $$; sleep 20 & wait");
+  assert.equal(helper.ok ? "" : helper.cause, "timeout");
+  assert.throws(() => process.kill(Number(helper.stdout), 0));
+  // A process that outlives Git keeps running; the result is what Git said.
+  const orphan = await run("echo done; sleep 20 & exit 0");
+  assert.equal(orphan.ok, true);
+  assert.equal(orphan.stdout, "done\n");
+  assert.ok(Date.now() - started < 5000);
+});
+
+test("a missing folder is not a missing Git", async () => {
+  const run = await runGit(join(dir, "gone"), ["status"]);
+  assert.equal(run.ok ? "" : run.cause, "missing-folder");
 });
 
 test("a repository lock runs operations in order, also after a failure", async () => {
@@ -100,6 +122,11 @@ test("Git's messages become user-facing ones", () => {
       "No upstream branch is configured for this branch.",
     ],
     ["something else\nmore", "Git operation failed (push): something else"],
+    [
+      "To /r.git\n ! [remote rejected] main -> main (no)",
+      "Git operation failed (push): ! [remote rejected] main -> main (no)",
+    ],
+    ["From /r.git\n", "Git operation failed (push): From /r.git"],
     ["", "Git operation failed (push): unknown error"],
   ];
   for (const [stderr, message] of cases)

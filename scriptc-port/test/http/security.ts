@@ -169,6 +169,51 @@ suite("cross-origin requests", () => {
   });
 });
 
+suite("host names", () => {
+  test("a foreign name is refused, even with a session and a matching Origin", async () => {
+    await using server = await Server.start();
+    const status = async (method: string, path: string, host: string) => {
+      const origin = `http://${host}`;
+      const headers = { host };
+      const body = method === "POST" ? {} : undefined;
+      const reply = await server.request(method, path, {
+        headers,
+        origin,
+        body,
+      });
+      return reply.status;
+    };
+    for (const name of ["127.0.0.1", "localhost", "[::1]"])
+      assert.equal(
+        await status("GET", "/api/status", `${name}:${server.port}`),
+        200,
+        name,
+      );
+    for (const host of [
+      "evil.example",
+      `evil.example:${server.port}`,
+      "127.0.0.1.evil.example",
+      "x.localhost",
+    ]) {
+      for (const path of ["/", "/api/health", "/api/status"])
+        assert.equal(await status("GET", path, host), 403, `${host} ${path}`);
+      assert.equal(await status("POST", "/api/close", host), 403, host);
+    }
+  });
+
+  test("any name is accepted when the server is exposed on purpose", async () => {
+    const headers = { host: "proxy.example" };
+    for (const options of [
+      { env: { GIT_CLIENT_HOST: "0.0.0.0" } },
+      { args: ["--no-open", "--dev"] },
+    ]) {
+      await using server = await Server.start(options);
+      const reply = await server.request("GET", "/api/status", { headers });
+      assert.equal(reply.status, 200, JSON.stringify(options));
+    }
+  });
+});
+
 suite("static files", () => {
   test("the page and its assets are served with security headers", async () => {
     await using server = await Server.start();
@@ -192,6 +237,12 @@ suite("static files", () => {
       assert.equal(headers["x-content-type-options"], "nosniff");
       assert.equal(headers["x-frame-options"], "DENY");
       assert.equal(headers["referrer-policy"], "no-referrer");
+      // Only names that contain a hash of the content may be kept for good.
+      const immutable = path!.startsWith("/assets/");
+      assert.equal(
+        headers["cache-control"],
+        immutable ? "public, max-age=31536000, immutable" : "no-cache",
+      );
     }
   });
 
@@ -236,8 +287,10 @@ suite("static files", () => {
 
   test("malformed escapes and NUL bytes do not crash the server", async () => {
     await using server = await Server.start();
-    for (const path of ["/%zz", "/%", "/%00", "/%c3%28", "/assets/%00.js"])
-      assert.ok((await server.request("GET", path)).status > 0, path);
+    for (const path of ["/%zz", "/%", "/%c3%28"])
+      assert.equal((await server.request("GET", path)).status, 200, path);
+    for (const path of ["/%00", "/assets/%00.js"])
+      assert.equal((await server.request("GET", path)).status, 403, path);
     assert.equal((await server.status()).http, 200);
   });
 });
@@ -302,7 +355,9 @@ suite("process and network exposure", () => {
     using dir = tempDir();
     const log = join(dir.path, "calls");
     const PATH = fakeBin(join(dir.path, "bin"), {
-      git: `{ printf '%s|' "$GIT_TERMINAL_PROMPT" "$@"; echo; } >> '${log}'
+      // One write per call: Git runs several times in parallel.
+      git: `call=$(printf '%s|' "$GIT_TERMINAL_PROMPT" "$@")
+printf '%s\\n' "$call" >> '${log}'
 PATH='${process.env.PATH}' exec git "$@"`,
     });
     await using server = await Server.start({ env: { PATH } });

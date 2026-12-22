@@ -64,13 +64,16 @@ export async function serveUi(
   if (p === "/" || p === "") p = "/index.html";
 
   const target = normalize(join(root, p));
-  if (target !== root && !target.startsWith(root + sep)) {
+  if (
+    (target !== root && !target.startsWith(root + sep)) ||
+    target.includes("\0")
+  ) {
     return plainText("Forbidden", 403);
   }
 
   // Vite's hashed assets are content-addressed and safe to cache forever;
   // everything else (notably index.html) must stay revalidated.
-  const isHashedAsset = /\/assets\/[^/]*\.[a-f0-9]{8,}\./.test(p);
+  const isHashedAsset = /\/assets\/[^/]+-[\w-]{8}\.[^/]+$/.test(p);
   const file = uiFileReply(
     target,
     mimeFor(extname(target)),
