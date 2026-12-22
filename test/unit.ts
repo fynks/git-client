@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { classifyGitError } from "../src/server/git.ts";
-import { parseStatus } from "../src/server/repo.ts";
+import { parseStatus, usernameFromEnv } from "../src/server/repo.ts";
 import {
   hostAccepted,
   originAccepted,
@@ -157,6 +157,20 @@ test("an empty status has nothing to report", () => {
     [parsed.files.length, parsed.stagedCount, parsed.unstagedCount],
     [0, 0, 0],
   );
+});
+
+// ---------------------------------------------------------------------------
+// Who the server runs as
+// ---------------------------------------------------------------------------
+
+test("the signed-in name comes from USER, then LOGNAME, then the home folder", () => {
+  assert.equal(usernameFromEnv({ USER: "ada" }, "/home/ada"), "ada");
+  assert.equal(
+    usernameFromEnv({ USER: "  ", LOGNAME: "ada" }, "/home/ada"),
+    "ada",
+  );
+  assert.equal(usernameFromEnv({}, "/home/ada"), "ada");
+  assert.equal(usernameFromEnv({}, "/"), "user");
 });
 
 // ---------------------------------------------------------------------------

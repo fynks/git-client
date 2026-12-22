@@ -15,6 +15,8 @@ import {
 
 interface ToolbarProps {
   repoName: string | null;
+  /** The login name this server runs as, from the status response. */
+  user?: string | null;
   branch: BranchInfo;
   push: PushInfo;
   pull: PullInfo;
@@ -90,6 +92,20 @@ export function Toolbar(props: ToolbarProps) {
             </span>
           )}
         </span>
+        {props.user && (
+          <span
+            className="signed-in"
+            title={`Signed in as ${props.user}`}
+            aria-label={`Signed in as ${props.user}`}
+          >
+            <span className="signed-in-avatar" aria-hidden="true">
+              {props.user.charAt(0).toUpperCase()}
+            </span>
+            <span className="signed-in-text">
+              Signed in as <span className="signed-in-name">{props.user}</span>
+            </span>
+          </span>
+        )}
       </div>
 
       <div className="toolbar-actions">

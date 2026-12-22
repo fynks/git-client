@@ -70,6 +70,8 @@ export interface RepoStatus {
   pull: PullInfo;
   /** The user's home folder, sent while no repository is open. */
   home?: string;
+  /** The OS login name this server runs as (the `USER` of the process). */
+  user?: string;
 }
 
 export interface DiffResult {

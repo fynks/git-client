@@ -80,17 +80,23 @@ jobs:
       - name: Package, with SHA-256
         run: bun run package
 
+      - name: Build the Arch Linux package (KDE/KDE-menu ready)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq zstd
+          bun run package:arch
+
       - name: Stage release assets with platform suffix
         run: |
           mkdir -p /tmp/assets
           cp release/git-client-server /tmp/assets/git-client-server-linux-x64
           cp release/git-client-*-linux-x64.tar.gz /tmp/assets/
+          cp release/git-client-*-x86_64.pkg.tar.zst /tmp/assets/
           ls -lh /tmp/assets
 
       - name: Generate SHA-256 checksums
         run: |
           cd /tmp/assets
-          sha256sum git-client-server-linux-x64 git-client-*-linux-x64.tar.gz > SHA256SUMS
+          sha256sum git-client-server-linux-x64 git-client-*-linux-x64.tar.gz git-client-*-x86_64.pkg.tar.zst > SHA256SUMS
           cat SHA256SUMS
 
       - name: Compute next release tag (YYYY-MM-DD-VX, X increments per day)
@@ -125,9 +131,18 @@ jobs:
             echo "| --- | --- | --- | --- |"
             echo "| \`git-client-server-linux-x64\` | Linux x64 | ${KB} KiB | Native executable, no runtime needed. Run directly: \`./git-client-server-linux-x64\` |"
             echo "| \`git-client-*-linux-x64.tar.gz\` | Linux x64 | — | The same executable with its desktop entry, systemd unit and install notes |"
+            echo "| \`git-client-*-x86_64.pkg.tar.zst\` | Arch Linux | — | Ready-to-install Arch package (KDE menu icon included): \`sudo pacman -U git-client-*-x86_64.pkg.tar.zst\` |"
             echo "| \`SHA256SUMS\` | all | — | Checksums. Verify downloads with \`sha256sum -c SHA256SUMS\` |"
             echo
             echo "Needs glibc 2.29 or newer, Git 2.30 or newer, and a browser."
+            echo
+            echo "On Arch Linux / EndeavourOS, install the ready-made package instead:"
+            echo
+            echo '```sh'
+            echo 'sudo pacman -U git-client-*-x86_64.pkg.tar.zst'
+            echo '```'
+            echo
+            echo "It installs the binary to \`/usr/bin\`, a KDE menu entry with icon to \`/usr/share/applications\`, and the icons to the hicolor theme. Or build it yourself from \`packaging/arch/PKGBUILD\` with \`makepkg -si\`."
             echo
             echo "Checksums:"
             echo
@@ -148,4 +163,5 @@ jobs:
             $([ "${{ inputs.prerelease }}" = "true" ] && echo "--prerelease") \
             /tmp/assets/git-client-server-linux-x64 \
             /tmp/assets/git-client-*-linux-x64.tar.gz \
+            /tmp/assets/git-client-*-x86_64.pkg.tar.zst \
             /tmp/assets/SHA256SUMS

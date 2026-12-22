@@ -19,7 +19,26 @@ sudo pacman -S --needed kdialog               # optional: the native folder dial
 - `kdialog` or `zenity` is used by the "Browse…" button inside the app. Without
   either, the built-in folder browser in the web UI still works.
 
-## Install
+## Install on Arch Linux (ready-made package)
+
+Every release ships a binary Arch package. It installs the executable to
+`/usr/bin`, the KDE menu entry with its icon, and the optional user systemd
+service — no unpacking, no desktop-entry fiddling:
+
+```sh
+sudo pacman -U git-client-0.1.0-x86_64.pkg.tar.zst   # from the release page
+```
+
+Check the download first with `sha256sum -c SHA256SUMS` (the release page
+lists the file). To remove it: `sudo pacman -Rns git-client`.
+
+Or build the same package from source tarball yourself:
+
+```sh
+cd packaging/arch && makepkg -si   # fetches the latest release tarball
+```
+
+## Install by hand (any distro)
 
 Unpack the release tarball and copy one file:
 
@@ -51,6 +70,11 @@ except a lock file in `~/.cache/git-client/`, which it removes when it exits.
 
 ```sh
 install -Dm644 git-client.desktop ~/.local/share/applications/git-client.desktop
+# The entry names Icon=git-client, so install the icons too:
+install -Dm644 icons/git-client-48.png  ~/.local/share/icons/hicolor/48x48/apps/git-client.png
+install -Dm644 icons/git-client-128.png ~/.local/share/icons/hicolor/128x128/apps/git-client.png
+install -Dm644 icons/git-client-256.png ~/.local/share/icons/hicolor/256x256/apps/git-client.png
+install -Dm644 icons/git-client.svg     ~/.local/share/icons/hicolor/scalable/apps/git-client.svg
 kbuildsycoca6      # refresh the menu; or log out and back in
 ```
 

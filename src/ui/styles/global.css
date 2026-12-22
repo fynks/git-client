@@ -112,6 +112,9 @@ a {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  /* Track the visible viewport on mobile, where the browser chrome
+     pushes 100vh past the bottom of the screen. */
+  height: 100dvh;
   overflow: hidden;
 }
 
@@ -132,6 +135,7 @@ a {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .brand {
@@ -209,6 +213,41 @@ a {
   align-items: center;
   gap: 6px;
   margin-left: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* Who the server runs as: avatar + "Signed in as <user>", from /api/status. */
+.signed-in {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.signed-in-avatar {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+}
+.signed-in-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.signed-in-name {
+  color: var(--text-dim);
+  font-weight: 500;
 }
 
 .toolbar-divider {
@@ -623,9 +662,10 @@ a {
   top: 0;
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 8px 14px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -857,9 +897,13 @@ a {
 }
 .commit-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
+}
+.commit-footer .btn {
+  flex: 0 0 auto;
 }
 .commit-context {
   display: flex;
@@ -892,6 +936,7 @@ a {
 .modal-backdrop {
   position: fixed;
   inset: 0;
+  padding: 12px;
   background: rgba(8, 9, 11, 0.55);
   backdrop-filter: blur(2px);
   display: grid;
@@ -900,8 +945,8 @@ a {
   animation: fade-in var(--speed) ease-out;
 }
 .modal {
-  width: min(560px, 92vw);
-  max-height: 84vh;
+  width: min(560px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
   display: flex;
   flex-direction: column;
   background: var(--surface);
@@ -1152,10 +1197,18 @@ a {
 }
 
 /* ============================== Responsive ============================== */
+/* Narrow desktop / tablet: the signed-in text goes, the avatar stays. */
+@media (max-width: 1100px) {
+  .signed-in-text {
+    display: none;
+  }
+}
+
+/* Stacked layout: file list over diff, commit bar pinned below. */
 @media (max-width: 900px) {
   .workspace {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(160px, 38%) 1fr auto;
+    grid-template-rows: minmax(140px, 40%) 1fr auto;
     grid-template-areas:
       "changes"
       "diff"
@@ -1165,10 +1218,226 @@ a {
     border-right: none;
     border-bottom: 1px solid var(--border);
   }
+  .toolbar {
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    row-gap: 6px;
+    padding: 6px 10px;
+  }
   .toolbar .app-name,
   .toolbar .sep,
   .toolbar .busy-label {
     display: none;
+  }
+  .repo-name {
+    max-width: 140px;
+  }
+  .branch-pill {
+    max-width: 190px;
+  }
+}
+
+/* Phone / small tablet: icon-only toolbar, no horizontal overflow. */
+@media (max-width: 760px) {
+  .toolbar-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  /* Labels are in every aria-label/title; icons alone keep the row on-screen. */
+  .toolbar .icon-btn > span {
+    display: none;
+  }
+  .toolbar .icon-btn {
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    justify-content: center;
+  }
+  .toolbar .icon-btn.icon-only {
+    width: 40px;
+    height: 40px;
+  }
+  .toolbar-divider {
+    display: none;
+  }
+  .brand {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+  }
+  .branch-pill {
+    height: 28px;
+    padding: 0 8px;
+    max-width: 150px;
+    font-size: 11.5px;
+  }
+  .branch-pill .ab {
+    padding-left: 5px;
+  }
+  .signed-in-avatar {
+    width: 28px;
+    height: 28px;
+  }
+  .workspace {
+    grid-template-rows: minmax(130px, 42%) 1fr auto;
+  }
+  .commit-area {
+    padding: 10px;
+  }
+  .commit-message {
+    min-height: 48px;
+  }
+  .modal {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+  .modal-backdrop {
+    padding: 8px;
+  }
+  .modal-body {
+    padding: 12px;
+  }
+  .kv-row {
+    grid-template-columns: 82px minmax(0, 1fr);
+    gap: 8px 10px;
+    padding: 9px 10px;
+  }
+  .kv-value {
+    flex-wrap: wrap;
+  }
+  .server-hint,
+  .server-confirm {
+    flex-basis: 100%;
+    margin-right: 0;
+  }
+  .server-actions .btn {
+    flex: 1 1 auto;
+  }
+  .fb-list {
+    height: 240px;
+  }
+  .diff-row .gutter {
+    width: 64px;
+  }
+  .diff-row .gutter .ln-old,
+  .diff-row .gutter .ln-new {
+    width: 32px;
+    padding: 0 5px;
+  }
+  .diff-body {
+    font-size: 12px;
+  }
+  .welcome {
+    padding: 16px;
+  }
+  .welcome h1 {
+    font-size: 20px;
+  }
+  .welcome-actions .btn {
+    flex: 1 1 auto;
+  }
+  .toast {
+    left: 12px;
+    right: 12px;
+    transform: none;
+    max-width: none;
+    justify-content: center;
+    text-align: center;
+  }
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}
+
+/* Very small screens: keep the branch, the signed-in avatar and the actions
+   reachable, and let every dialog action go full width. */
+@media (max-width: 480px) {
+  .toolbar-left {
+    gap: 6px;
+  }
+  .repo-name {
+    display: none;
+  }
+  .branch-pill {
+    max-width: 118px;
+  }
+  .branch-pill .ab .up svg,
+  .branch-pill .ab .down svg {
+    display: none;
+  }
+  .field-row {
+    flex-direction: column;
+  }
+  .field-row .btn {
+    width: 100%;
+  }
+  .form-actions,
+  .fb-actions {
+    flex-direction: column-reverse;
+  }
+  .form-actions .btn,
+  .fb-actions .btn {
+    width: 100%;
+  }
+  .commit-footer .btn {
+    flex: 1 1 100%;
+  }
+  .diff-header {
+    padding: 8px 10px;
+  }
+  .error-banner {
+    font-size: 12.5px;
+    padding: 9px 10px;
+  }
+}
+
+/* Touch pointers: 44px targets where the layout allows it. */
+@media (pointer: coarse) {
+  .icon-btn,
+  .btn,
+  .section-head,
+  .file-row {
+    min-height: 44px;
+  }
+  .icon-btn {
+    height: 44px;
+    padding-inline: 14px;
+  }
+  .icon-btn.icon-only {
+    width: 44px;
+  }
+  .row-action {
+    width: 34px;
+    height: 34px;
+  }
+  .diff-copy {
+    width: 36px;
+    height: 36px;
+  }
+  .fb-row {
+    padding: 13px 12px;
+  }
+  .ghost-btn {
+    height: 32px;
+  }
+}
+
+/* Keep the chrome clear of notches and home indicators. */
+@media (max-width: 760px) {
+  .toolbar {
+    padding-left: calc(10px + env(safe-area-inset-left, 0px));
+    padding-right: calc(10px + env(safe-area-inset-right, 0px));
+  }
+  .toast {
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -1302,6 +1571,7 @@ a {
 
 .server-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding-top: 2px;
