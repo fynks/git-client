@@ -14,7 +14,7 @@
     "fmt": "bun fmt",
     "fmt:check": "bun fmt --check",
     "test": "bun test ./test/unit.ts ./test/server.ts",
-    "test:browser": "AWS_LAMBDA_JS_RUNTIME=nodejs22.x bun test ./test/browser/ui.ts",
+    "test:browser": "AWS_LAMBDA_JS_RUNTIME=nodejs26.x bun test ./test/browser/ui.ts",
     "coverage": "bun scripts/coverage.ts",
     "build": "bun run build:ui && bun run build:server",
     "build:ui": "bunx vite build && bun scripts/embed-ui.ts",
