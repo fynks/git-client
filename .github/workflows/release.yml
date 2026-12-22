@@ -22,6 +22,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Checkout (fetch all tags so we can derive the next version)
         uses: actions/checkout@v7
