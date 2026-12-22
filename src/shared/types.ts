@@ -68,6 +68,8 @@ export interface RepoStatus {
   remoteDefaultBranch?: string;
   push: PushInfo;
   pull: PullInfo;
+  /** The user's home folder, sent while no repository is open. */
+  home?: string;
 }
 
 export interface DiffResult {

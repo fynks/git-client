@@ -1180,3 +1180,221 @@ a {
     animation: none !important;
   }
 }
+
+/* ============================== Server dashboard ============================== */
+/* Opened from the toolbar's Server button; only a backend that advertises
+   `server-info` shows that button. Everything here is static markup fed by one
+   authenticated request, so opening the panel costs nothing while it is shut. */
+.server-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.server-head {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.server-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.server-head-text strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.server-sub {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--muted);
+  box-shadow: 0 0 0 3px rgba(134, 141, 153, 0.18);
+}
+.status-dot.running {
+  background: var(--add);
+  box-shadow: 0 0 0 3px rgba(78, 194, 119, 0.18);
+}
+
+.server-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.kv-row {
+  display: grid;
+  grid-template-columns: 96px 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  min-height: 38px;
+}
+.kv-row:last-child {
+  border-bottom: 0;
+}
+.kv-key {
+  color: var(--muted);
+  font-size: 12px;
+}
+.kv-value {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+.kv-value .muted {
+  color: var(--muted);
+  min-width: 0;
+}
+/* Numbers stay on one line; prose (the limits) may fold instead of an ellipsis. */
+.kv-value .muted.nowrap {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kv-value .mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+}
+.kv-value .ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  transition:
+    background var(--speed),
+    color var(--speed),
+    border-color var(--speed);
+}
+.ghost-btn:hover {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.server-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+.server-actions .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.server-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.server-confirm {
+  margin-right: auto;
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* Destructive actions read as such without shouting: filled for the armed
+   stop, an outline while it is still one click away. */
+.btn.danger {
+  background: var(--del);
+  border-color: var(--del);
+  color: #1a0808;
+  font-weight: 600;
+}
+.btn.danger:hover:not(:disabled) {
+  background: #f58585;
+  border-color: #f58585;
+}
+.btn.danger-ghost {
+  color: var(--del);
+  border-color: color-mix(in srgb, var(--del) 45%, var(--border-strong));
+  background: transparent;
+}
+.btn.danger-ghost:hover:not(:disabled) {
+  background: var(--del-bg);
+  border-color: var(--del);
+}
+
+/* ============================== Server stopped ============================== */
+.stopped {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 24px;
+  background:
+    radial-gradient(80% 60% at 50% 0%, rgba(76, 141, 255, 0.07), transparent),
+    var(--bg);
+}
+.stopped-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 430px;
+  text-align: center;
+}
+.stopped-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 54px;
+  height: 54px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  color: var(--muted);
+}
+.stopped-inner h1 {
+  margin: 2px 0 0;
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.2px;
+}
+.stopped-inner p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.stopped-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  color: var(--border-strong);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+}

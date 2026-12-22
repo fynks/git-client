@@ -29,7 +29,9 @@ import {
   GitCommitHorizontal,
   Minus,
   Plus,
+  Power,
   RefreshCw,
+  Server,
   TriangleAlert,
   X,
   type LucideIcon,
@@ -89,3 +91,8 @@ export const ArrowUpIcon = wrap(ArrowUp);
 export const ArrowDownIcon = wrap(ArrowDown);
 export const CopyPathIcon = wrap(ClipboardCopy);
 export const SyncAltIcon = wrap(ArrowDownUp);
+
+/** The server dashboard: what the program is and what it is doing. */
+export const ServerIcon = wrap(Server);
+/** Stop the server on purpose, from the dashboard. */
+export const PowerIcon = wrap(Power);

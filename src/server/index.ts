@@ -1,7 +1,6 @@
-// CLI entry point: token generation, single-instance lock, server bootstrap,
-// and system-browser launch.
-import { join } from "node:path";
-import { homedir } from "node:os";
+// The program: flags, the single-instance lock, the presence protocol that ends
+// the server when the browser has gone, and the browser launch.
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -9,240 +8,262 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { APP_VERSION } from "./version";
-import { buildApp, type ServerContext } from "./app";
-import { generateToken } from "./security";
-import { readPreferences } from "./preferences";
-import { embeddedUiRoot } from "./static";
-import { isGitAvailable } from "./git";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { APP_VERSION, createApp, type Ctx, type Presence } from "./app.ts";
+import { isGitAvailable } from "./git.ts";
+import { listen } from "./http.ts";
+import { createRepoState, readPreferences } from "./repo.ts";
+import { generateToken, isLocalHostName, parseHostList } from "./security.ts";
+import { embeddedUiRoot } from "./ui.ts";
 
-interface CliFlags {
-  version: boolean;
-  healthcheck: boolean;
-  noOpen: boolean;
-  openOnly: boolean;
-  dev: boolean;
-}
+const numberFrom = (name: string, fallback: number): number => {
+  const value = Number(process.env[name]);
+  return process.env[name] && Number.isFinite(value) && value >= 0
+    ? value
+    : fallback;
+};
 
-function parseArgs(argv: string[]): CliFlags {
-  const flags: CliFlags = {
-    version: false,
-    healthcheck: false,
-    noOpen: false,
-    openOnly: false,
-    dev: false,
+// ---------------------------------------------------------------------------
+// Presence: the last browser tab closing ends the server.
+//
+//   1. A page announces itself (`POST /api/hello`) with an id it makes up.
+//   2. It says goodbye with `navigator.sendBeacon("/api/bye")` when unloaded.
+//   3. With no tab left, the server waits a grace period (a reload sends its
+//      bye before its hello) and exits, unless a tab appears or any
+//      authenticated request arrives first.
+//   4. Optionally, silence for a long time also ends it (off by default).
+//
+// No polling, no heartbeats: two messages per page lifetime.
+// ---------------------------------------------------------------------------
+
+function createPresence(
+  graceMs: number,
+  idleMs: number,
+  onExit: (reason: string) => void,
+): Presence {
+  const tabs = new Set<string>();
+  let grace: ReturnType<typeof setTimeout> | null = null;
+  let idle: ReturnType<typeof setTimeout> | null = null;
+  let exited = false;
+
+  const fire = (reason: string): void => {
+    if (exited) return;
+    exited = true;
+    if (grace !== null) clearTimeout(grace);
+    if (idle !== null) clearTimeout(idle);
+    grace = idle = null;
+    onExit(reason);
   };
-  for (const a of argv) {
-    if (a === "--version" || a === "-v") flags.version = true;
-    else if (a === "--healthcheck") flags.healthcheck = true;
-    else if (a === "--no-open") flags.noOpen = true;
-    else if (a === "--open-only") flags.openOnly = true;
-    else if (a === "--dev" || a === "--no-auth") flags.dev = true;
-  }
-  return flags;
+  const armIdle = (): void => {
+    if (idle !== null) clearTimeout(idle);
+    idle = null;
+    if (idleMs > 0 && !exited)
+      idle = setTimeout(
+        () => fire(`nothing heard for ${Math.round(idleMs / 1000)} s`),
+        idleMs,
+      );
+  };
+  const touch = (): void => {
+    if (grace !== null) clearTimeout(grace);
+    grace = null;
+    armIdle();
+  };
+  armIdle();
+
+  return {
+    touch,
+    stop: (reason) => fire(reason),
+    count: () => tabs.size,
+    hello: (id) => {
+      if (!id) return;
+      tabs.add(id);
+      touch();
+    },
+    bye: (id) => {
+      tabs.delete(id);
+      armIdle();
+      if (tabs.size > 0 || exited) return;
+      if (grace !== null) clearTimeout(grace);
+      if (graceMs <= 0) fire("the last browser tab closed");
+      else
+        grace = setTimeout(() => fire("the last browser tab closed"), graceMs);
+    },
+  };
 }
 
-function lockDir(): string {
-  const base =
-    process.env.XDG_RUNTIME_DIR ||
-    process.env.XDG_CACHE_HOME ||
-    join(homedir(), ".cache");
-  return base;
-}
+// ---------------------------------------------------------------------------
+// Single instance: the lock is created exclusively (`wx`), so two launches can
+// never both win, and a stale one is replaced only while it is unchanged.
+// ---------------------------------------------------------------------------
 
-function lockPath(): string {
-  return join(lockDir(), "git-client.lock");
-}
-
-interface LockData {
+interface Lock {
   pid: number;
   port: number;
   instanceId: string;
 }
 
-function readRaw(): string | null {
+const lockDir = (): string =>
+  process.env.XDG_RUNTIME_DIR ||
+  process.env.XDG_CACHE_HOME ||
+  join(homedir(), ".cache");
+const lockPath = (): string => join(lockDir(), "git-client.lock");
+
+const readLockText = (): string | null => {
   try {
     return readFileSync(lockPath(), "utf8");
   } catch {
-    return null; // no lock
+    return null;
   }
-}
+};
 
-function parseLock(raw: string | null): LockData | null {
-  if (raw == null) return null;
+function readLock(): Lock | null {
+  const raw = readLockText();
+  if (raw === null) return null;
   try {
-    const data = JSON.parse(raw);
-    if (typeof data.pid === "number" && typeof data.port === "number")
-      return data as LockData;
+    const data = JSON.parse(raw) as Partial<Lock>;
+    if (typeof data.pid !== "number" || typeof data.port !== "number")
+      return null;
+    return {
+      pid: data.pid,
+      port: data.port,
+      instanceId: data.instanceId ?? "",
+    };
   } catch {
-    /* corrupt lock */
+    return null; // a corrupt lock is stale by definition
   }
-  return null;
 }
 
-const readLock = (): LockData | null => parseLock(readRaw());
-
-async function isInstanceAlive(lock: LockData): Promise<boolean> {
-  // PID must still be alive.
+/** The owner is alive if its process exists and its port answers health. */
+async function alive(lock: Lock): Promise<boolean> {
   if (!existsSync(`/proc/${lock.pid}`)) return false;
-  // port 0 means the owning instance is still starting up (it writes the real
-  // port once its server binds) — alive as long as its process exists.
-  if (lock.port === 0) return true;
-  // Port must answer the public health endpoint.
+  if (lock.port === 0) return true; // still starting
   try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 800);
-    const res = await fetch(`http://127.0.0.1:${lock.port}/api/health`, {
-      signal: ctrl.signal,
-    });
-    clearTimeout(t);
-    return res.ok;
+    return (
+      await fetch(`http://127.0.0.1:${lock.port}/api/health`, {
+        signal: AbortSignal.timeout(800),
+      })
+    ).ok;
   } catch {
     return false;
   }
 }
 
-/** The instanceId of the lock this process currently holds (if any). */
-let heldLockId: string | null = null;
+let heldId: string | null = null;
 
-/**
- * Atomically acquire the lock via exclusive creation (`wx`): only one process
- * can create the file, so two simultaneous launches can never both pass a
- * check-then-write sequence. Stale locks (dead pid / unreadable content) are
- * removed — but only when the file still holds exactly the content we read,
- * so a lock freshly created by another process is never deleted.
- * Returns false when a live instance already owns the lock.
- */
-async function acquireLock(data: LockData): Promise<boolean> {
-  const path = lockPath();
-  try {
-    mkdirSync(lockDir(), { recursive: true });
-  } catch {
-    /* exists */
-  }
+async function acquireLock(lock: Lock): Promise<boolean> {
+  mkdirSync(lockDir(), { recursive: true });
   for (let attempt = 0; attempt < 8; attempt++) {
-    const raw = readRaw();
+    const before = readLockText();
     try {
-      writeFileSync(path, JSON.stringify(data), { flag: "wx" });
-      heldLockId = data.instanceId;
+      writeFileSync(lockPath(), JSON.stringify(lock), { flag: "wx" });
+      heldId = lock.instanceId;
       return true;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
-      const owner = parseLock(raw);
-      if (owner && (await isInstanceAlive(owner))) return false;
-      // Stale or unreadable lock: remove it only if unchanged since we read it,
-      // so a lock freshly created by another process is never deleted.
-      if (readRaw() === raw) rmSync(path, { force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const owner = readLock();
+      if (owner && (await alive(owner))) return false;
+      // Stale or unreadable: remove only if unchanged, so a lock another
+      // process has just created is never deleted.
+      if (readLockText() === before) rmSync(lockPath(), { force: true });
     }
   }
   return false;
 }
 
-/** Publish the bound port into the lock we own, verifying it is still ours. */
-function finalizeLock(data: LockData): void {
+/** Publish the bound port, as long as the lock is still ours. */
+function publishPort(port: number): void {
   try {
     const existing = readLock();
-    if (existing && existing.instanceId !== data.instanceId) {
-      process.stderr.write(
-        "Warning: another instance replaced the lock; not publishing port.\n",
-      );
-      return;
-    }
-    writeFileSync(lockPath(), JSON.stringify(data));
+    if (existing && existing.instanceId !== heldId) return;
+    writeFileSync(
+      lockPath(),
+      JSON.stringify({ pid: process.pid, port, instanceId: heldId }),
+    );
   } catch {
     /* best effort */
   }
 }
 
-/** Wait briefly for a starting instance to publish its port. */
-async function waitForOwnerPort(): Promise<LockData | null> {
+function removeLock(): void {
+  const existing = readLock();
+  if (existing && heldId && existing.instanceId === heldId)
+    rmSync(lockPath(), { force: true });
+}
+
+/** Another instance owns the lock: wait briefly for its port. */
+async function waitForPort(): Promise<Lock | null> {
   for (let i = 0; i < 20; i++) {
     const lock = readLock();
     if (lock && lock.port > 0) return lock;
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((resolve) => setTimeout(resolve, 150));
   }
   return readLock();
 }
 
-/** Remove the lock on shutdown, but only if it still belongs to this process. */
-function removeLock(): void {
-  try {
-    const existing = readLock();
-    if (existing && heldLockId && existing.instanceId === heldLockId) {
-      rmSync(lockPath(), { force: true });
-    }
-  } catch {
-    /* ignore */
-  }
+// ---------------------------------------------------------------------------
+
+const HANDLERS: [string, string[]][] = [
+  ["xdg-open", []],
+  ["kde-open", []],
+  ["kioclient", ["exec"]],
+];
+
+/** True when the handler exits 0 or is still running after 1.5 s; an immediate
+ *  failure (no display) means the next one is tried. */
+function startHandler(bin: string, args: string[]): Promise<boolean> {
+  return new Promise((resolve) => {
+    const child = spawn(bin, args, { stdio: "ignore" });
+    const timer = setTimeout(() => resolve(true), 1500);
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      resolve(code === 0);
+    });
+  });
 }
 
 async function openBrowser(url: string): Promise<void> {
-  const candidates = ["xdg-open", "kde-open", "kioclient exec"];
-  for (const cmd of candidates) {
-    const parts = cmd.split(" ");
-    // Bun.spawn does not throw when the binary is missing; it returns a process
-    // that exits with a nonzero code. Probe with Bun.which first.
-    const bin = Bun.which(parts[0]);
-    if (!bin) continue;
-    try {
-      const proc = Bun.spawn([bin, ...parts.slice(1), url], {
-        stdout: "ignore",
-        stderr: "ignore",
-      });
-      // A successful launch returns 0 (or keeps running); an immediate nonzero
-      // exit (e.g. no display) means this handler can't open it — try the next.
-      const code = await Promise.race([
-        proc.exited,
-        new Promise<number>((res) => setTimeout(() => res(-1), 1500)),
-      ]);
-      if (code === 0 || code === -1) return;
-    } catch {
-      /* try next */
-    }
+  const path = (process.env.PATH ?? "").split(":");
+  for (const [command, args] of HANDLERS) {
+    const bin = path
+      .map((dir) => join(dir, command))
+      .find((file) => existsSync(file));
+    if (bin && (await startHandler(bin, [...args, url]))) return;
   }
 }
 
-async function printHealth(): Promise<number> {
-  const gitAvailable = await isGitAvailable();
-  const out = {
-    ok: gitAvailable,
-    version: APP_VERSION,
-    git: { available: gitAvailable },
-  };
-  process.stdout.write(JSON.stringify(out, null, 2) + "\n");
-  return gitAvailable ? 0 : 1;
+async function healthcheck(): Promise<number> {
+  const available = await isGitAvailable();
+  process.stdout.write(
+    `${JSON.stringify({ ok: available, version: APP_VERSION, git: { available } }, null, 2)}\n`,
+  );
+  return available ? 0 : 1;
 }
 
 async function main(): Promise<number> {
-  const args = parseArgs(process.argv.slice(2));
-
-  if (args.version) {
+  const argv = process.argv.slice(2);
+  if (argv.includes("--version") || argv.includes("-v")) {
     process.stdout.write(`${APP_VERSION}\n`);
     return 0;
   }
-  if (args.healthcheck) {
-    return printHealth();
-  }
+  if (argv.includes("--healthcheck")) return healthcheck();
+  const noOpen = argv.includes("--no-open");
+  const openOnly = argv.includes("--open-only");
+  const devMode =
+    argv.includes("--dev") ||
+    argv.includes("--no-auth") ||
+    process.env.GIT_CLIENT_DEV === "1";
 
-  // Start a fresh server.
   const token = generateToken();
   const session = generateToken();
   const instanceId = token.slice(0, 12);
-
-  // Atomically claim the single-instance lock before booting the server: the
-  // exclusive create guarantees only one of two simultaneous launches wins.
-  const acquired = await acquireLock({
-    pid: process.pid ?? 0,
-    port: 0,
-    instanceId,
-  });
-  if (!acquired) {
-    // A live instance owns the lock — defer to it.
-    if (args.noOpen) {
-      // Another instance is running; nothing to do.
-      return 0;
-    }
-    const owner = await waitForOwnerPort();
+  if (!(await acquireLock({ pid: process.pid, port: 0, instanceId }))) {
+    if (noOpen) return 0; // another instance is running: nothing to do
+    const owner = await waitForPort();
     if (owner && owner.port > 0) {
       await openBrowser(`http://127.0.0.1:${owner.port}/`);
       return 0;
@@ -252,70 +273,81 @@ async function main(): Promise<number> {
     );
     return 1;
   }
-  const devMode = args.dev || process.env.GIT_CLIENT_DEV === "1";
-  if (devMode) {
+  process.on("exit", removeLock);
+
+  if (devMode)
     console.warn(
       "WARNING: dev mode is on — authentication and origin checks are disabled.",
     );
-  }
-  const prefs = readPreferences();
-  const ctx: ServerContext = {
+  const host = process.env.GIT_CLIENT_HOST || "127.0.0.1";
+  const port = numberFrom("GIT_CLIENT_PORT", 0);
+
+  const ctx: Ctx = {
     token,
     session,
-    viteUrl: process.env.GIT_CLIENT_VITE_URL || null,
-    uiRoot: process.env.GIT_CLIENT_UI_DIR || embeddedUiRoot(),
-    defaultRemote: "origin",
-    repoPath: prefs.lastRepositoryPath ?? null,
     devMode,
-    repoMeta: null,
+    localOnly: isLocalHostName(host),
+    allowedHosts: parseHostList(process.env.GIT_CLIENT_TRUSTED_HOSTS),
+    uiRoot: process.env.GIT_CLIENT_UI_DIR || embeddedUiRoot(),
+    viteUrl: process.env.GIT_CLIENT_VITE_URL || null,
+    port: 0,
+    presence: {
+      touch: () => {},
+      hello: () => {},
+      bye: () => {},
+      stop: () => {},
+      count: () => 0,
+    },
+    features: ["exit-on-close", "shutdown", "server-info"],
+    state: createRepoState(readPreferences().lastRepositoryPath ?? null),
   };
 
-  const app = buildApp(ctx);
-  // Default to the loopback only. GIT_CLIENT_HOST=0.0.0.0 may be set to expose
-  // the server behind a local reverse proxy / preview tunnel; never the default.
-  const host = process.env.GIT_CLIENT_HOST || "127.0.0.1";
-  const portArg = process.env.GIT_CLIENT_PORT
-    ? Number.parseInt(process.env.GIT_CLIENT_PORT, 10)
-    : 0;
-  const server = Bun.serve({
-    port: Number.isFinite(portArg) ? portArg : 0,
-    hostname: host,
-    fetch: app.fetch,
-  });
-  const port = server.port ?? 0;
-
-  // Publish the bound port into the lock we already own.
-  finalizeLock({ pid: process.pid ?? 0, port, instanceId });
-
-  console.log(
-    `Git Client is running at http://127.0.0.1:${port}/?token=${token}`,
+  // The exit path: stop accepting, let in-flight answers finish, then end. The
+  // close callback runs as soon as the last connection is gone — usually a few
+  // milliseconds, since the answer to the request that asked for the exit is the
+  // last thing on the wire — and 250 ms is the ceiling for one that lingers.
+  let shutDown = false;
+  const shutdown = (reason?: string): void => {
+    if (shutDown) return;
+    shutDown = true;
+    if (reason) console.log(`Git Client is exiting: ${reason}.`);
+    let finished = false;
+    const finish = (): void => {
+      if (finished) return;
+      finished = true;
+      server.closeAllConnections();
+      process.exit(0); // removes the lock through the "exit" handler
+    };
+    server.close(finish);
+    server.closeIdleConnections();
+    setTimeout(() => server.closeIdleConnections(), 10).unref();
+    setTimeout(finish, 250).unref();
+  };
+  ctx.presence = createPresence(
+    numberFrom("GIT_CLIENT_EXIT_GRACE_MS", 8000),
+    numberFrom("GIT_CLIENT_IDLE_EXIT_MS", 0),
+    (reason) => shutdown(reason),
   );
 
-  const shutdown = () => {
-    removeLock();
-    try {
-      server.stop(true);
-    } catch {
-      /* ignore */
-    }
-    process.exit(0);
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
-  process.on("exit", removeLock);
+  const { server, port: boundPort } = await listen(createApp(ctx), port, host);
+  ctx.port = boundPort; // origins are derived from the port actually bound
+  publishPort(boundPort);
 
-  if (args.openOnly || !args.noOpen) {
-    void openBrowser(`http://127.0.0.1:${port}/?token=${token}`);
-  }
+  const url = `http://127.0.0.1:${boundPort}/?token=${token}`;
+  console.log(`Git Client is running at ${url}`);
+  process.on("SIGINT", () => shutdown());
+  process.on("SIGTERM", () => shutdown());
+  if (openOnly || !noOpen) void openBrowser(url);
 
-  // Keep the event loop alive.
-  await new Promise<void>(() => {});
+  await new Promise<void>(() => {}); // keep the event loop alive
   return 0;
 }
 
 main()
   .then((code) => process.exit(code))
-  .catch((err) => {
-    process.stderr.write(`Fatal: ${err?.message ?? err}\n`);
+  .catch((error: unknown) => {
+    process.stderr.write(
+      `Fatal: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
     process.exit(1);
   });

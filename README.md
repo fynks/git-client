@@ -1,153 +1,130 @@
 # Git Client
 
-A small, local Git GUI. It runs a native backend that serves a browser-based
-UI and opens it in your **system browser** — no Electron, no Tauri, no bundled
-Chromium. The backend is compiled ahead-of-time with [Bun](https://bun.sh) into
-a single standalone Linux x64 executable (no runtime VM, no JIT).
+A local Git GUI for the desktop: review changes, stage and commit, fetch, pull and push, all in the browser, with Git doing the work. The server is one native Linux executable — compiled with [ScriptC](https://scriptc.dev), no Node.js or Bun inside it — that serves a React UI on `127.0.0.1` and exits when the last tab closes.
 
-Designed for KDE Plasma 6 / Wayland on Arch/EndeavourOS, but it runs anywhere
-with a recent `git` and a browser.
-
-## Features
-
-- **Stage / unstage** individual files, **commit** staged changes only.
-- **Diff** viewer with binary detection and a size cap (~2 MB / 2000 lines).
-- **Fetch** to update remote-tracking refs, **push** (guarded to the remote's
-  default branch — resolved by fetch, never guessed, so an unknown default
-  branch blocks push) and **pull** (`--ff-only`, blocked while the tree is
-  dirty).
-- **Clone** over `https://`, `ssh://`, `git://`, `file://`, and `git@`/`scp`-style URLs.
-- **Open** an existing repository via a folder picker (`kdialog` → `zenity` →
-  in-app browser fallback).
-- **Auto-refresh**: the status re-reads itself when the window regains focus,
-  so commits made in a terminal show up without clicking refresh.
-- Single-instance: a second launch hands off to the running instance.
-
-## Architecture
-
-```
-┌─────────────────┐      HTTP (127.0.0.1 only)      ┌──────────────────────────┐
-│  System browser │ ◀──────── token cookie ───────▶ │  Bun AOT server          │
-│  (Vite-built UI)│                                 │  - Hono API (/api/*)     │
-└─────────────────┘                                 │  - git CLI via Bun.spawn │
-                                                    │  - embedded dist/ assets │
-                                                    └──────────────────────────┘
-```
-
-- **Backend**: `src/server/` — Hono app, git execution, status parser, diff,
-  security, preferences, folder picker, static asset serving.
-- **UI**: `src/ui/` — plain React + CSS variables, no component library. Icons
-  are [Lucide](https://lucide.dev) components imported by name, so the bundler
-  ships only the icons the app actually renders.
-- **Shared**: `src/shared/types.ts` — types shared across the HTTP boundary.
-
-The git CLI is always invoked as an **argument array** (`Bun.spawn([...])`),
-never as a shell string. No libgit2, no simple-git.
-
-## Security model
-
-The app binds **only** to `127.0.0.1`. On startup it mints a random launcher
-token and opens the system browser at `/?token=...`. The first request carrying
-that token exchanges it for an `HttpOnly`, `SameSite=Strict` session cookie and
-then the launcher token is rotated, so the URL cannot be replayed from browser
-history. The token is never placed in a redirect or any response.
-
-- Every `/api/*` call requires the session cookie.
-- Unauthenticated requests without a valid token are refused (401).
-- Mutating requests require a matching `Origin` header (same-origin); a missing
-  `Origin` on a mutation is rejected.
-- A strict `Content-Security-Policy` is applied to served UI.
-- Path traversal in asset/fs requests is rejected.
-- `GIT_TERMINAL_PROMPT=0` prevents the backend from hanging on credentials.
-
-### Development / preview mode
-
-`--dev` (alias `--no-auth`) disables authentication and origin checks. It exists
-**only** so the UI can be exercised behind a preview proxy that cannot carry the
-launcher token; it is never enabled by default and prints a warning at startup.
-Never run it on an untrusted network.
+Installing it on EndeavourOS is one page: [`packaging/INSTALL.md`](packaging/INSTALL.md). [`comparison.md`](comparison.md) compares this build with the Bun one the repository started with, measured the same day, the same way.
 
 ## Requirements
 
-- Linux x64
-- `git` >= 2.30 on `PATH`
-- A browser (opened via `xdg-open` / `kde-open`)
+- **To run:** Linux x64 with glibc 2.29 or newer, Git 2.30 or newer, and a browser. Nothing else: the executable links only to libc, libm, libdl and libpthread.
+- **To build:** [Bun](https://bun.sh) 1.5 or newer (tooling only — it never runs the server) and about 1.4 GB of disk space. ScriptC, TypeScript, Vite and the linker (zig) are pinned packages, so no C compiler is needed.
 
-## Build
-
-```sh
-bun install
-bun run build           # build the UI into ./dist with Vite
-bun run build:server    # compile the AOT standalone executable
-```
-
-`build:server` runs:
+## Build and run
 
 ```sh
-bun build ./src/server/index.ts --compile --aot --minify --asset ./dist \
-  --trim-locales en --no-compile-function-source --no-compile-autoload-dotenv \
-  --no-compile-autoload-bunfig --outfile ./release/git-client-server
+bun install --frozen-lockfile
+bun run build                 # UI first, then the executable; patches the runtime pack
+./release/git-client-server
 ```
 
-`--trim-locales en` (which implies `--trim`) drops the Bun/Node APIs and the
-non-English Intl locale data the app never uses, cutting the binary from
-~71 MB to ~43 MB on disk (~18 MB as the gzip-compressed CI artifact). All
-locale-sensitive code pins `"en"`, so trimming other locales is safe.
+This opens the browser. To install it, copy the one file `release/git-client-server` to a folder on your `PATH`; `packaging/` has an optional desktop entry and systemd service, and `bun run package` writes a tarball with SHA-256 sums.
 
-The resulting `release/git-client-server` is a self-contained binary (~43 MB on
-disk, ~18 MB as the gzip-compressed CI artifact) with the UI embedded. Run it:
+| Option          | Effect                                        |
+| --------------- | --------------------------------------------- |
+| `--no-open`     | Do not open the browser                       |
+| `--healthcheck` | Check that the program works, then exit       |
+| `--version`     | Print the version                             |
+| `--dev`         | Turn authentication off. For development only |
+
+| Variable                        | Default       | Effect                                                                                  |
+| ------------------------------- | ------------- | --------------------------------------------------------------------------------------- |
+| `GIT_CLIENT_PORT`               | a free port   | Port to use                                                                             |
+| `GIT_CLIENT_HOST`               | `127.0.0.1`   | Address to listen on                                                                    |
+| `GIT_CLIENT_UI_DIR`             | built-in copy | Serve the UI from this folder                                                           |
+| `GIT_CLIENT_TRUSTED_HOSTS`      | none          | Host names (comma separated) this server answers to, for a reverse proxy in front of it |
+| `GIT_CLIENT_MAX_BODY_BYTES`     | 1048576       | Largest JSON body accepted; bigger ones get 413                                         |
+| `GIT_CLIENT_MAX_HEADERS`        | 100           | Header fields per request; more get 431                                                 |
+| `GIT_CLIENT_HEADERS_TIMEOUT_MS` | 10000         | Time allowed to send the request head                                                   |
+| `GIT_CLIENT_REQUEST_TIMEOUT_MS` | 30000         | Time allowed for a whole request                                                        |
+| `GIT_CLIENT_KEEP_ALIVE_MS`      | 5000          | How long an idle kept-alive connection is kept                                          |
+| `GIT_CLIENT_EXIT_GRACE_MS`      | 8000          | How long the server waits for another tab after the last one leaves                     |
+| `GIT_CLIENT_IDLE_EXIT_MS`       | 0 (off)       | Exit after this much silence, as a fallback after a crash. Off unless you ask for it    |
+
+The launcher token in the URL is exchanged for an HttpOnly `SameSite=Strict` cookie; every endpoint but `/api/health` needs it, and every mutation also needs an `Origin` this server answers as.
+
+## Leaving when the browser has gone
+
+A tab that loads the UI registers itself (`POST /api/hello`) and says goodbye when it is hidden (`navigator.sendBeacon("/api/bye")`). The server exits once the last tab is gone — after the grace period, which is cancelled by any authenticated request, so a reload or a new tab keeps it. There are no heartbeats and no polling: an idle server is silent.
+
+The lock file is removed by the exit handler, so a crash leaves at most a lock that names a dead process, which the next start recognises as stale and replaces.
+
+Set `GIT_CLIENT_IDLE_EXIT_MS` if you want the server to die on its own after a period without requests (for example after a browser crash that never sent the goodbye). It is off by default because a long session with a static page would otherwise be killed.
+
+## The dashboard, and stopping the server
+
+**Server** in the toolbar opens a panel that describes the running program: its address (with a copy button), version, pid, uptime, resident memory, open tabs, the open repository, and the request limits it enforces. It reads `GET /api/server`, which, like every endpoint but `/api/health`, needs the session cookie.
+
+The same panel has the one control that ends the program from the page: **Stop server**, behind a second click, calls `POST /api/shutdown` — which also needs this server's own `Origin` — and the server answers `{"ok":true,"stopping":true}` before exiting, so the page learns that the stop was accepted rather than seeing a dropped connection. The exit is the ordinary one: the lock file is removed and the process ends with code 0. The page then shows a "server stopped" screen with the command to start it again.
+
+Both capabilities are advertised in `/api/health` (`server-info`, `shutdown`), and the UI shows the button only when they are there.
+
+## What it does for a slow disk and a small machine
+
+The work is Git's, so the server avoids starting Git processes and avoidable reads:
+
+- one `git status` per refresh. The work-tree root and the remote list (with the resolved default branch) are cached, so a repository with a remote costs exactly one process, and a diff three instead of four.
+- opening a diff asks Git about that path (`git status -- <path>`), not the whole tree.
+- committing does not run a status first; Git itself refuses an empty index.
+- the folder picker reads directories with `withFileTypes`, so a listing needs no `stat` per entry, and a UI file needs one `stat` rather than three syscalls.
+- the UI is embedded in the executable. Hashed assets are served `immutable` for a year; `index.html` is `no-cache`, so a reload picks up a new build.
+- large files are streamed at the client's pace with backpressure, not read into memory.
+- nothing polls: the UI refreshes on window focus and after a mutation.
+
+Optional Git settings that help on a spinning disk, none of which the program changes for you:
 
 ```sh
-./release/git-client-server          # opens your browser automatically
-./release/git-client-server --no-open # don't launch a browser
-./release/git-client-server --healthcheck # one-shot health check (exit code)
-./release/git-client-server --dev    # dev/preview only: disable auth + origin checks
+git config core.untrackedCache true    # per repository: remember which folders have no untracked files
+git config core.fsmonitor true         # per repository, Git 2.37+: a daemon reports changes
+git config feature.manyFiles true      # per repository: tuning for very large trees
 ```
 
-## Development
+The program never reads or writes your global Git configuration and never touches these settings; run the commands yourself if you want them. `core.untrackedCache` writes an extension into that repository's index, which is why it stays your decision.
 
-```sh
-bun run dev          # Vite dev server (5173) + API server proxying to it
-```
+## Commands
 
-Other scripts:
+| Command                 | What it does                                                                      |
+| ----------------------- | --------------------------------------------------------------------------------- |
+| `bun run dev`           | Run the server from source in Node.js, with Vite for the UI. Nothing is compiled  |
+| `bun run check`         | Type check, and ask ScriptC whether everything can be compiled                    |
+| `bun run test`          | The unit rules and the executable driven over real HTTP: 28 cases, under a second |
+| `bun run test:browser`  | Click through the UI in Chromium: 6 cases, end to end                             |
+| `bun run coverage`      | Show how much of the code ScriptC compiles statically                             |
+| `bun run build`         | Build the UI, then the executable                                                 |
+| `bun run build:server`  | Only the executable; `patch:runtime` is part of it                                |
+| `bun run patch:runtime` | Apply the pipelining fix to the runtime pack, on its own                          |
+| `bun run package`       | Pack `release/*.tar.gz` and `release/SHA256SUMS`                                  |
+| `bun run release`       | Install, check, build, test and pack                                              |
+| `bun run clean`         | Delete everything the build creates                                               |
 
-```sh
-bun run check        # type check (bun check)
-bun run lint         # alias of bun check
-bun run fmt:check    # verify formatting
-bun test             # unit + integration tests
-bun run start        # run the server in dev mode (no AOT)
-bun run release      # build + build:server
-```
+Bun runs the build scripts and the tests; it is never the runtime of the server. There are three test files and no more: `test/unit.ts` (the rules worth pinning down — Git output parsing, cookie and origin checks), `test/server.ts` (the compiled executable driven over real HTTP against real repositories) and `test/browser/ui.ts` (the real UI in Chromium). `test/harness.ts` is the launcher they share.
 
-## Configuration & single-instance lock
+## How it is built
 
-- Preferences persist at `$XDG_CONFIG_HOME/git-client/config.json`
-  (last opened repository).
-- The single-instance lock lives in `$XDG_RUNTIME_DIR` (falling back to
-  `$XDG_CACHE_HOME`) as `git-client.lock`.
+`src/server` is seven files: `http.ts` (node:http, replies as a discriminated union), `app.ts` (one dispatch function over a table of routes, and the handlers), `repo.ts` (porcelain parsing, status, diffs, preferences), `git.ts` (child processes, error messages, the per-repository queue), `security.ts` (token, cookie, Host and Origin rules, CSP), `ui.ts` (the embedded UI, the file server, the folder dialog) and `index.ts` (flags, the single-instance lock, presence, the browser launch). `src/ui` is the React front end; `src/shared` holds the types both use. ScriptC cannot compile Bun or Hono, so what those provided was replaced:
 
-## Packaging
+| Replaced             | With                                                              | Why                                        |
+| -------------------- | ----------------------------------------------------------------- | ------------------------------------------ |
+| Hono and `Bun.serve` | `src/server/http.ts`, about 200 lines on `node:http`              | ScriptC 0.6.0 cannot compile Hono natively |
+| `Bun.spawn`          | `node:child_process` in `git.ts`, `index.ts` and `ui.ts`          | Bun API                                    |
+| `Bun.which`          | a `PATH` scan in `git.ts` and `ui.ts`, run once per lookup        | Bun API                                    |
+| `Bun.file`           | `node:fs`                                                         | Bun API                                    |
+| `--asset ./dist`     | `scripts/embed-ui.ts` turns the built UI into a TypeScript module | ScriptC cannot embed files                 |
 
-`packaging/` contains optional, non-auto-installing integration files:
+The executable contains the UI. It is built with `--node-islands=off --strip --optimization release`, so the build fails rather than running any part in an embedded Node.js.
 
-- `git-client.service` — a systemd user service.
-- `git-client.desktop` — a desktop entry.
+One thing is a patch rather than a replacement: ScriptC 0.6.0 answers only the first of several requests that arrive on one connection. `scripts/runtime-patch.ts` fixes the runtime pack before every build, verifying the source hash before and the object hash after; `native/README.md` explains the patch, how to verify it and how to remove it when a later ScriptC release contains the fix.
 
-Point their `Exec=` paths at wherever you install the binary.
+## Known limitations
 
-## Testing & CI
+- **Cookies ignore the port.** A browser sends the session cookie to every server on `127.0.0.1`, whatever port it uses, so another local program can read it if you point your browser at it. The cookie is HttpOnly and `SameSite=Strict`, the server is loopback-only, and the token is single-use and rotates.
+- **Range requests** for UI files return the whole file.
+- **`HEAD`** answers with the headers of a `GET`, `content-length` included, and no body.
+- **Charset** is spelt `charset=utf-8`.
+- **File names with emoji** sort last instead of by code point, because ScriptC's `localeCompare` does not read the host locale.
+- **Idle exit** is off by default; see above if you want it.
+- **Linux x64 only.** `SCRIPTC_TARGET` can name another target, but none has been tried.
+- ScriptC leaves compiler processes and the LLVM cache behind after a build to speed up the next one. To clean up: `pkill -f 'scriptc.*--keep-llvm'` if a build was interrupted, and `bun run clean` removes this project's caches.
 
-`bun test` covers the porcelain-v2 parser, diff caps, push guard, and an
-end-to-end integration suite that drives the real API against real git
-repositories.
+## The Bun implementation
 
-CI (`.github/workflows/ci.yml`) runs on `ubuntu-latest` with pinned Bun
-1.5.x: type checks (`bun check` and `tsc`), a formatting check, tests, UI
-build, AOT server build, a smoke test of the compiled binary, and uploads the
-artifact.
-
-The manual Release workflow (`.github/workflows/release.yml`) repeats the
-type checks and tests, smoke-tests both compiled binaries, and publishes a
-`SHA256SUMS` file alongside the release assets.
+This repository began as a Bun program, compiled ahead of time with `bun build --compile --aot`. It was removed at the author's request and this build took its place; [`comparison.md`](comparison.md) is the one document that compares the two, and the Bun code is in the git history, up to the commit before this one.

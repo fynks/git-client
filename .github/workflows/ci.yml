@@ -1,9 +1,14 @@
 name: CI
 
+# One program, one workflow: check the types, build the executable, run the
+# suites against it, and check that it links to nothing but libc. The server is
+# compiled ahead of time by ScriptC; Bun appears here only as tooling.
+
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,7 +19,7 @@ concurrency:
 
 jobs:
   build-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -27,65 +32,44 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
 
-      - name: Type check
+      - name: Type check and ScriptC coverage
         run: bun run check
-
-      - name: Type check (tsc)
-        run: bunx tsc --noEmit
 
       - name: Formatting
         run: bun run fmt:check
 
-      - name: Unit & integration tests
-        run: bun test
-
-      - name: Build UI
+      - name: Build the executable
         run: bun run build
 
-      - name: Build server (AOT, no JIT)
-        run: bun run build:server
+      # Everything below runs against the compiled executable, not against a
+      # runtime: the suites spawn it and drive it over real HTTP and Chromium.
+      - name: Unit and HTTP tests
+        run: bun run test
 
-      - name: Smoke test the AOT binary
+      - name: Browser tests
+        run: bun run test:browser
+
+      - name: No Node.js and no unexpected libraries at run time
         run: |
-          PORT=4317
-          # Fixed port (no flaky log parsing) + health-retry loop (tolerates slow
-          # startup / buffered stdout). The app still defaults to loopback-only.
-          GIT_CLIENT_HOST=127.0.0.1 GIT_CLIENT_PORT=$PORT ./release/git-client-server --no-open > /tmp/gc.log 2>&1 &
-          SRV=$!
-          for i in $(seq 1 60); do
-            if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
-              break
-            fi
-            sleep 0.5
-          done
-          if ! curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
-            echo "Server did not become healthy. Log:"; cat /tmp/gc.log
-            kill "$SRV" || true
+          file release/git-client-server || true
+          ldd release/git-client-server
+          if ldd release/git-client-server | grep -qi 'node'; then
+            echo "The executable links against a Node.js library." >&2
             exit 1
           fi
-          curl -fsS "http://127.0.0.1:$PORT/api/health"
+          # It must start with an empty environment and no compiler around.
+          env -i ./release/git-client-server --version
 
-          # The launcher token is printed at startup; unauthenticated API calls
-          # must be rejected (401) before the token is exchanged.
-          TOKEN=$(grep -oE 'token=[a-f0-9]+' /tmp/gc.log | head -1 | cut -d= -f2)
-          echo "Token length: ${#TOKEN}"
-          [ -n "$TOKEN" ]
-          echo "Unauthenticated /api/status (expect 401):"
-          curl -s -o /dev/null -w "  status=%{http_code}\n" "http://127.0.0.1:$PORT/api/status" | grep -q 401
+      - name: Package, with SHA-256
+        run: bun run package
 
-          # Exchange the token for a session cookie, then load the embedded UI.
-          curl -fsS -c /tmp/gc.cookies -o /tmp/gc.index.html "http://127.0.0.1:$PORT/?token=$TOKEN"
-          echo "index.html (expect 200 + UI root):"
-          grep -q '<div id="root">' /tmp/gc.index.html
-          ASSET=$(grep -oE '/assets/index-[A-Za-z0-9_-]+\.(js|css)' /tmp/gc.index.html | head -1)
-          echo "Asset: $ASSET"
-          curl -fsS -b /tmp/gc.cookies -o /dev/null -w "  asset status=%{http_code}\n" "http://127.0.0.1:$PORT$ASSET"
-          curl -fsS -b /tmp/gc.cookies -o /dev/null -w "  /api/status (authed) status=%{http_code}\n" "http://127.0.0.1:$PORT/api/status"
-          kill "$SRV"
-
-      - name: Upload AOT binary
+      - name: Upload the executable
         uses: actions/upload-artifact@v7
         with:
-          name: git-client-server-linux-x64
-          path: release/git-client-server
+          name: git-client-linux-x86_64
+          path: |
+            release/git-client-server
+            release/git-client-*-linux-x64.tar.gz
+            release/SHA256SUMS
           if-no-files-found: error
+          retention-days: 90

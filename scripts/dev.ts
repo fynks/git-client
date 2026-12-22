@@ -1,37 +1,21 @@
-// Development runner: starts the Vite dev server and the Bun API server
-// (which proxies UI requests to Vite). Passes through CLI flags to the server.
-import { spawn, type Subprocess } from "bun";
+// Development: the server runs from source on Node.js and proxies the UI to
+// Vite, so nothing has to be compiled. Arguments go to the server.
+import { spawn } from "node:child_process";
+import { createServer } from "vite";
+import { ENTRY } from "./paths.ts";
 
-const procs: Subprocess[] = [];
+const vite = await createServer();
+await vite.listen();
+const [viteUrl] = vite.resolvedUrls?.local ?? [];
+if (!viteUrl) throw new Error("Vite did not report its URL.");
 
-function run(args: string[], env?: Record<string, string>): Subprocess {
-  const p = spawn(args, {
-    stdout: "inherit",
-    stderr: "inherit",
-    env: env ? { ...process.env, ...env } : process.env,
-  });
-  procs.push(p);
-  return p;
-}
-
-console.log("[dev] starting Vite dev server on http://localhost:5173 …");
-run(["bun", "x", "vite"]);
-
-console.log("[dev] starting Git Client server (proxying UI to Vite) …");
-run(["bun", "run", "src/server/index.ts", ...process.argv.slice(2)], {
-  GIT_CLIENT_VITE_URL: "http://localhost:5173",
+const server = spawn(process.execPath, [ENTRY, ...process.argv.slice(2)], {
+  env: { ...process.env, GIT_CLIENT_VITE_URL: viteUrl },
+  stdio: "inherit",
 });
-
-const shutdown = () => {
-  for (const p of procs) {
-    try {
-      p.kill();
-    } catch {
-      /* ignore */
-    }
-  }
-  process.exit(0);
-};
-
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+for (const signal of ["SIGINT", "SIGTERM"] as const)
+  process.on(signal, () => server.kill(signal));
+server.on("exit", async (code) => {
+  await vite.close();
+  process.exit(code ?? 1);
+});
