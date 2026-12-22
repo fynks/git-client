@@ -10,7 +10,7 @@ PartOf=graphical-session.target
 [Service]
 Type=simple
 # Point this at wherever you install the AOT binary.
-ExecStart=%h/.local/bin/git-client-server
+ExecStart=%h/.local/bin/git-client
 # The app opens the system browser itself; do not restart on its exit.
 Restart=no
 TimeoutStartSec=10

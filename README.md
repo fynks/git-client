@@ -14,10 +14,10 @@ Installing it on EndeavourOS is one page: [`packaging/INSTALL.md`](packaging/INS
 ```sh
 bun install --frozen-lockfile
 bun run build                 # UI first, then the executable; patches the runtime pack
-./release/git-client-server
+./release/git-client
 ```
 
-This opens the browser. To install it, copy the one file `release/git-client-server` to a folder on your `PATH`; `packaging/` has an optional desktop entry and systemd service, and `bun run package` writes a tarball with SHA-256 sums.
+This opens the browser. To install it, copy the one file `release/git-client` to a folder on your `PATH`; `packaging/` has an optional desktop entry and systemd service, and `bun run package` writes a tarball with SHA-256 sums.
 
 | Option          | Effect                                        |
 | --------------- | --------------------------------------------- |

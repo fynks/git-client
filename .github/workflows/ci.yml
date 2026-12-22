@@ -51,14 +51,14 @@ jobs:
 
       - name: No Node.js and no unexpected libraries at run time
         run: |
-          file release/git-client-server || true
-          ldd release/git-client-server
-          if ldd release/git-client-server | grep -qi 'node'; then
+          file release/git-client || true
+          ldd release/git-client
+          if ldd release/git-client | grep -qi 'node'; then
             echo "The executable links against a Node.js library." >&2
             exit 1
           fi
           # It must start with an empty environment and no compiler around.
-          env -i ./release/git-client-server --version
+          env -i ./release/git-client --version
 
       - name: Package, with SHA-256
         run: bun run package
@@ -68,7 +68,7 @@ jobs:
         with:
           name: git-client-linux-x86_64
           path: |
-            release/git-client-server
+            release/git-client
             release/git-client-*-linux-x64.tar.gz
             release/SHA256SUMS
           if-no-files-found: error

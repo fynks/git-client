@@ -51,17 +51,17 @@ jobs:
 
       - name: The executable must not need Node.js
         run: |
-          ldd release/git-client-server
-          if ldd release/git-client-server | grep -qi 'node'; then
+          ldd release/git-client
+          if ldd release/git-client | grep -qi 'node'; then
             echo "The executable links against a Node.js library." >&2
             exit 1
           fi
-          env -i ./release/git-client-server --version
+          env -i ./release/git-client --version
 
       - name: Smoke test before publishing
         run: |
           PORT=4318
-          GIT_CLIENT_PORT=$PORT ./release/git-client-server --no-open > /tmp/gc-release.log 2>&1 &
+          GIT_CLIENT_PORT=$PORT ./release/git-client --no-open > /tmp/gc-release.log 2>&1 &
           SRV=$!
           for i in $(seq 1 60); do
             if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
@@ -88,7 +88,7 @@ jobs:
       - name: Stage release assets with platform suffix
         run: |
           mkdir -p /tmp/assets
-          cp release/git-client-server /tmp/assets/git-client-server-linux-x64
+          cp release/git-client /tmp/assets/git-client-linux-x64
           cp release/git-client-*-linux-x64.tar.gz /tmp/assets/
           cp release/git-client-*-x86_64.pkg.tar.zst /tmp/assets/
           ls -lh /tmp/assets
@@ -96,7 +96,7 @@ jobs:
       - name: Generate SHA-256 checksums
         run: |
           cd /tmp/assets
-          sha256sum git-client-server-linux-x64 git-client-*-linux-x64.tar.gz git-client-*-x86_64.pkg.tar.zst > SHA256SUMS
+          sha256sum git-client-linux-x64 git-client-*-linux-x64.tar.gz git-client-*-x86_64.pkg.tar.zst > SHA256SUMS
           cat SHA256SUMS
 
       - name: Compute next release tag (YYYY-MM-DD-VX, X increments per day)
@@ -119,9 +119,9 @@ jobs:
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          BINARY=$(stat -c %s /tmp/assets/git-client-server-linux-x64)
+          BINARY=$(stat -c %s /tmp/assets/git-client-linux-x64)
           KB=$((BINARY / 1024))
-          LIBS=$(ldd release/git-client-server | awk '{print $1}' | paste -sd ', ' -)
+          LIBS=$(ldd release/git-client | awk '{print $1}' | paste -sd ', ' -)
           {
             echo "## git-client ${TAG}"
             echo
@@ -129,7 +129,7 @@ jobs:
             echo
             echo "| Asset | Platform | Size | How to run |"
             echo "| --- | --- | --- | --- |"
-            echo "| \`git-client-server-linux-x64\` | Linux x64 | ${KB} KiB | Native executable, no runtime needed. Run directly: \`./git-client-server-linux-x64\` |"
+            echo "| \`git-client-linux-x64\` | Linux x64 | ${KB} KiB | Native executable, no runtime needed. Run directly: \`./git-client-linux-x64\` |"
             echo "| \`git-client-*-linux-x64.tar.gz\` | Linux x64 | — | The same executable with its desktop entry, systemd unit and install notes |"
             echo "| \`git-client-*-x86_64.pkg.tar.zst\` | Arch Linux | — | Ready-to-install Arch package (KDE menu icon included): \`sudo pacman -U git-client-*-x86_64.pkg.tar.zst\` |"
             echo "| \`SHA256SUMS\` | all | — | Checksums. Verify downloads with \`sha256sum -c SHA256SUMS\` |"
@@ -161,7 +161,7 @@ jobs:
             --title "$TAG" \
             --notes-file /tmp/notes.md \
             $([ "${{ inputs.prerelease }}" = "true" ] && echo "--prerelease") \
-            /tmp/assets/git-client-server-linux-x64 \
+            /tmp/assets/git-client-linux-x64 \
             /tmp/assets/git-client-*-linux-x64.tar.gz \
             /tmp/assets/git-client-*-x86_64.pkg.tar.zst \
             /tmp/assets/SHA256SUMS

@@ -49,14 +49,14 @@ cd git-client-0.1.0-linux-x64
 # Optional but recommended: check the download
 sha256sum -c ../SHA256SUMS --ignore-missing
 
-install -Dm755 git-client-server ~/.local/bin/git-client-server
+install -Dm755 git-client ~/.local/bin/git-client
 ```
 
 Put `~/.local/bin` on your `PATH` if it is not already (it is on EndeavourOS
 with KDE by default). Then:
 
 ```sh
-git-client-server            # starts, prints a URL with a one-time token, opens the browser
+git-client            # starts, prints a URL with a one-time token, opens the browser
 ```
 
 `--no-open` starts it without the browser; `--version` prints the version;
@@ -78,7 +78,7 @@ install -Dm644 icons/git-client.svg     ~/.local/share/icons/hicolor/scalable/ap
 kbuildsycoca6      # refresh the menu; or log out and back in
 ```
 
-The entry launches `git-client-server`; a second launch while it is already
+The entry launches `git-client`; a second launch while it is already
 running just opens a new tab on the running instance.
 
 ## Start it with your session (optional)
@@ -120,7 +120,7 @@ kernel to keep it in memory between sessions:
 
 ```sh
 # optional: read it into the page cache at login
-cat ~/.local/bin/git-client-server > /dev/null
+cat ~/.local/bin/git-client > /dev/null
 ```
 
 Put that in `~/.profile`, or accept the first launch taking a moment longer.

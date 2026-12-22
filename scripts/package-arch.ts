@@ -42,7 +42,7 @@ for (const size of iconSizes) {
     );
 }
 
-place(BINARY, "usr/bin/git-client-server", 0o755);
+place(BINARY, "usr/bin/git-client", 0o755);
 
 // The shipped desktop entry launches %h/.local/bin; a system package uses
 // /usr/bin, so rewrite that one line here (and in packaging/arch/PKGBUILD).
@@ -55,8 +55,8 @@ place(
 writeFileSync(
   desktop,
   readFileSync(desktop, "utf8").replace(
-    "%h/.local/bin/git-client-server",
-    "/usr/bin/git-client-server",
+    "%h/.local/bin/git-client",
+    "/usr/bin/git-client",
   ),
 );
 for (const size of iconSizes)
