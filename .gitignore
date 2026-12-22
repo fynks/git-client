@@ -1,11 +1,9 @@
 # Build output
 /dist/
 /release/
-/bundl/
-/_probe/
-
-# Bundled Bun toolchain (not part of the repo)
-oven-bun-linux-x64-*.tgz
+/.cache/
+# The UI, embedded as a TypeScript module by scripts/embed-ui.ts
+/src/generated/
 
 # Dependencies
 /node_modules/

@@ -1,8 +1,9 @@
 name: Release
 
-# Manual trigger only. Produces both distributable forms of the AOT server and
-# publishes them as a GitHub release whose tag/title follows YYYY-MM-DD-VX, where
-# X auto-increments (1, 2, ...) within each calendar day.
+# Manual trigger only. Builds the native executable, runs every suite against
+# it, and publishes it as a GitHub release whose tag/title follows
+# YYYY-MM-DD-VX, where X auto-increments (1, 2, ...) within each calendar day.
+
 on:
   workflow_dispatch:
     inputs:
@@ -20,7 +21,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout (fetch all tags so we can derive the next version)
         uses: actions/checkout@v6
@@ -33,32 +34,51 @@ jobs:
         with:
           bun-version: "1.5.x"
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.x"
+
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
 
-      - name: Type check
+      - name: Patch the runtime pack
+        run: bun scripts/runtime-patch.ts
+
+      - name: Type check, and ask ScriptC whether everything can be compiled
         run: bun run check
 
-      - name: Type check (tsc)
-        run: bunx tsc --noEmit
-
-      - name: Unit & integration tests
-        run: bun test
-
-      - name: Build UI
+      - name: Build the UI and the executable
         run: bun run build
 
-      - name: Build standalone server (AOT, no JIT, self-contained)
-        run: bun run build:server
+      - name: HTTP, security and lifecycle tests
+        run: bun run test
 
-      - name: Build no-runtime program (AOT, ~3 MB, needs Bun on host)
-        run: bun run build:server:noruntime
+      - name: UI render tests
+        run: bun run test:ui
 
-      - name: Smoke test compiled binaries before publishing
+      - name: Unit tests (Node.js and native)
+        run: bun run test:unit
+
+      - name: Same report from Node.js and the native build
+        run: bun run test:dual
+
+      - name: Browser tests
+        run: bun run test:browser
+
+      - name: The executable must not need Node.js
         run: |
-          # Self-contained server must boot and answer its health endpoint.
+          ldd release/git-client-server
+          if ldd release/git-client-server | grep -qi 'node'; then
+            echo "The executable links against a Node.js library." >&2
+            exit 1
+          fi
+          env -i ./release/git-client-server --version
+
+      - name: Smoke test before publishing
+        run: |
           PORT=4318
-          GIT_CLIENT_HOST=127.0.0.1 GIT_CLIENT_PORT=$PORT ./release/git-client-server --no-open > /tmp/gc-release.log 2>&1 &
+          GIT_CLIENT_PORT=$PORT ./release/git-client-server --no-open > /tmp/gc-release.log 2>&1 &
           SRV=$!
           for i in $(seq 1 60); do
             if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
@@ -67,25 +87,27 @@ jobs:
             sleep 0.5
           done
           if ! curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
-            echo "Server did not become healthy. Log:"; cat /tmp/gc-release.log
+            echo "Server did not become healthy. Log:"
+            cat /tmp/gc-release.log
             kill "$SRV" || true
             exit 1
           fi
           kill "$SRV"
-          # The no-runtime program must load and report its version.
-          bun --aot-program-file ./release/git-client-program --version
+
+      - name: Package, with SHA-256
+        run: bun run package
 
       - name: Stage release assets with platform suffix
         run: |
           mkdir -p /tmp/assets
-          cp release/git-client-server   /tmp/assets/git-client-server-linux-x64
-          cp release/git-client-program  /tmp/assets/git-client-program-linux-x64
+          cp release/git-client-server /tmp/assets/git-client-server-linux-x64
+          cp release/git-client-*-linux-x64.tar.gz /tmp/assets/
           ls -lh /tmp/assets
 
       - name: Generate SHA-256 checksums
         run: |
           cd /tmp/assets
-          sha256sum git-client-server-linux-x64 git-client-program-linux-x64 > SHA256SUMS
+          sha256sum git-client-server-linux-x64 git-client-*-linux-x64.tar.gz > SHA256SUMS
           cat SHA256SUMS
 
       - name: Compute next release tag (YYYY-MM-DD-VX, X increments per day)
@@ -108,20 +130,21 @@ jobs:
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          STANDALONE=$(stat -c %s /tmp/assets/git-client-server-linux-x64)
-          PROGRAM=$(stat -c %s /tmp/assets/git-client-program-linux-x64)
-          STANDALONE_MB=$((STANDALONE / 1024 / 1024))
-          PROGRAM_MB=$((PROGRAM / 1024 / 1024))
+          BINARY=$(stat -c %s /tmp/assets/git-client-server-linux-x64)
+          KB=$((BINARY / 1024))
+          LIBS=$(ldd release/git-client-server | awk '{print $1}' | paste -sd ', ' -)
           {
             echo "## git-client ${TAG}"
             echo
-            echo "Automated release produced by the **Release** workflow."
+            echo "Automated release produced by the **Release** workflow: built with ScriptC, tested against the compiled executable, and linked only against ${LIBS}."
             echo
             echo "| Asset | Platform | Size | How to run |"
             echo "| --- | --- | --- | --- |"
-            echo "| \`git-client-server-linux-x64\`   | Linux x64 | ${STANDALONE_MB} MB | Self-contained AOT binary (no JIT, no runtime). Run directly: \`./git-client-server-linux-x64\` |"
-            echo "| \`git-client-program-linux-x64\`  | Linux x64 | ${PROGRAM_MB} MB  | AOT program module (no JIT) — requires Bun 1.5+ on the host: \`bun --aot-program-file git-client-program-linux-x64\` |"
-            echo "| \`SHA256SUMS\`  | all | — | Checksums for both binaries. Verify downloads with \`sha256sum -c SHA256SUMS\` |"
+            echo "| \`git-client-server-linux-x64\` | Linux x64 | ${KB} KiB | Native executable, no runtime needed. Run directly: \`./git-client-server-linux-x64\` |"
+            echo "| \`git-client-*-linux-x64.tar.gz\` | Linux x64 | — | The same executable with its desktop entry, systemd unit and install notes |"
+            echo "| \`SHA256SUMS\` | all | — | Checksums. Verify downloads with \`sha256sum -c SHA256SUMS\` |"
+            echo
+            echo "Needs glibc 2.29 or newer, Git 2.30 or newer, and a browser."
             echo
             echo "Checksums:"
             echo
@@ -141,5 +164,5 @@ jobs:
             --notes-file /tmp/notes.md \
             $([ "${{ inputs.prerelease }}" = "true" ] && echo "--prerelease") \
             /tmp/assets/git-client-server-linux-x64 \
-            /tmp/assets/git-client-program-linux-x64 \
+            /tmp/assets/git-client-*-linux-x64.tar.gz \
             /tmp/assets/SHA256SUMS

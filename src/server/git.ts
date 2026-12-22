@@ -1,7 +1,9 @@
-// Low-level git command execution via Bun.spawn.
+// Low-level git command execution via node:child_process.
 // Never build a shell command string; always pass argument arrays.
-import { spawn, type Subprocess } from "bun";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import type { Readable } from "node:stream";
+import { which } from "./which.ts";
 
 /**
  * Result of a git invocation as a discriminated union: branch on `ok`, and on
@@ -11,12 +13,7 @@ import { existsSync, readFileSync } from "node:fs";
  * a successful empty result.
  */
 export type RunResult = { stdout: string; stderr: string } & (
-  | { ok: true; code: 0 }
-  | {
-      ok: false;
-      code: number;
-      cause: FailureCause;
-    }
+  { ok: true; code: 0 } | { ok: false; code: number; cause: FailureCause }
 );
 
 type FailureCause =
@@ -36,27 +33,18 @@ export interface RunOptions {
 
 // Resolve the git binary once. Spawning by absolute path avoids any PATH
 // resolution quirks in restricted environments.
-const GIT_BIN: string | null = (() => {
-  try {
-    return Bun.which("git") ?? null;
-  } catch {
-    return null;
-  }
-})();
+const GIT_BIN = which("git");
 
-// Built lazily on first use so a test harness can set env vars during import;
-// memoized thereafter.
-let BASE_ENV: Record<string, string> | null = null;
-function envFor(readOnly: boolean): Record<string, string> {
-  if (!BASE_ENV) {
-    BASE_ENV = {
-      ...(process.env as Record<string, string>),
-      // Fail fast instead of hanging on a credential prompt.
-      GIT_TERMINAL_PROMPT: "0",
-      LC_ALL: "C",
-    };
-  }
-  return readOnly ? { ...BASE_ENV, GIT_OPTIONAL_LOCKS: "0" } : BASE_ENV;
+// Built once per mode: copying the environment for every git call is wasted
+// work, and it does not change while the server runs.
+let baseEnv: NodeJS.ProcessEnv | null = null;
+let readOnlyEnv: NodeJS.ProcessEnv | null = null;
+function envFor(readOnly: boolean): NodeJS.ProcessEnv {
+  // Fail fast instead of hanging on a credential prompt.
+  baseEnv ??= { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
+  if (!readOnly) return baseEnv;
+  readOnlyEnv ??= { ...baseEnv, GIT_OPTIONAL_LOCKS: "0" };
+  return readOnlyEnv;
 }
 
 let cachedGitAvailable: boolean | null = null;
@@ -85,60 +73,49 @@ export async function isGitAvailable(): Promise<boolean> {
 
 /** Independent cap on captured stderr (diagnostics only; never kills). */
 const STDERR_CAP_BYTES = 1024 * 1024;
+const NEWLINE = 10;
 
-interface DrainOpts {
-  maxBytes: number;
-  maxLines: number;
-  /** Invoked once when a budget is exceeded. */
-  onOver: () => void;
-  /** Ends the reading, even if another process still holds the pipe open. */
-  signal: AbortSignal;
+interface Captured {
+  text: string;
+  over: boolean;
 }
 
-async function drain(
-  stream: ReadableStream<Uint8Array>,
-  opts: DrainOpts,
-): Promise<{ text: string; over: boolean }> {
-  const reader = stream.getReader();
-  opts.signal.addEventListener("abort", () => void reader.cancel());
+/** Collect a stream within a budget; `onOver` runs once when it is exceeded. */
+function capture(
+  stream: Readable | null,
+  maxBytes: number,
+  maxLines: number,
+  onOver: () => void,
+): Captured {
+  const out: Captured = { text: "", over: false };
   const decoder = new TextDecoder();
-  let text = "";
   let bytes = 0;
   let lines = 0;
-  let over = false;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (!value?.byteLength) continue;
-      if (over) continue; // keep draining, but stop buffering
-      // Keep what still fits, so the cut is at the budget and not wherever the
-      // output happened to be split into chunks.
-      let end = value.length;
-      if (opts.maxBytes) end = Math.min(end, opts.maxBytes - bytes);
-      if (opts.maxLines)
-        for (let i = 0; i < end; i++) {
-          if (lines === opts.maxLines) end = i;
-          else if (value[i] === 10) lines++;
-        }
-      bytes += end;
-      text += decoder.decode(value.subarray(0, end), { stream: true });
-      if (end < value.length) {
-        over = true;
-        opts.onOver();
+  stream?.on("data", (chunk: Buffer) => {
+    if (out.over) return; // keep draining, but stop buffering
+    // Keep what still fits, so the cut is at the budget and not wherever the
+    // output happened to be split into chunks.
+    let end = chunk.length;
+    if (maxBytes) end = Math.min(end, maxBytes - bytes);
+    if (maxLines)
+      for (let i = 0; i < end; i++) {
+        if (lines === maxLines) end = i;
+        else if (chunk[i] === NEWLINE) lines++;
       }
+    bytes += end;
+    out.text += decoder.decode(chunk.subarray(0, end), { stream: true });
+    if (end < chunk.length) {
+      out.over = true;
+      onOver();
     }
-    if (!over) text += decoder.decode();
-  } catch {
-    /* stream torn down by abort/kill */
-  }
-  return { text, over };
-}
-
-function spawnFailed(err: unknown): boolean {
-  return /ENOENT|spawn|not found|no such file/i.test(
-    String((err as { message?: string })?.message ?? ""),
-  );
+  });
+  stream?.on("end", () => {
+    if (!out.over) out.text += decoder.decode();
+  });
+  stream?.on("error", () => {
+    /* stream torn down by kill */
+  });
+  return out;
 }
 
 /**
@@ -167,7 +144,7 @@ function killTree(pid: number): void {
  * stderr concurrently. Optional `maxBytes`/`maxLines` cap stdout: the process
  * is killed at the budget and `cause: "truncated"` is reported.
  */
-export async function runGit(
+export function runGit(
   cwd: string,
   args: string[],
   opts: RunOptions = {},
@@ -177,78 +154,82 @@ export async function runGit(
     code: number,
     stdout = "",
     stderr = "",
-  ): RunResult => ({ ok: false, cause, code, stdout, stderr });
+  ): RunResult => ({ stdout, stderr, ok: false, code, cause });
 
-  if (!GIT_BIN) return failed("missing-git", 127, "", "git not found");
+  if (!GIT_BIN)
+    return Promise.resolve(failed("missing-git", 127, "", "git not found"));
 
-  let proc: Subprocess<"ignore" | Uint8Array, "pipe", "pipe">;
-  try {
-    proc = spawn([GIT_BIN, "--literal-pathspecs", ...args], {
-      cwd,
-      env: envFor(!!opts.readOnly),
-      stdout: "pipe",
-      stderr: "pipe",
-      stdin:
-        opts.stdin != null ? new TextEncoder().encode(opts.stdin) : "ignore",
-    });
-  } catch (err) {
-    // A missing working directory is an ENOENT too.
-    if (!existsSync(cwd)) return failed("missing-folder", -1);
-    if (spawnFailed(err))
-      return failed("missing-git", 127, "", "git not found");
-    throw err;
-  }
+  const { promise, resolve, reject } = Promise.withResolvers<RunResult>();
+  const stdin = opts.stdin;
+  const child = spawn(GIT_BIN, ["--literal-pathspecs", ...args], {
+    cwd,
+    env: envFor(opts.readOnly === true),
+    stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+  });
 
+  // Null once git has ended: its number may belong to another process by then.
+  // `stop` refers to this and not to the child: when it referred to the child,
+  // ScriptC 0.6.0 leaked 8 KB per call.
+  let pid: number | null = child.pid ?? null;
   const stop = () => {
-    if (proc.exitCode === null && proc.signalCode === null) killTree(proc.pid);
+    if (pid !== null) killTree(pid);
   };
-  const controller = new AbortController();
+  const out = capture(
+    child.stdout,
+    opts.maxBytes ?? 0,
+    opts.maxLines ?? 0,
+    stop,
+  );
+  const err = capture(child.stderr, STDERR_CAP_BYTES, 0, () => {});
+
+  let code = -1; // also when a signal ended git
+  let timedOut = false;
+  const finish = () => {
+    clearTimeout(timer);
+    if (timedOut && code !== 0)
+      resolve(failed("timeout", code, out.text, err.text));
+    else if (out.over) resolve(failed("truncated", code, out.text, err.text));
+    else if (code !== 0) resolve(failed("git", code, out.text, err.text));
+    else resolve({ stdout: out.text, stderr: err.text, ok: true, code: 0 });
+  };
   const timer = opts.timeoutMs
     ? setTimeout(() => {
+        timedOut = true;
         stop();
-        controller.abort();
+        // Another process may still hold the pipes open; do not wait for it.
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        if (pid === null) finish();
       }, opts.timeoutMs)
     : undefined;
 
-  let out = { text: "", over: false };
-  let err = { text: "", over: false };
-  try {
-    [out, err] = await Promise.all([
-      drain(proc.stdout, {
-        maxBytes: opts.maxBytes ?? 0,
-        maxLines: opts.maxLines ?? 0,
-        onOver: stop,
-        signal: controller.signal,
-      }),
-      drain(proc.stderr, {
-        maxBytes: STDERR_CAP_BYTES,
-        maxLines: 0,
-        onOver: () => {},
-        signal: controller.signal,
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+  // Emitted when the process could not be started. "close" may still follow;
+  // by then the promise is settled.
+  child.on("error", (e: NodeJS.ErrnoException) => {
+    clearTimeout(timer);
+    pid = null;
+    // A missing working directory is an ENOENT too.
+    if (!existsSync(cwd)) resolve(failed("missing-folder", -1));
+    else if (e.code === "ENOENT")
+      resolve(failed("missing-git", 127, "", "git not found"));
+    else reject(e);
+  });
 
-  let code = -1;
-  try {
-    code = await proc.exited;
-  } catch {
-    /* aborted */
-  }
+  child.on("exit", (exitCode: number | null) => {
+    pid = null;
+    code = exitCode ?? -1;
+    if (timedOut) finish();
+  });
+  // Fires once the process has exited AND both pipes are drained.
+  child.on("close", finish);
 
-  const cause =
-    controller.signal.aborted && code !== 0
-      ? "timeout"
-      : out.over
-        ? "truncated"
-        : code !== 0
-          ? "git"
-          : null;
-  return cause
-    ? failed(cause, code, out.text, err.text)
-    : { ok: true, code: 0, stdout: out.text, stderr: err.text };
+  if (stdin !== undefined) {
+    // Git may exit before reading everything (e.g. a rejecting hook); the exit
+    // code carries that failure, so a broken pipe here is not an error.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(stdin);
+  }
+  return promise;
 }
 
 // ---------------------------------------------------------------------------

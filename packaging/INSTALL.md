@@ -3,8 +3,8 @@
 The executable is self-contained: no Node.js, no Bun, no Electron, no libraries
 beyond glibc. One file, about 4 MB.
 
-Target machine the port was written for: Intel i7-7500U, 8 GB RAM, a spinning
-disk, EndeavourOS with KDE Plasma 6 on Wayland, x86-64.
+Target machine it was written for: Intel i7-7500U, 8 GB RAM, a spinning disk,
+EndeavourOS with KDE Plasma 6 on Wayland, x86-64.
 
 ## What you need
 
@@ -24,8 +24,8 @@ sudo pacman -S --needed kdialog               # optional: the native folder dial
 Unpack the release tarball and copy one file:
 
 ```sh
-tar -xzf git-client-scriptc-0.1.0-linux-x64.tar.gz
-cd git-client-scriptc-0.1.0-linux-x64
+tar -xzf git-client-0.1.0-linux-x64.tar.gz
+cd git-client-0.1.0-linux-x64
 
 # Optional but recommended: check the download
 sha256sum -c ../SHA256SUMS --ignore-missing
@@ -73,13 +73,13 @@ in `journalctl --user -u git-client.service`.
 ## What to expect on this machine
 
 Measured on the reference machine and in the comparison (see
-`comparison/detailed-report.md`):
+[`comparison/detailed-report.md`](../comparison/detailed-report.md)):
 
-- about 5.6 MiB resident while idle, versus 24.9 MiB for the Bun build
+- about 5.7 MiB resident while idle, versus 24.8 MiB for the Bun build it replaced
 - no CPU use while idle: the UI does not poll, and no request is in flight
-- the first page arrives in about 5 ms, and the executable starts in about 3 ms
+- the first page arrives in about 4 ms, and the executable starts in about 3 ms
 - Git does the work. On a 7200 rpm disk a `git status` of a 500-file repository
-  is dominated by the disk, not by either version of this program.
+  is dominated by the disk, not by this program.
 
 Because the disk is the bottleneck, two habits help more than any flag:
 

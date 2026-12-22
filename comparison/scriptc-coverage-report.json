@@ -4,7 +4,7 @@
   "scriptc": "0.6.0",
   "commands": {
     "original": "scriptc coverage src/server/index.ts --print=diagnostics   (on a copy of commit 9512fae)",
-    "port": "cd scriptc-port && npm run coverage"
+    "port": "bun run coverage"
   },
   "summary": {
     "original": {

@@ -20,4 +20,4 @@ What would change this: a ScriptC release that contains the pipelining fix (the 
 - [Detailed report](detailed-report.md)
 - [Test results](functional-test-results.md)
 - [How it was measured](benchmark-methodology.md)
-- [Installing on EndeavourOS](../scriptc-port/packaging/INSTALL.md)
+- [Installing on EndeavourOS](../packaging/INSTALL.md)

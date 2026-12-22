@@ -1,6 +1,6 @@
 # Functional test results
 
-Tested on 22 December 2026: the original (Bun 1.5.0) and the port in `scriptc-port/` (ScriptC 0.6.0), both with the bug fixes listed below and as the finished executables they would ship as — not development builds.
+Tested on 22 December 2026: the original (Bun 1.5.0) and the ScriptC build (0.6.0), both with the bug fixes listed below and as the finished executables they would ship as — not development builds. The Bun build has since been removed from the repository at the author's request; the measurements are from when both were here.
 
 **Both versions pass every test that applies to them.** Twenty-two cases test features only the port has (the exit protocol, the dashboard, trusted hosts, its caching, its request limits) and skip when the suite is pointed at the Bun executable; nothing fails.
 
@@ -135,22 +135,19 @@ Three more were only in the original: a JSON body of `null` and the path `/%00` 
 
 - **A real desktop.** Opening the browser and the native folder dialogs ran against stand-in `xdg-open`, `kdialog` and `zenity` programs.
 - **Real remote servers.** Clone, fetch, pull and push used local servers for http, https and git, and an `ssh` stand-in that runs the remote side on the same machine.
-- **Other systems.** Everything ran on one Debian 12 x64 virtual machine with Git 2.39.5, not on the EndeavourOS laptop the port targets.
+- **Other systems.** Everything ran on one Debian 12 x64 virtual machine with Git 2.39.5, not on the EndeavourOS laptop this build targets.
 - **Days of use.** The longest session was 40,000 mixed requests in one run; a week of daily use was not simulated.
 
 ## Run the tests
 
 ```sh
-cd scriptc-port
 bun install --frozen-lockfile
 bun run build
-bun test                    # the port: HTTP, security and lifecycle
-bun run test:unit           # unit tests in Node.js
-bun run test:dual           # unit tests in Node.js and native, compared
-bun run test:browser        # Chromium
-bun run test:original       # the same HTTP suite against the original; build it
-                            # first with `bun run build && bun run build:server`
-                            # in the repository root
+bun run test           # HTTP, security and lifecycle, against the executable
+bun run test:ui        # every React component rendered to HTML
+bun run test:unit      # unit tests in Node.js
+bun run test:dual      # the same unit tests in Node.js and as native code
+bun run test:browser   # Chromium
 ```
 
 Bun runs the build scripts and the tests; it is never the runtime of the server. The cases that measure memory over thousands of Git calls or a 300 MB file set their own two-minute timeout, because Bun ignores the one in `bunfig.toml`; everything else finishes inside the default five seconds.

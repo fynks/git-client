@@ -1,7 +1,8 @@
 // Backend folder picker. Browser directory pickers cannot reliably return
 // absolute paths, so we prefer the desktop-native dialogs and fall back to a
 // server-backed folder browser.
-import { spawn, type Subprocess } from "bun";
+import { spawn } from "node:child_process";
+import { which } from "./which.ts";
 
 export interface PickerResult {
   path?: string;
@@ -16,47 +17,44 @@ interface DialogOutcome {
   path?: string;
 }
 
-async function runDialog(args: string[]): Promise<DialogOutcome> {
-  // Probe for the binary first: Bun.spawn does not throw when it is missing, it
-  // just yields a process that exits nonzero, which would otherwise be mistaken
+function runDialog(command: string, args: string[]): Promise<DialogOutcome> {
+  // Probe for the binary first, so a missing dialog program is never mistaken
   // for a user cancellation.
-  const bin = Bun.which(args[0]);
-  if (!bin) return { found: false, cancelled: false };
-  let proc: Subprocess<"ignore", "pipe", "pipe">;
-  try {
-    proc = spawn([bin, ...args.slice(1)], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-  } catch {
-    return { found: false, cancelled: false };
-  }
-  const [out] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr as ReadableStream).text(),
-  ]);
-  const code = await proc.exited;
-  if (code === 0)
-    return { found: true, cancelled: false, path: out.trim() || undefined };
-  // Non-zero (e.g. kdialog/zenity exit 1 on cancel) means the user dismissed the
-  // dialog — stop here rather than falling through to the browser picker.
-  return { found: true, cancelled: true };
+  const bin = which(command);
+  if (!bin) return Promise.resolve({ found: false, cancelled: false });
+
+  const { promise, resolve } = Promise.withResolvers<DialogOutcome>();
+  const child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+  const chunks: Buffer[] = [];
+  child.stdout?.on("data", (chunk: Buffer) => {
+    chunks.push(chunk);
+  });
+  child.stderr?.resume(); // drained so a chatty toolkit cannot block the dialog
+  child.on("error", () => {
+    resolve({ found: false, cancelled: false });
+  });
+  child.on("close", (code: number | null) => {
+    const path = Buffer.concat(chunks).toString("utf8").trim();
+    // Non-zero (e.g. kdialog/zenity exit 1 on cancel) means the user dismissed
+    // the dialog — stop here rather than falling through to the browser picker.
+    resolve(
+      code === 0
+        ? { found: true, cancelled: false, path: path || undefined }
+        : { found: true, cancelled: true },
+    );
+  });
+  return promise;
 }
 
 export async function openFolderPicker(
   startPath: string,
 ): Promise<PickerResult> {
   // Prefer KDE's kdialog on Plasma.
-  const kd = await runDialog([
-    "kdialog",
-    "--getexistingdirectory",
-    startPath || "",
-  ]);
+  const kd = await runDialog("kdialog", ["--getexistingdirectory", startPath]);
   if (kd.found && kd.path) return { path: kd.path };
   if (kd.cancelled) return { cancelled: true };
 
-  const zt = await runDialog([
-    "zenity",
+  const zt = await runDialog("zenity", [
     "--file-selection",
     "--directory",
     "--filename",

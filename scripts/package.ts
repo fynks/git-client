@@ -11,16 +11,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
-import { CACHE, PORT_BINARY, RELEASE, ROOT } from "./paths.ts";
+import { CACHE, BINARY, RELEASE, ROOT } from "./paths.ts";
 
-const version = execFileSync(PORT_BINARY, ["--version"], {
+const version = execFileSync(BINARY, ["--version"], {
   encoding: "utf8",
 }).trim();
-const name = `git-client-scriptc-${version}-linux-x64`;
+const name = `git-client-${version}-linux-x64`;
 const staging = join(CACHE, "package", name);
 rmSync(staging, { recursive: true, force: true });
 mkdirSync(staging, { recursive: true });
-cpSync(PORT_BINARY, join(staging, basename(PORT_BINARY)));
+cpSync(BINARY, join(staging, basename(BINARY)));
 cpSync(join(ROOT, "packaging"), staging, { recursive: true });
 
 const archive = join(RELEASE, `${name}.tar.gz`);
@@ -35,7 +35,7 @@ execFileSync("tar", [
   join(staging, ".."),
   name,
 ]);
-const sums = [PORT_BINARY, archive].map(
+const sums = [BINARY, archive].map(
   (file) =>
     `${createHash("sha256").update(readFileSync(file)).digest("hex")}  ${basename(file)}\n`,
 );

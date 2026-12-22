@@ -9,7 +9,7 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
-import type { Preferences } from "../shared/types";
+import type { Preferences } from "../shared/types.ts";
 
 export const SCHEMA_VERSION = 1;
 

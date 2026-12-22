@@ -6,13 +6,13 @@ This describes how the numbers in `benchmark-results.json` and `detailed-report.
 
 Both programs are the optimized executables they would ship as. No development server or debug build was involved.
 
-|                      | Original                                         | Port                                                |
-| -------------------- | ------------------------------------------------ | --------------------------------------------------- |
-| Source               | commit `9512fae`, unchanged                      | `scriptc-port/`                                     |
-| Compiler             | Bun 1.5.0                                        | ScriptC 0.6.0, linked with zig 0.17.0               |
-| Build                | `bun run build && bun run build:server`          | `bun run build`                                     |
-| Options              | the project's own (`--compile --aot --minify …`) | `--optimization release --strip --node-islands=off` |
-| Executable (SHA-256) | `5ad5ec2ff6e4173d…`                              | `9ff5dd0c33f06516…`                                 |
+|                      | Original                                         | Port                                                    |
+| -------------------- | ------------------------------------------------ | ------------------------------------------------------- |
+| Source               | the Bun project at commit `9512fae`, unchanged   | the ScriptC project, since moved to the repository root |
+| Compiler             | Bun 1.5.0                                        | ScriptC 0.6.0, linked with zig 0.17.0                   |
+| Build                | `bun run build && bun run build:server`          | `bun run build`                                         |
+| Options              | the project's own (`--compile --aot --minify …`) | `--optimization release --strip --node-islands=off`     |
+| Executable (SHA-256) | `5ad5ec2ff6e4173d…`                              | `9ff5dd0c33f06516…`                                     |
 
 The checksums belong to the builds that were measured — the run of 22 December 2026, 11:41 to 11:58 UTC. Absolute request rates on this shared virtual machine move by tens of percent from one hour to the next; two runs an hour apart put the original's single-client rate at 20,068 and 14,074. Compare the two columns within a run, which is why the script alternates them, and read the percentages rather than the absolute figures when a result looks surprising.
 
@@ -25,12 +25,13 @@ The UI files inside both are byte for byte the same. Both used the same Git (2.3
 Build both executables, then:
 
 ```sh
-cd scriptc-port
 bun run benchmark                       # everything, about 15 minutes
 bun run benchmark -- --quick            # a short run, about 2 minutes
 bun run benchmark -- --only http,git,memory,shutdown   # some parts
 node benchmark/tables.ts                # print the results as tables
 ```
+
+The harness itself is not in the repository any more: it started and compared two executables, and it went with the Bun build it measured. It is in the git history together with the code it drove (`git show aa2219a~1:scriptc-port/benchmark/run.ts`); the results it produced are this folder's JSON.
 
 Close other programs first. Before each part, the script checks whether other programs are using the CPU, warns if so, and saves the reading as `otherLoad`. Measuring a cold start needs `sudo` without a password; without it, those rows are left out.
 

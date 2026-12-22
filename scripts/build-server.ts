@@ -2,7 +2,7 @@
 // Extra arguments go to `scriptc build`, e.g. `npm run build:server -- --optimization speed`.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, statSync } from "node:fs";
-import { ENTRY, PORT_BINARY, RELEASE, ROOT } from "./paths.ts";
+import { ENTRY, BINARY, RELEASE, ROOT } from "./paths.ts";
 import { patchRuntime } from "./runtime-patch.ts";
 import { scriptc, TARGET } from "./scriptc.ts";
 
@@ -18,7 +18,7 @@ const { status } = scriptc([
   "build",
   ENTRY,
   "--out",
-  PORT_BINARY,
+  BINARY,
   "--optimization",
   "release",
   "--strip",
@@ -30,7 +30,7 @@ const { status } = scriptc([
 if (status !== 0) process.exit(status ?? 1);
 
 const seconds = ((performance.now() - started) / 1000).toFixed(1);
-const version = execFileSync(PORT_BINARY, ["--version"], { encoding: "utf8" });
+const version = execFileSync(BINARY, ["--version"], { encoding: "utf8" });
 console.log(
-  `${PORT_BINARY.slice(ROOT.length + 1)} ${version.trim()}: ${statSync(PORT_BINARY).size} bytes for ${TARGET}, built in ${seconds} s`,
+  `${BINARY.slice(ROOT.length + 1)} ${version.trim()}: ${statSync(BINARY).size} bytes for ${TARGET}, built in ${seconds} s`,
 );

@@ -1,5 +1,4 @@
-// Hono app: API routes, authentication, and Git orchestration.
-import { Hono, type Context } from "hono";
+// API routes, authentication, and Git orchestration.
 import type {
   ApiError,
   ChangeKind,
@@ -7,7 +6,7 @@ import type {
   PullInfo,
   PushInfo,
   RepoStatus,
-} from "../shared/types";
+} from "../shared/types.ts";
 import {
   GitError,
   classifyGitError,
@@ -17,25 +16,35 @@ import {
   runGit,
   withRepoLock,
   type RunResult,
-} from "./git";
-import { parseStatus } from "./status-parser";
-import { getDiff } from "./diff";
+} from "./git.ts";
+import {
+  MAX_BODY_BYTES,
+  plainText,
+  Router,
+  SERVER_LIMITS,
+  type Context,
+  type Reply,
+} from "./http.ts";
+import { parseStatus } from "./status-parser.ts";
+import { getDiff } from "./diff.ts";
 import {
   COOKIE_NAME,
   CSP,
   buildCookie,
   generateToken,
-  isLocal,
-  originOk,
+  hostAccepted,
+  type HostPolicy,
+  originAccepted,
   parseCookies,
-} from "./security";
-import { readPreferences, writePreferences } from "./preferences";
-import { openFolderPicker } from "./folder-picker";
-import { serveUi } from "./static";
+} from "./security.ts";
+import { readPreferences, writePreferences } from "./preferences.ts";
+import { openFolderPicker } from "./folder-picker.ts";
+import { serveUi } from "./static.ts";
+import type { Presence } from "./lifecycle.ts";
 import { join } from "node:path";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { APP_VERSION } from "./version";
+import { APP_VERSION } from "./version.ts";
 
 export interface RepoMeta {
   repoPath: string;
@@ -58,8 +67,34 @@ export interface ServerContext {
   devMode: boolean;
   /** Listening on the loopback only: refuse requests for any other host name. */
   localOnly: boolean;
+  /** Further Host names to answer to, from `GIT_CLIENT_TRUSTED_HOSTS`. */
+  allowedHosts: ReadonlySet<string>;
+  /** The port actually bound, filled in once `listen` returns; 0 before. */
+  port: number;
+  /** `repoPath` as Git names it (the work-tree root), once known. Refreshes
+   *  use it instead of asking Git again: one process fewer per refresh. */
+  toplevel: string | null;
+  /** Which browser tabs have the app open; empty-and-idle means exit. */
+  presence: Presence;
+  /** Features this server has that the shared UI may use (see /api/health). */
+  features: readonly string[];
   /** Cached, rarely-changing repository metadata. Invalidated on open/close/clone/pull/fetch. */
   repoMeta: RepoMeta | null;
+}
+
+/** Resident memory of this process, from /proc/self/statm (4 KiB pages). */
+/** When this process started, for the dashboard's uptime. */
+const STARTED_AT = Date.now();
+
+function selfMemoryBytes(): number {
+  try {
+    const pages = Number(
+      readFileSync("/proc/self/statm", "utf8").split(" ")[1],
+    );
+    return pages * 4096;
+  } catch {
+    return 0;
+  }
 }
 
 function welcomeStatus(gitAvailable: boolean, error?: string): RepoStatus {
@@ -88,6 +123,19 @@ function openError(r: RunResult): string {
     : gitErrorFrom("Opening the repository", ["rev-parse"], r).message;
 }
 
+/** The changes Git reports for one path, without scanning the whole tree. */
+async function statusForPath(
+  repoPath: string,
+  path: string,
+): Promise<RepoStatus["files"]> {
+  const r = await runGit(
+    repoPath,
+    ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--", path],
+    { readOnly: true, timeoutMs: 15000, maxBytes: 1024 * 1024 },
+  );
+  return r.ok ? parseStatus(r.stdout).files : [];
+}
+
 async function computeStatus(ctx: ServerContext): Promise<RepoStatus> {
   const gitAvailable = await isGitAvailable();
   if (!gitAvailable) return welcomeStatus(false, "Git is not installed.");
@@ -95,16 +143,26 @@ async function computeStatus(ctx: ServerContext): Promise<RepoStatus> {
   const repoPath = ctx.repoPath;
   if (!repoPath) return welcomeStatus(true);
 
-  const top = await runGit(repoPath, ["rev-parse", "--show-toplevel"], {
-    readOnly: true,
-    timeoutMs: 5000,
-  });
-  if (!top.ok || !top.stdout.trim()) {
-    ctx.repoPath = null;
-    persistLastRepo(null);
-    return welcomeStatus(true, openError(top));
+  // The work-tree root is resolved once (on open, on clone, or on the first
+  // refresh after a launch) and cached: `git status` reports the same failures
+  // as `git rev-parse` for a folder that vanished, so a refresh needs no
+  // second process. That matters on a spinning disk, where every process means
+  // more seeks.
+  let repoRoot = ctx.toplevel;
+  if (!repoRoot) {
+    const top = await runGit(repoPath, ["rev-parse", "--show-toplevel"], {
+      readOnly: true,
+      timeoutMs: 5000,
+    });
+    if (!top.ok || !top.stdout.trim()) {
+      ctx.repoPath = null;
+      ctx.toplevel = null;
+      persistLastRepo(null);
+      return welcomeStatus(true, openError(top));
+    }
+    repoRoot = top.stdout.trim();
+    ctx.toplevel = repoRoot;
   }
-  const repoRoot = top.stdout.trim();
 
   // Status is always required. The remote list is independent of it and changes
   // rarely, so cache it (and the resolved default-branch) and run it alongside
@@ -129,6 +187,11 @@ async function computeStatus(ctx: ServerContext): Promise<RepoStatus> {
   // A truncated, timed-out or failed status must never be presented as a
   // complete (clean) working tree — fail explicitly instead.
   if (!statusRaw.ok) {
+    if (statusRaw.cause === "missing-folder") {
+      ctx.repoPath = null;
+      ctx.toplevel = null;
+      persistLastRepo(null);
+    }
     const msg =
       statusRaw.cause === "truncated"
         ? "The working tree has too many changes to display (status exceeded the output limit)."
@@ -136,7 +199,9 @@ async function computeStatus(ctx: ServerContext): Promise<RepoStatus> {
           ? "Reading the repository status timed out. Try refreshing."
           : statusRaw.cause === "missing-git"
             ? "Git is not installed."
-            : classifyGitError(["status"], statusRaw.stderr, statusRaw.code);
+            : statusRaw.cause === "missing-folder"
+              ? "The folder no longer exists."
+              : classifyGitError(["status"], statusRaw.stderr, statusRaw.code);
     return welcomeStatus(statusRaw.cause !== "missing-git", msg);
   }
 
@@ -298,6 +363,16 @@ async function doCommit(repoPath: string, message: string): Promise<void> {
     stdin: message,
     timeoutMs: 30000,
   });
+  // Git reports an empty index on stdout ("nothing to commit, working tree
+  // clean") and still exits 1; both streams are checked.
+  if (
+    !r.ok &&
+    r.cause === "git" &&
+    /nothing (added )?to commit|no changes added to commit|nothing staged/i.test(
+      `${r.stdout}\n${r.stderr}`,
+    )
+  )
+    throw new GitError("No changes are staged to commit.", "nothing_staged");
   ensureOk("Committing", ["commit"], r);
 }
 
@@ -414,17 +489,17 @@ async function doClone(url: string, destination: string): Promise<string> {
 
 // ---------------------------------------------------------------------------
 
-function apiJson(data: unknown, status = 200): Response {
-  const headers = new Headers({
+function apiJson(data: unknown, status = 200): Reply {
+  const headers = {
     "content-type": "application/json; charset=utf-8",
     "content-security-policy": "default-src 'none'",
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
-  });
-  return new Response(JSON.stringify(data), { status, headers });
+  };
+  return { status, headers, body: Buffer.from(JSON.stringify(data)) };
 }
 
-function apiError(message: string, status = 400, code?: string): Response {
+function apiError(message: string, status = 400, code?: string): Reply {
   const body: ApiError = { error: message, code };
   return apiJson(body, status);
 }
@@ -435,37 +510,46 @@ function requireAuth(c: Context, session: string, devMode: boolean): boolean {
   return cookies[COOKIE_NAME] === session;
 }
 
-export function buildApp(ctx: ServerContext): Hono {
-  const app = new Hono();
+export function buildApp(ctx: ServerContext): Router {
+  const app = new Router();
 
-  app.use("*", async (c, next) => {
-    if (ctx.localOnly && !isLocal(URL.parse(c.req.url)))
+  const policy = (): HostPolicy => ({
+    localOnly: ctx.localOnly,
+    allowedHosts: ctx.allowedHosts,
+  });
+
+  /** Every request must name a Host this server answers to, before any other
+   *  check runs: a name that the policy refuses can never reach the API, even
+   *  with a valid session (DNS rebinding). */
+  app.use((c) => {
+    if (ctx.devMode) return null; // --dev lifts the check, as it lifts the rest
+    if (!hostAccepted(c.req.url.hostname, policy()))
       return apiError(
         "Git Client only answers at 127.0.0.1 and localhost.",
         403,
         "bad_host",
       );
-    await next();
+    return null;
   });
 
-  const mutateGuard = (c: Context): Response | null => {
-    if (ctx.devMode) return null;
+  const mutateGuard = (c: Context): Reply | null => {
+    if (ctx.devMode) {
+      // Even the bypass counts as activity, so a preview does not exit.
+      ctx.presence.touch();
+      return null;
+    }
     if (!requireAuth(c, ctx.session, ctx.devMode))
       return apiError("Authentication required.", 401, "unauthorized");
-    // Mutations must carry a matching Origin; same-origin GETs may omit it.
+    // The page is still using the app: cancel any pending exit.
+    ctx.presence.touch();
+    // Mutations must carry an Origin this server answers as; same-origin GETs
+    // may omit it. The accepted origins come from the server's own
+    // configuration and the port it bound, never from the request.
     const isMutation = c.req.method !== "GET";
-    if (!originOk(c.req.raw, !isMutation))
+    const origin = c.req.header("origin");
+    if (!originAccepted(origin, policy(), ctx.port, !isMutation))
       return apiError("Cross-origin request rejected.", 403, "bad_origin");
     return null;
-  };
-
-  const readJson = async (c: Context): Promise<Record<string, unknown>> => {
-    try {
-      const body = (await c.req.json()) as Record<string, unknown> | null;
-      return body ?? {};
-    } catch {
-      return {};
-    }
   };
 
   /** Serialize a repository switch against outstanding mutations: wait for
@@ -481,12 +565,13 @@ export function buildApp(ctx: ServerContext): Hono {
       });
     }
     ctx.repoPath = next;
+    ctx.toplevel = null;
   };
 
   /** Authorize the request and snapshot the open repository path once. */
   const authorize = (
     c: Context,
-  ): { ok: true; repo: string } | { ok: false; response: Response } => {
+  ): { ok: true; repo: string } | { ok: false; response: Reply } => {
     const guard = mutateGuard(c);
     if (guard) return { ok: false, response: guard };
     const repo = ctx.repoPath;
@@ -502,7 +587,7 @@ export function buildApp(ctx: ServerContext): Hono {
   const locked = async (
     repo: string,
     fn: () => Promise<void>,
-  ): Promise<Response | null> => {
+  ): Promise<Reply | null> => {
     try {
       await withRepoLock(repo, fn);
     } catch (e) {
@@ -511,12 +596,12 @@ export function buildApp(ctx: ServerContext): Hono {
     return null;
   };
 
-  const freshStatus = async (): Promise<Response> =>
+  const freshStatus = async (): Promise<Reply> =>
     apiJson(await computeStatus(ctx));
 
   /** File path arguments shared by the stage/unstage routes. */
   const fileArgs = async (c: Context) => {
-    const body = await readJson(c);
+    const body = await c.req.json();
     return {
       path: typeof body.path === "string" ? body.path : "",
       oldPath: typeof body.oldPath === "string" ? body.oldPath : undefined,
@@ -529,7 +614,76 @@ export function buildApp(ctx: ServerContext): Hono {
       ok: true,
       version: APP_VERSION,
       git: { available: gitAvailable },
+      // What this backend can do that another one may not: the shared UI asks
+      // once per page and uses only what is listed (see src/ui/api.ts).
+      features: ctx.features,
     });
+  });
+
+  /** A page announced itself; the app is open in this tab. */
+  app.post("/api/hello", async (c) => {
+    const guard = mutateGuard(c);
+    if (guard) return guard;
+    const { client } = await c.req.json();
+    ctx.presence.hello(typeof client === "string" ? client : "");
+    return apiJson({ ok: true, tabs: ctx.presence.count() });
+  });
+
+  /** The page is going away (sent with navigator.sendBeacon on pagehide). */
+  app.post("/api/bye", async (c) => {
+    const guard = mutateGuard(c);
+    if (guard) return guard;
+    const { client } = await c.req.json();
+    ctx.presence.bye(typeof client === "string" ? client : "");
+    return apiJson({ ok: true, tabs: ctx.presence.count() });
+  });
+
+  /** The dashboard: what this process is, how long it has been up, what it is
+   *  using, and the limits it applies. Authenticated like everything else. */
+  app.get("/api/server", async (c) => {
+    const guard = mutateGuard(c);
+    if (guard) return guard;
+    return apiJson({
+      ok: true,
+      name: "Git Client",
+      version: APP_VERSION,
+      pid: process.pid,
+      port: ctx.port,
+      // Measured here rather than through process.uptime(), which ScriptC does
+      // not provide; one subtraction is all it is.
+      uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
+      // Resident set from /proc/self/statm: pages of 4 KiB on x86-64.
+      memoryKiB: Math.round(selfMemoryBytes() / 1024),
+      tabs: ctx.presence.count(),
+      repoPath: ctx.repoPath,
+      host: {
+        localOnly: ctx.localOnly,
+        trustedHosts: [...ctx.allowedHosts],
+        features: ctx.features,
+      },
+      limits: {
+        maxBodyBytes: MAX_BODY_BYTES,
+        maxHeaders: SERVER_LIMITS.maxHeadersCount,
+        headersTimeoutMs: SERVER_LIMITS.headersTimeout,
+        requestTimeoutMs: SERVER_LIMITS.requestTimeout,
+        keepAliveMs: SERVER_LIMITS.keepAliveTimeout,
+      },
+    });
+  });
+
+  /** Stop the server on purpose, from the page's dashboard. The reply goes out
+   *  first: the page needs to know that the stop was accepted, and the exit is
+   *  the same path a closed tab or a signal takes (lock removed, connections
+   *  drained). Refused on a backend whose presence cannot stop it. */
+  app.post("/api/shutdown", async (c) => {
+    const guard = mutateGuard(c);
+    if (guard) return guard;
+    if (!ctx.features.includes("shutdown"))
+      return apiError("This backend cannot be stopped from the page.", 409);
+    // 30 ms: by then the reply is on the wire and the socket is idle, which the
+    // exit path closes before it ends the process.
+    setTimeout(() => ctx.presence.stop("asked to stop from the page"), 30);
+    return apiJson({ ok: true, stopping: true });
   });
 
   app.get("/api/status", async (c) => {
@@ -541,16 +695,19 @@ export function buildApp(ctx: ServerContext): Hono {
   app.post("/api/open", async (c) => {
     const guard = mutateGuard(c);
     if (guard) return guard;
-    const body = await readJson(c);
+    const body = await c.req.json();
     const rawPath = typeof body.path === "string" ? body.path : "";
     if (!rawPath)
       return apiError("A repository path is required.", 422, "no_path");
-    if (!existsSync(rawPath))
-      return apiError("That path does not exist.", 422, "no_path");
+    // No `stat` first: Git reports a missing folder itself (spawning in it
+    // fails with ENOENT, which runGit names), so this is one syscall fewer and
+    // there is no window between the check and the use.
     const top = await runGit(rawPath, ["rev-parse", "--show-toplevel"], {
       readOnly: true,
       timeoutMs: 5000,
     });
+    if (!top.ok && top.cause === "missing-folder")
+      return apiError("That path does not exist.", 422, "no_path");
     if (!top.ok || !top.stdout.trim())
       return apiError(openError(top), 422, "not_repo");
     const repoRoot = top.stdout.trim();
@@ -594,21 +751,20 @@ export function buildApp(ctx: ServerContext): Hono {
   app.post("/api/commit", async (c) => {
     const a = authorize(c);
     if (!a.ok) return a.response;
-    const body = await readJson(c);
+    const body = await c.req.json();
     const message = typeof body.message === "string" ? body.message.trim() : "";
     if (!message)
       return apiError("Commit message cannot be empty.", 422, "empty_message");
-    const status = await computeStatus(ctx);
-    if (status.stagedCount === 0)
-      return apiError(
-        "No changes are staged to commit.",
-        422,
-        "nothing_staged",
+    // Git refuses an empty index by itself, so no status scan comes first: on
+    // a large repository that scan costs far more than the commit it guards.
+    const refused = await withRepoLock(a.repo, () => doCommit(a.repo, message))
+      .then(() => null)
+      .catch((error: unknown) =>
+        error instanceof GitError && error.code === "nothing_staged"
+          ? apiError("No changes are staged to commit.", 422, "nothing_staged")
+          : apiError((error as Error).message, 400),
       );
-    return (
-      (await locked(a.repo, () => doCommit(a.repo, message))) ??
-      (await freshStatus())
-    );
+    return refused ?? (await freshStatus());
   });
 
   app.post("/api/fetch", async (c) => {
@@ -672,7 +828,7 @@ export function buildApp(ctx: ServerContext): Hono {
   app.post("/api/clone", async (c) => {
     const guard = mutateGuard(c);
     if (guard) return guard;
-    const body = await readJson(c);
+    const body = await c.req.json();
     const url = typeof body.url === "string" ? body.url.trim() : "";
     const destination =
       typeof body.destination === "string" ? body.destination.trim() : "";
@@ -707,7 +863,7 @@ export function buildApp(ctx: ServerContext): Hono {
   app.post("/api/picker", async (c) => {
     const guard = mutateGuard(c);
     if (guard) return guard;
-    const body = await readJson(c);
+    const body = await c.req.json();
     const start =
       typeof body.startPath === "string" && body.startPath
         ? body.startPath
@@ -716,30 +872,30 @@ export function buildApp(ctx: ServerContext): Hono {
     return apiJson(result);
   });
 
-  app.get("/api/fs/list", (c) => {
+  app.get("/api/fs/list", async (c) => {
     const guard = mutateGuard(c);
     if (guard) return guard;
     const requested = c.req.query("path") ?? homedir();
-    if (!existsSync(requested))
-      return apiError("Path does not exist.", 404, "no_path");
-    let entries: { name: string; path: string; isDirectory: boolean }[] = [];
+    const entries: { name: string; path: string; isDirectory: boolean }[] = [];
     try {
-      const items = readdirSync(requested);
-      for (const name of items) {
-        try {
-          const full = join(requested, name);
-          const st = statSync(full);
-          if (st.isDirectory())
-            entries.push({ name, path: full, isDirectory: true });
-        } catch {
-          /* skip unreadable */
-        }
+      // One directory read answers everything: `withFileTypes` avoids a `stat`
+      // per entry, and the read itself reports a path that is not there, so no
+      // separate existence check is needed either.
+      for (const entry of readdirSync(requested, { withFileTypes: true })) {
+        if (entry.isDirectory())
+          entries.push({
+            name: entry.name,
+            path: join(requested, entry.name),
+            isDirectory: true,
+          });
       }
-      // Pin the collation locale so trimming Intl data to "en" (via
-      // --trim-locales en) can never fail on a non-English host locale.
-      entries.sort((a, b) => a.name.localeCompare(b.name, "en"));
-    } catch {
-      return apiError("Could not read the directory.", 500, "read_error");
+      // ScriptC only supports the one-argument form. It never reads the host
+      // locale; names sort as with "en", except that emoji come last.
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT"
+        ? apiError("Path does not exist.", 404, "no_path")
+        : apiError("Could not read the directory.", 500, "read_error");
     }
     return apiJson({ path: requested, entries });
   });
@@ -750,11 +906,14 @@ export function buildApp(ctx: ServerContext): Hono {
     const path = c.req.query("path") ?? "";
     const staged = c.req.query("staged") === "1";
     if (!path) return apiError("A file path is required.", 422, "no_path");
-    const status = await computeStatus(ctx);
-    const file = status.files.find(
-      (f) =>
-        f.path === path &&
-        (staged ? f.section === "staged" : f.section === "unstaged"),
+    // Only this path's change is needed, so the working tree is not scanned:
+    // `git status -- <path>` answers from the index entry and the file itself,
+    // which is what makes opening a diff on a large repository feel slow on a
+    // spinning disk. A path that is not listed falls back to "modified", as a
+    // full scan did.
+    const files = await statusForPath(a.repo, path);
+    const file = files.find((f) =>
+      staged ? f.section === "staged" : f.section === "unstaged",
     );
     const kind: ChangeKind | "untracked" = file ? file.kind : "modified";
     let diff: DiffResult;
@@ -767,19 +926,18 @@ export function buildApp(ctx: ServerContext): Hono {
   });
 
   // Root / UI handling + token exchange.
-  const serveRoot = async (pathname: string): Promise<Response> => {
+  const serveRoot = async (pathname: string): Promise<Reply> => {
     const resp = await serveUi(ctx.uiRoot, ctx.viteUrl, pathname);
-    if (!ctx.viteUrl) resp.headers.set("content-security-policy", CSP);
-    resp.headers.set("x-content-type-options", "nosniff");
-    resp.headers.set("referrer-policy", "no-referrer");
-    resp.headers.set("x-frame-options", "DENY");
+    if (!ctx.viteUrl) resp.headers["content-security-policy"] = CSP;
+    resp.headers["x-content-type-options"] = "nosniff";
+    resp.headers["referrer-policy"] = "no-referrer";
+    resp.headers["x-frame-options"] = "DENY";
     return resp;
   };
 
   app.get("*", async (c) => {
-    const req = c.req.raw;
-    const url = new URL(req.url);
-    const cookies = parseCookies(req.headers.get("cookie"));
+    const url = c.req.url;
+    const cookies = parseCookies(c.req.header("cookie") ?? null);
     const authed = cookies[COOKIE_NAME] === ctx.session;
     const token = url.searchParams.get("token") ?? "";
 
@@ -788,11 +946,14 @@ export function buildApp(ctx: ServerContext): Hono {
     // session preview and is never enabled by default.
     if (ctx.devMode) {
       const resp = await serveRoot(url.pathname);
-      resp.headers.append("Set-Cookie", buildCookie(ctx.session));
+      resp.headers["set-cookie"] = buildCookie(ctx.session);
       return resp;
     }
 
-    if (authed) return serveRoot(url.pathname);
+    if (authed) {
+      ctx.presence.touch();
+      return serveRoot(url.pathname);
+    }
 
     // First contact must carry the launcher token. Exchange it for a session
     // cookie (HttpOnly / SameSite=Strict) and then rotate the launcher token so
@@ -800,12 +961,12 @@ export function buildApp(ctx: ServerContext): Hono {
     // in a redirect or any response, so a local snooper cannot harvest it.
     if (token && token === ctx.token) {
       const resp = await serveRoot(url.pathname);
-      resp.headers.append("Set-Cookie", buildCookie(ctx.session));
+      resp.headers["set-cookie"] = buildCookie(ctx.session);
       ctx.token = generateToken();
       return resp;
     }
 
-    return c.text("Open Git Client from the launcher.", 401);
+    return plainText("Open Git Client from the launcher.", 401);
   });
 
   return app;

@@ -1,6 +1,6 @@
 // Drives a compiled Git Client executable over real HTTP, against real Git
 // repositories. The executable is a black box: set GIT_CLIENT_BIN to run the
-// same tests against another build, such as the original Bun one.
+// same tests against another build.
 import {
   execFileSync,
   spawn,
@@ -19,11 +19,11 @@ import { request, type IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { DiffResult, RepoStatus } from "../../src/shared/types.ts";
-import { PORT_BINARY } from "../scripts/paths.ts";
+import type { DiffResult, RepoStatus } from "../src/shared/types.ts";
+import { BINARY as BUILT } from "../scripts/paths.ts";
 
-export const BINARY = resolve(process.env.GIT_CLIENT_BIN ?? PORT_BINARY);
-/** False when the suite runs against another build (`npm run test:original`). */
+export const BINARY = resolve(process.env.GIT_CLIENT_BIN ?? BUILT);
+/** False when the suite is pointed at another build with GIT_CLIENT_BIN. */
 export const PORT_ONLY = process.env.GIT_CLIENT_BIN === undefined;
 if (!existsSync(BINARY))
   throw new Error(`${BINARY} does not exist. Run \`npm run build\` first.`);

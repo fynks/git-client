@@ -1,7 +1,6 @@
 // CLI entry point: token generation, single-instance lock, server bootstrap,
 // and system-browser launch.
-import { join } from "node:path";
-import { homedir } from "node:os";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -9,12 +8,17 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { APP_VERSION } from "./version";
-import { buildApp, type ServerContext } from "./app";
-import { generateToken, isLocal } from "./security";
-import { readPreferences } from "./preferences";
-import { embeddedUiRoot } from "./static";
-import { isGitAvailable } from "./git";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { buildApp, type ServerContext } from "./app.ts";
+import { isGitAvailable } from "./git.ts";
+import { listen } from "./http.ts";
+import { createPresence, EXIT_DEFAULTS, noPresence } from "./lifecycle.ts";
+import { readPreferences } from "./preferences.ts";
+import { generateToken, isLocalHostName, parseHostList } from "./security.ts";
+import { embeddedUiRoot } from "./ui-assets.ts";
+import { APP_VERSION } from "./version.ts";
+import { which } from "./which.ts";
 
 interface CliFlags {
   version: boolean;
@@ -71,9 +75,13 @@ function readRaw(): string | null {
 function parseLock(raw: string | null): LockData | null {
   if (raw == null) return null;
   try {
-    const data = JSON.parse(raw);
+    const data = JSON.parse(raw) as Partial<LockData>;
     if (typeof data.pid === "number" && typeof data.port === "number")
-      return data as LockData;
+      return {
+        pid: data.pid,
+        port: data.port,
+        instanceId: data.instanceId ?? "",
+      };
   } catch {
     /* corrupt lock */
   }
@@ -90,12 +98,9 @@ async function isInstanceAlive(lock: LockData): Promise<boolean> {
   if (lock.port === 0) return true;
   // Port must answer the public health endpoint.
   try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 800);
     const res = await fetch(`http://127.0.0.1:${lock.port}/api/health`, {
-      signal: ctrl.signal,
+      signal: AbortSignal.timeout(800),
     });
-    clearTimeout(t);
     return res.ok;
   } catch {
     return false;
@@ -177,29 +182,31 @@ function removeLock(): void {
 }
 
 async function openBrowser(url: string): Promise<void> {
-  const candidates = ["xdg-open", "kde-open", "kioclient exec"];
-  for (const cmd of candidates) {
-    const parts = cmd.split(" ");
-    // Bun.spawn does not throw when the binary is missing; it returns a process
-    // that exits with a nonzero code. Probe with Bun.which first.
-    const bin = Bun.which(parts[0]);
-    if (!bin) continue;
-    try {
-      const proc = Bun.spawn([bin, ...parts.slice(1), url], {
-        stdout: "ignore",
-        stderr: "ignore",
-      });
-      // A successful launch returns 0 (or keeps running); an immediate nonzero
-      // exit (e.g. no display) means this handler can't open it — try the next.
-      const code = await Promise.race([
-        proc.exited,
-        new Promise<number>((res) => setTimeout(() => res(-1), 1500)),
-      ]);
-      if (code === 0 || code === -1) return;
-    } catch {
-      /* try next */
-    }
+  const handlers = [["xdg-open"], ["kde-open"], ["kioclient", "exec"]];
+  for (const [command = "", ...args] of handlers) {
+    const bin = which(command);
+    if (bin && (await launch(bin, [...args, url]))) return;
   }
+}
+
+/** Start a URL handler. True when it exits with 0 or is still running after
+ *  1.5 s; an immediate nonzero exit (e.g. no display) means it cannot open the
+ *  URL and the next handler should be tried. */
+function launch(bin: string, args: string[]): Promise<boolean> {
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  const child = spawn(bin, args, { stdio: "ignore" });
+  const timer = setTimeout(() => {
+    resolve(true);
+  }, 1500);
+  child.on("error", () => {
+    clearTimeout(timer);
+    resolve(false);
+  });
+  child.on("exit", (code: number | null) => {
+    clearTimeout(timer);
+    resolve(code === 0);
+  });
+  return promise;
 }
 
 async function printHealth(): Promise<number> {
@@ -232,7 +239,7 @@ async function main(): Promise<number> {
   // Atomically claim the single-instance lock before booting the server: the
   // exclusive create guarantees only one of two simultaneous launches wins.
   const acquired = await acquireLock({
-    pid: process.pid ?? 0,
+    pid: process.pid,
     port: 0,
     instanceId,
   });
@@ -263,6 +270,10 @@ async function main(): Promise<number> {
   // Default to the loopback only. GIT_CLIENT_HOST=0.0.0.0 may be set to expose
   // the server behind a local reverse proxy / preview tunnel; never the default.
   const host = process.env.GIT_CLIENT_HOST || "127.0.0.1";
+  // Names the server answers to on purpose, for a reverse proxy or a preview
+  // tunnel: `GIT_CLIENT_TRUSTED_HOSTS=git.example,preview.example`. Loopback
+  // names are always answered; nothing is trusted by default.
+  const trustedHosts = parseHostList(process.env.GIT_CLIENT_TRUSTED_HOSTS);
   const prefs = readPreferences();
   const ctx: ServerContext = {
     token,
@@ -272,39 +283,72 @@ async function main(): Promise<number> {
     defaultRemote: "origin",
     repoPath: prefs.lastRepositoryPath ?? null,
     devMode,
-    localOnly: !devMode && isLocal(URL.parse(`http://${host}`)),
+    // A server bound to a loopback address can only be reached locally (or
+    // through DNS rebinding, which the Host check refuses). Binding anywhere
+    // else is an explicit decision, so the check then accepts other names.
+    localOnly: isLocalHostName(host),
+    allowedHosts: trustedHosts,
+    port: 0,
+    toplevel: null,
+    // Replaced below, once the server is listening and can be shut down.
+    presence: noPresence(),
+    features: [],
     repoMeta: null,
   };
+
+  // Exit when the last browser tab has closed, so a closed window leaves no
+  // process, lock file or port behind. The grace period covers a reload.
+  let shutDown = false;
+  const shutdown = (reason?: string): void => {
+    if (shutDown) return;
+    shutDown = true;
+    if (reason) console.log(`Git Client is exiting: ${reason}.`);
+    // Stop accepting, let in-flight answers finish, then end the rest. The
+    // close callback runs as soon as the last connection is gone — usually a
+    // few milliseconds, since the answer to the request that asked us to exit
+    // is the last thing on the wire — and 250 ms is the ceiling for a client
+    // that lingers.
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      server.closeAllConnections();
+      process.exit(0); // removes the lock through the "exit" handler
+    };
+    server.close(finish);
+    server.closeIdleConnections();
+    // A reply that was still being written a moment ago is on the wire; by the
+    // next turn its socket is idle, and this closes it.
+    setTimeout(() => server.closeIdleConnections(), 10).unref();
+    setTimeout(finish, 250).unref();
+  };
+  const presence = createPresence({ ...EXIT_DEFAULTS, onExit: shutdown });
+  ctx.presence = presence;
+  // What the shared UI may use: the page may say goodbye (exit-on-close), stop
+  // the server on purpose, and ask it about itself for its dashboard.
+  ctx.features = ["exit-on-close", "shutdown", "server-info"];
 
   const app = buildApp(ctx);
   const portArg = process.env.GIT_CLIENT_PORT
     ? Number.parseInt(process.env.GIT_CLIENT_PORT, 10)
     : 0;
-  const server = Bun.serve({
-    port: Number.isFinite(portArg) ? portArg : 0,
-    hostname: host,
-    fetch: app.fetch,
-  });
-  const port = server.port ?? 0;
+  const { server, port } = await listen(
+    app,
+    Number.isFinite(portArg) ? portArg : 0,
+    host,
+  );
+  // Mutating requests are checked against origins derived from this port.
+  ctx.port = port;
 
   // Publish the bound port into the lock we already own.
-  finalizeLock({ pid: process.pid ?? 0, port, instanceId });
+  finalizeLock({ pid: process.pid, port, instanceId });
 
   console.log(
     `Git Client is running at http://127.0.0.1:${port}/?token=${token}`,
   );
 
-  const shutdown = () => {
-    removeLock();
-    try {
-      server.stop(true);
-    } catch {
-      /* ignore */
-    }
-    process.exit(0);
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", () => shutdown());
+  process.on("SIGTERM", () => shutdown());
 
   if (args.openOnly || !args.noOpen) {
     void openBrowser(`http://127.0.0.1:${port}/?token=${token}`);
@@ -317,7 +361,8 @@ async function main(): Promise<number> {
 
 main()
   .then((code) => process.exit(code))
-  .catch((err) => {
-    process.stderr.write(`Fatal: ${err?.message ?? err}\n`);
+  .catch((err: unknown) => {
+    const message = Error.isError(err) ? err.message : String(err);
+    process.stderr.write(`Fatal: ${message}\n`);
     process.exit(1);
   });

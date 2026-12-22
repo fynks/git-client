@@ -1,19 +1,13 @@
 // Diff generation, binary detection, and size capping.
+import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { ensureOk, gitErrorFrom, runGit } from "./git";
-import type { ChangeKind, DiffResult } from "../shared/types";
+import { ensureOk, gitErrorFrom, runGit } from "./git.ts";
+import type { ChangeKind, DiffResult } from "../shared/types.ts";
 
 const MAX_BYTES = 2 * 1024 * 1024; // ~2 MB
 const MAX_LINES = 2000;
+const BINARY_SAMPLE_BYTES = 8192;
 const TRUNCATED_NOTE = `Diff truncated to the first ${MAX_LINES} lines (${fmtSize(MAX_BYTES)} cap). Open the file in an editor to see the rest.`;
-
-function hasNulBytes(buf: ArrayBuffer): boolean {
-  const bytes = new Uint8Array(buf);
-  for (let i = 0; i < bytes.length; i++) {
-    if (bytes[i] === 0) return true;
-  }
-  return false;
-}
 
 function countDiffStats(diff: string): { added: number; removed: number } {
   let added = 0;
@@ -37,16 +31,23 @@ function fmtSize(bytes: number): string {
   return `${bytes} B`;
 }
 
-async function isUntrackedBinary(
+/** A NUL byte in the first 8 KB marks a file as binary, as Git does. */
+function isUntrackedBinary(
   repoPath: string,
   filePath: string,
-): Promise<{ binary: boolean; size: number }> {
+): { binary: boolean; size: number } {
   try {
-    const f = Bun.file(join(repoPath, filePath));
-    const size = f.size ?? 0;
-    if (size === 0) return { binary: false, size };
-    const sample = await f.slice(0, Math.min(8192, size)).arrayBuffer();
-    return { binary: hasNulBytes(sample), size };
+    const path = join(repoPath, filePath);
+    const st = statSync(path);
+    if (!st.isFile() || st.size === 0) return { binary: false, size: 0 };
+    const sample = Buffer.alloc(Math.min(BINARY_SAMPLE_BYTES, st.size));
+    const fd = openSync(path, "r");
+    try {
+      const read = readSync(fd, sample, 0, sample.length, 0);
+      return { binary: sample.subarray(0, read).includes(0), size: st.size };
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return { binary: false, size: 0 };
   }
@@ -72,7 +73,7 @@ export async function getDiff(
   };
 
   if (kind === "untracked") {
-    const { binary, size } = await isUntrackedBinary(repoPath, filePath);
+    const { binary, size } = isUntrackedBinary(repoPath, filePath);
     if (binary) return { ...base, isBinary: true };
     if (size > MAX_BYTES)
       return {
