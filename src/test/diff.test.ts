@@ -82,7 +82,9 @@ describe("getDiff - capping and binary detection", () => {
       const d = await getDiff(dir, "fresh.txt", false, "untracked");
       expect(d.truncated).toBe(true);
       expect(d.truncatedNote).toBeTruthy();
-      expect(d.diff.split("\n").length).toBeLessThanOrEqual(2100);
+      // Exactly the 2000 lines that the note promises.
+      expect(d.diff.split("\n").length).toBe(2001);
+      expect(d.diff).toEndWith("\n");
     } finally {
       cleanup(dir);
     }

@@ -76,6 +76,7 @@ export function makeCtx(repoPath: string | null = null): ServerContext {
     defaultRemote: "origin",
     repoPath,
     devMode: false,
+    localOnly: true,
     repoMeta: null,
   };
 }

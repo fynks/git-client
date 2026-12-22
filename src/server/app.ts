@@ -12,6 +12,7 @@ import {
   GitError,
   classifyGitError,
   ensureOk,
+  gitErrorFrom,
   isGitAvailable,
   runGit,
   withRepoLock,
@@ -24,6 +25,7 @@ import {
   CSP,
   buildCookie,
   generateToken,
+  isLocal,
   originOk,
   parseCookies,
 } from "./security";
@@ -54,6 +56,8 @@ export interface ServerContext {
   repoPath: string | null;
   /** Development/preview mode: skip auth + origin checks (never the default). */
   devMode: boolean;
+  /** Listening on the loopback only: refuse requests for any other host name. */
+  localOnly: boolean;
   /** Cached, rarely-changing repository metadata. Invalidated on open/close/clone/pull/fetch. */
   repoMeta: RepoMeta | null;
 }
@@ -73,7 +77,15 @@ function welcomeStatus(gitAvailable: boolean, error?: string): RepoStatus {
     defaultRemote: "origin",
     push: { allowed: false, reason: "No repository is open." },
     pull: { allowed: false, reason: "No repository is open." },
+    home: homedir(),
   };
+}
+
+/** Why git does not accept a folder as a repository. */
+function openError(r: RunResult): string {
+  return r.ok
+    ? "Not a Git repository."
+    : gitErrorFrom("Opening the repository", ["rev-parse"], r).message;
 }
 
 async function computeStatus(ctx: ServerContext): Promise<RepoStatus> {
@@ -90,16 +102,19 @@ async function computeStatus(ctx: ServerContext): Promise<RepoStatus> {
   if (!top.ok || !top.stdout.trim()) {
     ctx.repoPath = null;
     persistLastRepo(null);
-    return welcomeStatus(true, "Not a Git repository.");
+    return welcomeStatus(true, openError(top));
   }
   const repoRoot = top.stdout.trim();
 
   // Status is always required. The remote list is independent of it and changes
   // rarely, so cache it (and the resolved default-branch) and run it alongside
   // status only on a cache miss. This drops a normal refresh from 4 git
-  // processes to 1-2.
+  // processes to 1-2. "No remotes" is not cached: fetching is off then, so
+  // nothing would ever notice a remote that is added in a terminal.
   const cached =
-    ctx.repoMeta && ctx.repoMeta.repoPath === repoRoot ? ctx.repoMeta : null;
+    ctx.repoMeta?.repoPath === repoRoot && ctx.repoMeta.remotes.length > 0
+      ? ctx.repoMeta
+      : null;
 
   const statusTask = runGit(
     repoRoot,
@@ -261,8 +276,17 @@ async function doUnstage(
   path: string,
   oldPath?: string,
 ): Promise<void> {
-  // `git restore` exists since git 2.23; the README requires git >= 2.30.
-  const args = ["restore", "--staged", "--"];
+  // Before the first commit there is no HEAD to restore from; unstaging then
+  // means taking the file out of the index. (`git restore` exists since git
+  // 2.23; the README requires git >= 2.30.)
+  const head = await runGit(
+    repoPath,
+    ["rev-parse", "--verify", "--quiet", "HEAD"],
+    { readOnly: true, timeoutMs: 5000 },
+  );
+  const args = head.ok
+    ? ["restore", "--staged", "--"]
+    : ["rm", "--cached", "--force", "--quiet", "--"];
   if (oldPath) args.push(oldPath);
   args.push(path);
   const r = await runGit(repoPath, args, { timeoutMs: 30000 });
@@ -342,7 +366,9 @@ async function doPull(repoPath: string, remote: string): Promise<void> {
   if (
     !r.ok &&
     r.cause === "git" &&
-    /non-fast-forward|rejected|diverg|fetch first/i.test(r.stderr)
+    /not possible to fast-forward|non-fast-forward|rejected|diverg|fetch first/i.test(
+      r.stderr,
+    )
   ) {
     throw new GitError(
       "Pull rejected: your branch has diverged from the remote.",
@@ -412,6 +438,16 @@ function requireAuth(c: Context, session: string, devMode: boolean): boolean {
 export function buildApp(ctx: ServerContext): Hono {
   const app = new Hono();
 
+  app.use("*", async (c, next) => {
+    if (ctx.localOnly && !isLocal(URL.parse(c.req.url)))
+      return apiError(
+        "Git Client only answers at 127.0.0.1 and localhost.",
+        403,
+        "bad_host",
+      );
+    await next();
+  });
+
   const mutateGuard = (c: Context): Response | null => {
     if (ctx.devMode) return null;
     if (!requireAuth(c, ctx.session, ctx.devMode))
@@ -425,7 +461,8 @@ export function buildApp(ctx: ServerContext): Hono {
 
   const readJson = async (c: Context): Promise<Record<string, unknown>> => {
     try {
-      return (await c.req.json()) as Record<string, unknown>;
+      const body = (await c.req.json()) as Record<string, unknown> | null;
+      return body ?? {};
     } catch {
       return {};
     }
@@ -515,7 +552,7 @@ export function buildApp(ctx: ServerContext): Hono {
       timeoutMs: 5000,
     });
     if (!top.ok || !top.stdout.trim())
-      return apiError("Not a Git repository.", 422, "not_repo");
+      return apiError(openError(top), 422, "not_repo");
     const repoRoot = top.stdout.trim();
     await switchRepo(repoRoot);
     persistLastRepo(repoRoot);

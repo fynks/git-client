@@ -48,6 +48,15 @@ export const CSP = [
   "frame-ancestors 'none'",
 ].join("; ");
 
+/**
+ * Whether a URL names this machine. A server that only listens locally cannot
+ * be reached under any other name, except through a foreign site whose DNS
+ * points here (DNS rebinding). Null stands for a malformed Host header.
+ */
+export function isLocal(url: URL | null): boolean {
+  return ["127.0.0.1", "localhost", "[::1]"].includes(url?.hostname ?? "");
+}
+
 /** Expected origin for this server (http://127.0.0.1:<port>). */
 export function expectedOrigin(request: Request): string {
   return new URL(request.url).origin;

@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { APP_VERSION } from "./version";
 import { buildApp, type ServerContext } from "./app";
-import { generateToken } from "./security";
+import { generateToken, isLocal } from "./security";
 import { readPreferences } from "./preferences";
 import { embeddedUiRoot } from "./static";
 import { isGitAvailable } from "./git";
@@ -252,12 +252,17 @@ async function main(): Promise<number> {
     );
     return 1;
   }
+  process.on("exit", removeLock);
+
   const devMode = args.dev || process.env.GIT_CLIENT_DEV === "1";
   if (devMode) {
     console.warn(
       "WARNING: dev mode is on — authentication and origin checks are disabled.",
     );
   }
+  // Default to the loopback only. GIT_CLIENT_HOST=0.0.0.0 may be set to expose
+  // the server behind a local reverse proxy / preview tunnel; never the default.
+  const host = process.env.GIT_CLIENT_HOST || "127.0.0.1";
   const prefs = readPreferences();
   const ctx: ServerContext = {
     token,
@@ -267,13 +272,11 @@ async function main(): Promise<number> {
     defaultRemote: "origin",
     repoPath: prefs.lastRepositoryPath ?? null,
     devMode,
+    localOnly: !devMode && isLocal(URL.parse(`http://${host}`)),
     repoMeta: null,
   };
 
   const app = buildApp(ctx);
-  // Default to the loopback only. GIT_CLIENT_HOST=0.0.0.0 may be set to expose
-  // the server behind a local reverse proxy / preview tunnel; never the default.
-  const host = process.env.GIT_CLIENT_HOST || "127.0.0.1";
   const portArg = process.env.GIT_CLIENT_PORT
     ? Number.parseInt(process.env.GIT_CLIENT_PORT, 10)
     : 0;
@@ -302,7 +305,6 @@ async function main(): Promise<number> {
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
-  process.on("exit", removeLock);
 
   if (args.openOnly || !args.noOpen) {
     void openBrowser(`http://127.0.0.1:${port}/?token=${token}`);

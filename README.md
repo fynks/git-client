@@ -52,19 +52,23 @@ that token exchanges it for an `HttpOnly`, `SameSite=Strict` session cookie and
 then the launcher token is rotated, so the URL cannot be replayed from browser
 history. The token is never placed in a redirect or any response.
 
-- Every `/api/*` call requires the session cookie.
+- Every `/api/*` call requires the session cookie, except `/api/health`, which
+  only reports the version and whether Git is available.
 - Unauthenticated requests without a valid token are refused (401).
 - Mutating requests require a matching `Origin` header (same-origin); a missing
   `Origin` on a mutation is rejected.
+- Requests for any other host name than `127.0.0.1` or `localhost` are refused,
+  unless `GIT_CLIENT_HOST` makes the server listen on another address.
 - A strict `Content-Security-Policy` is applied to served UI.
 - Path traversal in asset/fs requests is rejected.
 - `GIT_TERMINAL_PROMPT=0` prevents the backend from hanging on credentials.
 
 ### Development / preview mode
 
-`--dev` (alias `--no-auth`) disables authentication and origin checks. It exists
-**only** so the UI can be exercised behind a preview proxy that cannot carry the
-launcher token; it is never enabled by default and prints a warning at startup.
+`--dev` (alias `--no-auth`) disables authentication and the origin and host name
+checks. It exists **only** so the UI can be exercised behind a preview proxy that
+cannot carry the launcher token; it is never enabled by default and prints a
+warning at startup.
 Never run it on an untrusted network.
 
 ## Requirements

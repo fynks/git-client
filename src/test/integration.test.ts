@@ -2,7 +2,8 @@
 // commit, push-guard, push, pull, clone) against a real Git repository using
 // the in-process Hono app. These exercise the real git CLI via Bun.spawn.
 import { describe, expect, it } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type ServerContext } from "../server/app";
 import { runGit } from "../server/git";
@@ -57,6 +58,27 @@ describe("auth + origin guard", () => {
     });
     const res = await c.post("/api/close", {});
     expect(res.status).toBe(403);
+  });
+
+  it("refuses requests for a foreign host name, unless exposed on purpose", async () => {
+    const ctx = makeCtx();
+    const get = (host: string) =>
+      buildApp(ctx).fetch(
+        new Request(`http://${host}/api/status`, {
+          headers: { cookie: `git_client_session=${ctx.session}` },
+        }),
+      );
+    for (const host of ["127.0.0.1:1", "localhost:1", "[::1]:1"])
+      expect((await get(host)).status).toBe(200);
+    for (const host of ["evil.example:1", "127.0.0.1.evil.example"])
+      expect((await get(host)).status).toBe(403);
+    ctx.localOnly = false;
+    expect((await get("proxy.example")).status).toBe(200);
+  });
+
+  it("treats a JSON body of null as empty", async () => {
+    const r = await client(makeCtx()).post("/api/open", null);
+    expect(r.status).toBe(422);
   });
 });
 
@@ -189,6 +211,51 @@ describe("stage / unstage / commit", () => {
     expect(ns.stdout).toContain("a.txt");
     expect(ns.stdout).toContain("b.txt");
     cleanup(repo);
+  });
+});
+
+describe("repositories in unusual states", () => {
+  it("unstages a file before the first commit", async () => {
+    const repo = tmpDir("gc-unborn-");
+    await initRepo(repo);
+    writeFileSync(join(repo, "a.txt"), "v1\n");
+    const c = client(makeCtx());
+    await openRepo(c, repo);
+    await c.post("/api/stage", { path: "a.txt" });
+    writeFileSync(join(repo, "a.txt"), "v2\n");
+    const r = await c.post("/api/unstage", { path: "a.txt" });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ stagedCount: 0, unstagedCount: 1 });
+    expect(readFileSync(join(repo, "a.txt"), "utf8")).toBe("v2\n");
+    cleanup(repo);
+  });
+
+  it("notices a remote that is added while the repository is open", async () => {
+    const repo = tmpDir("gc-late-remote-");
+    await initRepo(repo);
+    const c = client(makeCtx());
+    await openRepo(c, repo);
+    await git(repo, ["remote", "add", "origin", "/nowhere"]);
+    const status = await (await c.get("/api/status")).json();
+    expect(status).toMatchObject({ remotes: ["origin"] });
+  });
+
+  it("says that the folder of an open repository is gone", async () => {
+    const repo = tmpDir("gc-gone-");
+    await initRepo(repo);
+    const c = client(makeCtx());
+    await openRepo(c, repo);
+    cleanup(repo);
+    const gone = { error: "The folder no longer exists." };
+    const stage = await c.post("/api/stage", { path: "a.txt" });
+    expect(await stage.json()).toMatchObject(gone);
+    const status = await c.get("/api/status");
+    expect(await status.json()).toMatchObject({ open: false, ...gone });
+  });
+
+  it("reports the home folder while no repository is open", async () => {
+    const status = await (await client(makeCtx()).get("/api/status")).json();
+    expect(status).toMatchObject({ open: false, home: homedir() });
   });
 });
 
@@ -361,6 +428,14 @@ describe("pull --ff-only", () => {
       timeoutMs: 5000,
     });
     expect(has.stdout.trim()).toBe("b.txt");
+
+    // Both sides move on: no fast-forward is possible any more.
+    await commitFile(other, "c.txt", "theirs\n");
+    await git(other, ["push", "-q", "origin", "main"]);
+    await commitFile(repo, "d.txt", "ours\n");
+    const diverged = await c.post("/api/pull", {});
+    expect(diverged.status).toBe(400);
+    expect((await diverged.json()).error).toContain("diverged");
     cleanup(repo);
     cleanup(other);
     cleanup(remote);
@@ -395,6 +470,14 @@ describe("clone", () => {
       timeoutMs: 5000,
     });
     expect(ls.stdout).toContain("x.txt");
+
+    // A failure names the reason, not the progress line before it.
+    const failed = await c.post("/api/clone", {
+      url: `file://${remote}/missing.git`,
+      destination: `${dest}-2`,
+    });
+    expect(failed.status).toBe(400);
+    expect((await failed.json()).error).toContain("fatal: ");
     cleanup(remote);
     cleanup(src);
     cleanup(dest);

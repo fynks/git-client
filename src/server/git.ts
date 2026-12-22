@@ -1,6 +1,7 @@
 // Low-level git command execution via Bun.spawn.
 // Never build a shell command string; always pass argument arrays.
 import { spawn, type Subprocess } from "bun";
+import { existsSync, readFileSync } from "node:fs";
 
 /**
  * Result of a git invocation as a discriminated union: branch on `ok`, and on
@@ -14,9 +15,12 @@ export type RunResult = { stdout: string; stderr: string } & (
   | {
       ok: false;
       code: number;
-      cause: "git" | "timeout" | "truncated" | "missing-git";
+      cause: FailureCause;
     }
 );
+
+type FailureCause =
+  "git" | "timeout" | "truncated" | "missing-git" | "missing-folder";
 
 export type FailedRun = Extract<RunResult, { ok: false }>;
 
@@ -87,6 +91,8 @@ interface DrainOpts {
   maxLines: number;
   /** Invoked once when a budget is exceeded. */
   onOver: () => void;
+  /** Ends the reading, even if another process still holds the pipe open. */
+  signal: AbortSignal;
 }
 
 async function drain(
@@ -94,6 +100,7 @@ async function drain(
   opts: DrainOpts,
 ): Promise<{ text: string; over: boolean }> {
   const reader = stream.getReader();
+  opts.signal.addEventListener("abort", () => void reader.cancel());
   const decoder = new TextDecoder();
   let text = "";
   let bytes = 0;
@@ -105,18 +112,21 @@ async function drain(
       if (done) break;
       if (!value?.byteLength) continue;
       if (over) continue; // keep draining, but stop buffering
-      bytes += value.byteLength;
+      // Keep what still fits, so the cut is at the budget and not wherever the
+      // output happened to be split into chunks.
+      let end = value.length;
+      if (opts.maxBytes) end = Math.min(end, opts.maxBytes - bytes);
       if (opts.maxLines)
-        for (let i = 0; i < value.length; i++) if (value[i] === 10) lines++;
-      if (
-        (opts.maxBytes && bytes > opts.maxBytes) ||
-        (opts.maxLines && lines > opts.maxLines)
-      ) {
+        for (let i = 0; i < end; i++) {
+          if (lines === opts.maxLines) end = i;
+          else if (value[i] === 10) lines++;
+        }
+      bytes += end;
+      text += decoder.decode(value.subarray(0, end), { stream: true });
+      if (end < value.length) {
         over = true;
         opts.onOver();
-        continue;
       }
-      text += decoder.decode(value, { stream: true });
     }
     if (!over) text += decoder.decode();
   } catch {
@@ -132,6 +142,26 @@ function spawnFailed(err: unknown): boolean {
 }
 
 /**
+ * Kill a process and everything it started. Git talks to a remote through
+ * helpers (git-remote-https, ssh); when only git is killed, they live on and
+ * keep its pipes open, so the operation would never end.
+ */
+function killTree(pid: number): void {
+  let children = "";
+  try {
+    children = readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8");
+  } catch {
+    /* already gone */
+  }
+  for (const child of children.split(" ")) if (child) killTree(Number(child));
+  try {
+    process.kill(pid);
+  } catch {
+    /* already gone */
+  }
+}
+
+/**
  * Run git with `--literal-pathspecs` (path arguments are exact filenames —
  * glob characters in a name can never match other files) and drain stdout and
  * stderr concurrently. Optional `maxBytes`/`maxLines` cap stdout: the process
@@ -143,18 +173,13 @@ export async function runGit(
   opts: RunOptions = {},
 ): Promise<RunResult> {
   const failed = (
-    cause: "git" | "timeout" | "truncated" | "missing-git",
+    cause: FailureCause,
     code: number,
     stdout = "",
     stderr = "",
   ): RunResult => ({ ok: false, cause, code, stdout, stderr });
 
   if (!GIT_BIN) return failed("missing-git", 127, "", "git not found");
-
-  const controller = new AbortController();
-  const timer = opts.timeoutMs
-    ? setTimeout(() => controller.abort(), opts.timeoutMs)
-    : undefined;
 
   let proc: Subprocess<"ignore" | Uint8Array, "pipe", "pipe">;
   try {
@@ -165,14 +190,25 @@ export async function runGit(
       stderr: "pipe",
       stdin:
         opts.stdin != null ? new TextEncoder().encode(opts.stdin) : "ignore",
-      signal: controller.signal,
     });
   } catch (err) {
-    if (timer) clearTimeout(timer);
+    // A missing working directory is an ENOENT too.
+    if (!existsSync(cwd)) return failed("missing-folder", -1);
     if (spawnFailed(err))
       return failed("missing-git", 127, "", "git not found");
     throw err;
   }
+
+  const stop = () => {
+    if (proc.exitCode === null && proc.signalCode === null) killTree(proc.pid);
+  };
+  const controller = new AbortController();
+  const timer = opts.timeoutMs
+    ? setTimeout(() => {
+        stop();
+        controller.abort();
+      }, opts.timeoutMs)
+    : undefined;
 
   let out = { text: "", over: false };
   let err = { text: "", over: false };
@@ -181,18 +217,14 @@ export async function runGit(
       drain(proc.stdout, {
         maxBytes: opts.maxBytes ?? 0,
         maxLines: opts.maxLines ?? 0,
-        onOver: () => {
-          try {
-            proc.kill();
-          } catch {
-            /* already gone */
-          }
-        },
+        onOver: stop,
+        signal: controller.signal,
       }),
       drain(proc.stderr, {
         maxBytes: STDERR_CAP_BYTES,
         maxLines: 0,
         onOver: () => {},
+        signal: controller.signal,
       }),
     ]);
   } finally {
@@ -232,6 +264,8 @@ export function gitErrorFrom(
   switch (r.cause) {
     case "missing-git":
       return new GitError("Git is not installed.", "git_missing");
+    case "missing-folder":
+      return new GitError("The folder no longer exists.", "no_folder");
     case "timeout":
       return new GitError(`${label} timed out.`, "timeout");
     case "truncated":
@@ -285,6 +319,10 @@ export class GitError extends Error {
   }
 }
 
+/** Lines in which git says what it is doing, not what went wrong. */
+const PROGRESS_LINE =
+  /^(Cloning into |From |To |Receiving |Resolving |Updating |warning: |hint: |remote: (Enumerating|Counting|Compressing|Total) )|^ [^!] /;
+
 /** Classify common git failures into concise, user-facing messages. */
 export function classifyGitError(
   args: string[],
@@ -296,7 +334,13 @@ export function classifyGitError(
 
   if (code === 127 || s.includes("git not found"))
     return "Git is not installed.";
-  if (s.includes("not a git repository")) return "Not a Git repository.";
+  if (
+    s.includes("not a git repository") ||
+    s.includes("must be run in a work tree")
+  )
+    return "Not a Git repository.";
+  if (s.includes("dubious ownership") || s.includes("unsafe repository"))
+    return "Git refuses this folder because another user owns it (see Git's safe.directory setting).";
   if (
     s.includes("authentication failed") ||
     s.includes("could not read username") ||
@@ -314,6 +358,7 @@ export function classifyGitError(
     s.includes("could not resolve host") ||
     s.includes("connection timed out") ||
     s.includes("unable to access") ||
+    s.includes("unable to connect") ||
     s.includes("network is unreachable") ||
     s.includes("failed to connect")
   )
@@ -329,5 +374,7 @@ export function classifyGitError(
   if (head === "pull" && s.includes("you have unstaged changes"))
     return "Cannot pull while uncommitted changes exist.";
   if (s.includes("already up to date")) return "Already up to date.";
-  return `Git operation failed (${head || "git"}): ${stderr.trim().split("\n")[0] || "unknown error"}`;
+  const lines = stderr.split(/[\r\n]+/).filter((line) => line.trim());
+  const reason = lines.find((line) => !PROGRESS_LINE.test(line)) ?? lines[0];
+  return `Git operation failed (${head || "git"}): ${reason?.trim() ?? "unknown error"}`;
 }
