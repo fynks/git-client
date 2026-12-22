@@ -119,6 +119,10 @@ static void scr_http_conn_pump(struct ScrHttpConn *conn);
 }
 `,
   },
+  {
+    find: `static ScrError *scr_http_req_abort_error(ScrHttpReq *r) {`,
+    replace: `static ScrError *scr_http_req_abort_error(const ScrHttpReq *r) {`,
+  },
 ];
 
 export interface RuntimePatchReport {
