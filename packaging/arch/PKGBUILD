@@ -56,6 +56,8 @@ package() {
   # default; the server stays up until the service is stopped.
   install -Dm644 "$top/packaging/git-client.service" \
     "$pkgdir/usr/lib/systemd/user/git-client.service"
+  sed -i 's|%h/.local/bin/git-client|/usr/bin/git-client|' \
+    "$pkgdir/usr/lib/systemd/user/git-client.service"
 
   install -Dm644 "$top/packaging/INSTALL.md" \
     "$pkgdir/usr/share/doc/$pkgname/INSTALL.md"

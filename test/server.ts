@@ -1,7 +1,7 @@
 // The executable as a black box: real HTTP against real repositories. Every
 // claim about state is checked against what Git itself reports.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "bun:test";
 import {
@@ -439,5 +439,45 @@ describe("lifecycle", () => {
     const code = await new Promise((done) => second.child.on("close", done));
     assert.equal(code, 0);
     assert.equal((await server.api("GET", "/api/status")).http, 200);
+  });
+
+  test("a second launch signs in a browser that lost its cookie", async () => {
+    const home = tempDir().path;
+    const opened = join(home, "opened-url");
+    const PATH = fakeBin(join(home, "bin"), {
+      "xdg-open": `printf %s "$1" > '${opened}'`,
+    });
+    /** Launch again, and return the path the browser was sent to. */
+    const relaunch = async (): Promise<string> => {
+      const { child } = spawnServer({ home, open: true, env: { PATH } });
+      assert.equal(await new Promise((done) => child.on("close", done)), 0);
+      const url = readFileSync(opened, "utf8");
+      assert.ok(url.startsWith(`${server.origin}/?token=`), url);
+      return url.slice(server.origin.length);
+    };
+    await using server = await Server.start({ home });
+    // The token of the first launch is spent; the lock holds its successor.
+    const first = await relaunch();
+    assert.notEqual(first, `/?token=${server.token}`);
+    const restored = await server.request("GET", first, { cookie: null });
+    assert.equal(restored.status, 200);
+    assert.equal(
+      restored.headers["set-cookie"]?.[0]?.split(";")[0],
+      server.cookie,
+      "the same session, so tabs that are still open keep working",
+    );
+    // The token in the lock is a way in, so only its owner may read it.
+    const lock = join(home, "git-client.lock");
+    assert.equal(statSync(lock).mode & 0o777, 0o600);
+
+    // A browser that is still signed in spends the token too.
+    const second = await relaunch();
+    assert.notEqual(second, first);
+    assert.equal((await server.request("GET", second)).status, 200);
+    for (const spent of [first, second])
+      assert.equal(
+        (await server.request("GET", spent, { cookie: null })).status,
+        401,
+      );
   });
 });

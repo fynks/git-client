@@ -11,15 +11,20 @@ PartOf=graphical-session.target
 Type=simple
 # Point this at wherever you install the AOT binary.
 ExecStart=%h/.local/bin/git-client
+# A fixed port, so a bookmark survives a restart. To change it, run
+# `systemctl --user edit git-client.service` and set it there.
+Environment=GIT_CLIENT_HOST=127.0.0.1
+Environment=GIT_CLIENT_PORT=4317
 # The app opens the system browser itself; do not restart on its exit.
 Restart=no
 TimeoutStartSec=10
 
-# Hardening: it is a local user app that only talks to git and the loopback.
+# No ProtectSystem=, PrivateTmp= or other option that needs a mount namespace:
+# since systemd 254 they put a user service in a user namespace, where files of
+# root belong to "nobody". ssh then refuses /etc/ssh/ssh_config.d ("Bad owner or
+# permissions"), which breaks fetch and push, and repositories outside /home are
+# read-only.
 NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=false
-PrivateTmp=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]
