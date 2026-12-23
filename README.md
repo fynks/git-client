@@ -38,11 +38,13 @@ This opens the browser. To install it, copy the one file `release/git-client` to
 | `GIT_CLIENT_REQUEST_TIMEOUT_MS` | 30000         | Time allowed for a whole request                                                        |
 | `GIT_CLIENT_KEEP_ALIVE_MS`      | 5000          | How long an idle kept-alive connection is kept                                          |
 
-The launcher token in the URL is exchanged for an HttpOnly `SameSite=Strict` cookie; every endpoint but `/api/health` needs it, and every mutation also needs an `Origin` this server answers as.
+The launcher token in the URL is exchanged, once, for an HttpOnly `SameSite=Strict` cookie that lasts 7 days, and the page then drops it from the address bar. If the cookie expires or is deleted, run `git-client` again: the running server's lock file holds the next unspent token, readable only by you, and the new launch opens the browser with it. No restart is needed. Every endpoint but `/api/health` needs the cookie, and every mutation also needs an `Origin` this server answers as.
 
 ## Staying up like a service
 
 The server does not exit when browser tabs close. A tab announces itself (`POST /api/hello`) and says goodbye when it is hidden (`navigator.sendBeacon("/api/bye")`) so the dashboard can show how many tabs are open, but the server keeps running until you stop it from the **Server** panel or send `SIGINT`/`SIGTERM` (for example with `systemctl --user stop git-client.service`). Closing the browser and opening the URL again just reconnects to the same server.
+
+For a bookmark that survives restarts, use a fixed port: the systemd service in `packaging/` sets `GIT_CLIENT_PORT=4317`, while a plain `git-client` takes any free port.
 
 The lock file is removed by the exit handler, so a crash leaves at most a lock that names a dead process, which the next start recognises as stale and replaces.
 
@@ -82,7 +84,7 @@ The program never reads or writes your global Git configuration and never touche
 | ----------------------- | ------------------------------------------------------------------------------------ |
 | `bun run dev`           | Run the server from source in Node.js, with Vite for the UI. Nothing is compiled     |
 | `bun run check`         | Type check, and ask ScriptC whether everything can be compiled                       |
-| `bun run test`          | The unit rules and the executable driven over real HTTP: 28 cases, under a second    |
+| `bun run test`          | The unit rules and the executable driven over real HTTP: 31 cases, under a second    |
 | `bun run test:browser`  | Click through the UI in Chromium: 6 cases, end to end                                |
 | `bun run coverage`      | Show how much of the code ScriptC compiles statically                                |
 | `bun run build`         | Build the UI, then the executable                                                    |

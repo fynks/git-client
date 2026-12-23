@@ -77,6 +77,12 @@ suite("UI in Chromium", () => {
       await page.evaluate(() => (globalThis as any).document.cookie),
       "",
     );
+    // The spent token is gone from the address bar, and the bare URL works.
+    const address = () =>
+      page.evaluate(() => (globalThis as any).location.href);
+    assert.equal(await address(), `${server.origin}/`);
+    await page.reload();
+    await see("Open Repository");
   });
 
   test("a repository opens through the folder browser", async () => {

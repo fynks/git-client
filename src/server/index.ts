@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -46,13 +47,17 @@ function createPresence(onStop: (reason: string) => void): Presence {
 
 // ---------------------------------------------------------------------------
 // Single instance: the lock is created exclusively (`wx`), so two launches can
-// never both win, and a stale one is replaced only while it is unchanged.
+// never both win, and a stale one is replaced only while it is unchanged. It
+// also carries the current launcher token, so a later launch can sign a browser
+// in again after its cookie is gone; hence it is readable by its owner only.
 // ---------------------------------------------------------------------------
 
 interface Lock {
   pid: number;
   port: number;
   instanceId: string;
+  /** Unspent launcher token; empty until the server listens. */
+  token: string;
 }
 
 const lockDir = (): string =>
@@ -80,6 +85,7 @@ function readLock(): Lock | null {
       pid: data.pid,
       port: data.port,
       instanceId: data.instanceId ?? "",
+      token: data.token ?? "",
     };
   } catch {
     return null; // a corrupt lock is stale by definition
@@ -108,7 +114,10 @@ async function acquireLock(lock: Lock): Promise<boolean> {
   for (let attempt = 0; attempt < 8; attempt++) {
     const before = readLockText();
     try {
-      writeFileSync(lockPath(), JSON.stringify(lock), { flag: "wx" });
+      writeFileSync(lockPath(), JSON.stringify(lock), {
+        flag: "wx",
+        mode: 0o600,
+      });
       heldId = lock.instanceId;
       return true;
     } catch (error) {
@@ -123,15 +132,21 @@ async function acquireLock(lock: Lock): Promise<boolean> {
   return false;
 }
 
-/** Publish the bound port, as long as the lock is still ours. */
-function publishPort(port: number): void {
+/** Publish the bound port and the current token, as long as the lock is still
+ *  ours. Renamed into place: a launch that read a half-written lock would take
+ *  it for a stale one and delete it. */
+function publishLock(port: number, token: string): void {
   try {
     const existing = readLock();
     if (existing && existing.instanceId !== heldId) return;
+    const next = `${lockPath()}.${process.pid}`;
+    rmSync(next, { force: true }); // `mode` applies only to a new file
     writeFileSync(
-      lockPath(),
-      JSON.stringify({ pid: process.pid, port, instanceId: heldId }),
+      next,
+      JSON.stringify({ pid: process.pid, port, instanceId: heldId, token }),
+      { flag: "wx", mode: 0o600 },
     );
+    renameSync(next, lockPath());
   } catch {
     /* best effort */
   }
@@ -154,6 +169,9 @@ async function waitForPort(): Promise<Lock | null> {
 }
 
 // ---------------------------------------------------------------------------
+
+const launchUrl = (port: number, token: string): string =>
+  `http://127.0.0.1:${port}/${token ? `?token=${token}` : ""}`;
 
 const HANDLERS: [string, string[]][] = [
   ["xdg-open", []],
@@ -213,11 +231,13 @@ async function main(): Promise<number> {
   const token = generateToken();
   const session = generateToken();
   const instanceId = token.slice(0, 12);
-  if (!(await acquireLock({ pid: process.pid, port: 0, instanceId }))) {
+  const lock: Lock = { pid: process.pid, port: 0, instanceId, token: "" };
+  if (!(await acquireLock(lock))) {
     if (noOpen) return 0; // another instance is running: nothing to do
     const owner = await waitForPort();
     if (owner && owner.port > 0) {
-      await openBrowser(`http://127.0.0.1:${owner.port}/`);
+      // With its token: the browser may have no valid cookie any more.
+      await openBrowser(launchUrl(owner.port, owner.token));
       return 0;
     }
     process.stderr.write(
@@ -236,6 +256,7 @@ async function main(): Promise<number> {
 
   const ctx: Ctx = {
     token,
+    onTokenRotated: (next) => publishLock(ctx.port, next),
     session,
     devMode,
     localOnly: isLocalHostName(host),
@@ -278,9 +299,9 @@ async function main(): Promise<number> {
 
   const { server, port: boundPort } = await listen(createApp(ctx), port, host);
   ctx.port = boundPort; // origins are derived from the port actually bound
-  publishPort(boundPort);
+  publishLock(boundPort, token);
 
-  const url = `http://127.0.0.1:${boundPort}/?token=${token}`;
+  const url = launchUrl(boundPort, token);
   console.log(`Git Client is running at ${url}`);
   process.on("SIGINT", () => shutdown());
   process.on("SIGTERM", () => shutdown());

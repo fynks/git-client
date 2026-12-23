@@ -57,8 +57,10 @@ export interface Presence {
  *  object shared with `repo.ts`, which closes a repository that has gone. */
 export interface Ctx {
   state: RepoState;
-  /** Launcher handshake token, rotated after the first exchange. */
+  /** Launcher handshake token, rotated after every exchange. */
   token: string;
+  /** Called with the new token, so the next launch can sign a browser in. */
+  onTokenRotated(token: string): void;
   /** Session secret behind the HttpOnly cookie. */
   session: string;
   /** `--dev`: no authentication, no Origin check. Never the default. */
@@ -604,7 +606,7 @@ export function createApp(ctx: Ctx): Handler {
     }),
   };
 
-  /** The page: the launcher token is exchanged once for a session cookie. */
+  /** The page: a launcher token is exchanged, once, for a session cookie. */
   const page = async (req: Req): Promise<Reply> => {
     const reply = await serveUi(ctx.uiRoot, ctx.viteUrl, req.url.pathname);
     const served = (extra: Record<string, string>): Reply =>
@@ -614,17 +616,19 @@ export function createApp(ctx: Ctx): Handler {
         ...extra,
       });
     if (ctx.devMode) return served({ "set-cookie": buildCookie(ctx.session) });
+    // Before the cookie: a token that was presented is spent even when the
+    // browser is already signed in, and the cookie's lifetime starts over.
+    if (req.url.searchParams.get("token") === ctx.token) {
+      // Rotated, so the URL cannot be replayed from browser history, and the
+      // token never appears in a redirect or a body.
+      ctx.token = generateToken();
+      ctx.onTokenRotated(ctx.token);
+      return served({ "set-cookie": buildCookie(ctx.session) });
+    }
     if (
       parseCookies(req.header("cookie") ?? null)[COOKIE_NAME] === ctx.session
     ) {
       return served({});
-    }
-    if (req.url.searchParams.get("token") === ctx.token) {
-      // Rotated, so the URL cannot be replayed from browser history, and the
-      // token never appears in a redirect or a body.
-      const first = served({ "set-cookie": buildCookie(ctx.session) });
-      ctx.token = generateToken();
-      return first;
     }
     return withHeaders(
       text("Open Git Client from the launcher.", 401),

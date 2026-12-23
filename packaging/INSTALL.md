@@ -64,7 +64,8 @@ git-client            # starts, prints a URL with a one-time token, opens the br
 copying it to a new machine.
 
 To remove it: delete the file. It writes nothing outside your home directory
-except a lock file in `~/.cache/git-client/`, which it removes when it exits.
+except a lock file, `$XDG_RUNTIME_DIR/git-client.lock`, which it removes when it
+exits.
 
 ## Desktop entry (KDE menu, task bar)
 
@@ -83,16 +84,43 @@ running just opens a new tab on the running instance.
 
 ## Start it with your session (optional)
 
+The Arch package already installs the service. By hand, copy it first; it expects
+the executable at `~/.local/bin/git-client`, so edit `ExecStart=` if yours is
+somewhere else:
+
 ```sh
 install -Dm644 git-client.service ~/.config/systemd/user/git-client.service
+```
+
+Stop any instance you started yourself (**Server** → **Stop server**), because
+only one runs at a time, and then hand it over to systemd:
+
+```sh
 systemctl --user daemon-reload
 systemctl --user enable --now git-client.service
 ```
 
-The server keeps running when browser tabs close, so the service stays up until
-you stop it with `systemctl --user stop git-client.service`. Check it with
-`systemctl --user status git-client.service`; the URL with the token is in
-`journalctl --user -u git-client.service`.
+It starts with your graphical session, opens the browser signed in, and keeps
+running when the tabs close. Bookmark <http://127.0.0.1:4317/>: the service uses
+that port every time. If the bookmark says "Open Git Client from the launcher.",
+its session has ended (it lasts 7 days, or until the cookie is deleted); start
+`git-client` from the menu or a terminal and it signs the browser in to the
+running service.
+
+```sh
+systemctl --user status git-client.service
+systemctl --user restart git-client.service
+systemctl --user stop git-client.service
+journalctl --user -u git-client.service -f     # includes the URL with the token
+```
+
+To use another port (4317 is also the default of OpenTelemetry collectors), run
+`systemctl --user edit git-client.service`, add these lines and restart it:
+
+```ini
+[Service]
+Environment=GIT_CLIENT_PORT=4320
+```
 
 ## What to expect on this machine
 
@@ -131,6 +159,7 @@ Put that in `~/.profile`, or accept the first launch taking a moment longer.
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | "Git is not installed."                     | `sudo pacman -S git`; the program looks for `git` on `PATH`                                      |
 | The browser opens but the page is blank     | Reload once. The token in the URL is valid for one exchange; the cookie then carries the session |
+| "Open Git Client from the launcher."        | The session ended. Run `git-client` again; it signs the browser in without a restart             |
 | "Address already in use"                    | Set `GIT_CLIENT_PORT` to another port, or stop the other instance                                |
 | The window opens on the wrong port          | A running instance holds the port; the new launch opens a tab on it                              |
 | The folder dialog does not appear           | Install `kdialog` or `zenity`, or use the folder browser in the page                             |

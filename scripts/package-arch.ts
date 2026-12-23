@@ -55,21 +55,24 @@ for (const size of iconSizes) {
 
 place(BINARY, "usr/bin/git-client", 0o755);
 
-// The shipped desktop entry launches %h/.local/bin; a system package uses
-// /usr/bin, so rewrite that one line here (and in packaging/arch/PKGBUILD).
-const desktop = join(staging, "usr/share/applications/git-client.desktop");
-place(
-  pkg("git-client.desktop"),
+// The shipped desktop entry and service launch %h/.local/bin; a system package
+// uses /usr/bin, so rewrite that line here (and in packaging/arch/PKGBUILD).
+const placeLauncher = (source: string, target: string): void => {
+  place(pkg(source), target, 0o644);
+  const file = join(staging, target);
+  writeFileSync(
+    file,
+    readFileSync(file, "utf8").replace(
+      "%h/.local/bin/git-client",
+      "/usr/bin/git-client",
+    ),
+  );
+};
+placeLauncher(
+  "git-client.desktop",
   "usr/share/applications/git-client.desktop",
-  0o644,
 );
-writeFileSync(
-  desktop,
-  readFileSync(desktop, "utf8").replace(
-    "%h/.local/bin/git-client",
-    "/usr/bin/git-client",
-  ),
-);
+placeLauncher("git-client.service", "usr/lib/systemd/user/git-client.service");
 for (const size of iconSizes)
   place(
     pkg(`icons/git-client-${size}.png`),
@@ -79,11 +82,6 @@ for (const size of iconSizes)
 place(
   pkg("icons/git-client.svg"),
   "usr/share/icons/hicolor/scalable/apps/git-client.svg",
-  0o644,
-);
-place(
-  pkg("git-client.service"),
-  "usr/lib/systemd/user/git-client.service",
   0o644,
 );
 place(pkg("INSTALL.md"), "usr/share/doc/git-client/INSTALL.md", 0o644);

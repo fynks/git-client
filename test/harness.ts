@@ -141,6 +141,8 @@ export interface StartOptions {
   env?: NodeJS.ProcessEnv;
   /** Holds the lock and the configuration; shared by relaunches. */
   home?: string;
+  /** Let it open the browser; put a fake `xdg-open` on PATH first. */
+  open?: boolean;
 }
 
 /** Start the executable; the caller decides whether to wait for its URL. */
@@ -150,7 +152,11 @@ export function spawnServer(options: StartOptions = {}): {
 } {
   const home = options.home ?? tempDir().path;
   const output = { stdout: "", stderr: "" };
-  const child = spawn(BINARY, ["--no-open", ...(options.args ?? [])], {
+  const args = [
+    ...(options.open ? [] : ["--no-open"]),
+    ...(options.args ?? []),
+  ];
+  const child = spawn(BINARY, args, {
     env: {
       ...process.env,
       ...GIT_ENV,
