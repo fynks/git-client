@@ -76,7 +76,7 @@ def run(label, cmd, port):
     print(f"  RSS after run:                    {mem:8d} KiB")
 
 if __name__ == "__main__":
-    base_cmd = ["bun", "src/server/index.ts", "--no-open"]
+    base_cmd = ["./release/git-client", "--no-open"]
     blood_cmd = ["./blood/gitclient", "--no-open"]
-    run("baseline (TypeScript on Bun 1.5.0, node22 box)", base_cmd, 47111)
+    run("baseline (TypeScript, ScriptC-compiled native release binary)", base_cmd, 47111)
     run("blood port (native, self-contained)", blood_cmd, 47112)
