@@ -212,8 +212,8 @@ priv fn parse_header_line(mut parsed: ParsedStatus, record: str) {
 /// "1 XY sub mH mI mW hH hW path" — one entry, index and worktree halves.
 priv fn parse_one_line(mut parsed: ParsedStatus, record: str) {
     let fields = record.split(" ")
-    let xy = match fields.get_view(1u64) {
-        .Some(v) => v.clone()
+    let xy = match fields.get_cloned(1u64) {
+        .Some(v) => v
         .None => ".."
     }
     let x = if xy.len > 0u64 { xy.byte(0u64) } else { 46u8 }
