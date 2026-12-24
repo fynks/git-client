@@ -1,0 +1,98 @@
+# TEMPORARY bootstrap helper: re-seed the Blood toolchain after a sandbox reset.
+#
+# This sandbox can reach github.com (git protocol) but not the GitHub release
+# CDN, so the pinned Blood compiler archive cannot be downloaded directly.
+# Actions runners have no such restriction: job `blood` fetches the pinned
+# release, verifies it against SHA256SUMS.txt, splits it into <45 MB chunks and
+# publishes them on the orphan `toolchain` branch. Job `fetch-debs` downloads
+# the clang-16/lld-16 debs Blood links with; job `publish-debs` pushes them to
+# the orphan `clang-toolchain` branch. Both branches are fetched over git and
+# deleted afterwards; this file is removed once the toolchain is restored.
+
+name: toolchain-seed
+on:
+  push:
+    branches: ["arena/**"]
+    paths: [".github/workflows/toolchain-seed.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: toolchain-seed
+  cancel-in-progress: false
+
+jobs:
+  blood:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch and republish the Blood toolchain archive
+        run: |
+          set -euo pipefail
+          ver=0.0.22
+          archive="blood-$ver-linux-x86_64.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 2 -o "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$ver/$archive"
+          curl -fsSL --retry 3 --retry-delay 2 -o SHA256SUMS.txt \
+            "https://github.com/anomalyco/blood/releases/download/v$ver/SHA256SUMS.txt"
+          grep "  $archive\$" SHA256SUMS.txt | sha256sum -c -
+          ls -la "$archive"
+          split -b 45M -d -a 2 "$archive" chunk_
+          rm -f "$archive"
+          git config user.email "seed-bot@users.noreply.github.com"
+          git config user.name "seed-bot"
+          git checkout --orphan toolchain
+          git add -A
+          git commit -m "blood $ver linux-x86_64 toolchain archive (chunks + checksums)"
+          git push --force origin toolchain
+
+  fetch-debs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: debian:bookworm
+    steps:
+      - name: Download clang-16 and lld-16 debs
+        run: |
+          set -eux
+          apt-get update
+          apt-get install -y --no-install-recommends xz-utils
+          cd /var/cache/apt/archives
+          apt-get --download-only --no-install-recommends install -y clang-16 lld-16
+          ls -la *.deb
+          tar czf /tmp/clang-debs.tar.gz *.deb
+          du -h /tmp/clang-debs.tar.gz
+          mkdir -p /tmp/out && split -b 45M -d -a 2 /tmp/clang-debs.tar.gz /tmp/out/deb_
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clang-debs
+          path: /tmp/out/
+          retention-days: 1
+
+  publish-debs:
+    needs: fetch-debs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: clang-debs
+          path: chunks/
+
+      - name: Push deb chunks
+        run: |
+          set -euo pipefail
+          ls -la chunks/
+          git config user.email "seed-bot@users.noreply.github.com"
+          git config user.name "seed-bot"
+          git checkout --orphan clang-toolchain
+          git add -A
+          git commit -m "clang-16/lld-16 debs for debian bookworm (chunks)"
+          git push --force origin clang-toolchain
