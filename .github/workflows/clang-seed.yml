@@ -1,9 +1,9 @@
 # TEMPORARY bootstrap helper for the Blood port (companion of toolchain-seed.yml).
 #
-# Blood compiles programs with Clang 16+ and this sandbox has no clang. This job
-# runs in a debian:bookworm container (glibc 2.36, matching the sandbox), fetches
-# clang-16/lld-16 packages straight from Debian's own archive, and publishes the
-# .deb files on a scratch branch that the session fetches via git and unpacks
+# Blood compiles programs with Clang 16+ and this sandbox has no clang. Job 1
+# runs in a debian:bookworm container (glibc 2.36, matching the sandbox) and
+# downloads clang-16/lld-16 debs from Debian's own archive; job 2 publishes the
+# packages on a scratch branch that the session fetches via git and unpacks
 # with dpkg -x.
 #
 # This file is removed before the port is finalized; the scratch branch is
@@ -24,48 +24,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  fetch-debs:
     runs-on: ubuntu-24.04
     container:
       image: debian:bookworm
     timeout-minutes: 15
     steps:
-      - name: Install git and download clang debs
+      - name: Download clang-16 and lld-16 debs
         run: |
           set -x
-          apt-get update 2>&1 | tail -5
-          apt-get install -y --no-install-recommends git ca-certificates xz-utils 2>&1 | tail -3
+          apt-get update
+          apt-get install -y --no-install-recommends xz-utils
           cd /var/cache/apt/archives
-          apt-get --download-only --no-install-recommends install -y clang-16 lld-16 2>&1 | tail -5
+          apt-get --download-only --no-install-recommends install -y clang-16 lld-16
           ls -la *.deb
           tar czf /tmp/clang-debs.tar.gz *.deb
           du -h /tmp/clang-debs.tar.gz
-          split -b 45M -d -a 2 /tmp/clang-debs.tar.gz /__w/git-client/git-client/deb_
-          rm -f /tmp/clang-debs.tar.gz
-          echo "VER=$(dpkg -l clang-16 lld-16 2>/dev/null | awk '/^ii/{print $2" "$3}')" > version.txt
+          mkdir -p /tmp/out && split -b 45M -d -a 2 /tmp/clang-debs.tar.gz /tmp/out/deb_
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clang-debs
+          path: /tmp/out/
+          retention-days: 1
+
+  publish:
+    needs: fetch-debs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
       - uses: actions/checkout@v4
-        if: success()
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: clang-debs
+          path: chunks/
 
       - name: Push deb chunks
-        if: success()
         run: |
           set -euo pipefail
+          ls -la chunks/
           git config user.email "seed-bot@users.noreply.github.com"
           git config user.name "seed-bot"
           git checkout --orphan clang-toolchain
           git add -A
           git commit -m "clang-16/lld-16 debs for debian bookworm (chunks)"
           git push --force origin clang-toolchain
-
-      - name: Push diagnostics on failure
-        if: failure()
-        run: |
-          set -x || true
-          git config user.email "seed-bot@users.noreply.github.com"
-          git config user.name "seed-bot"
-          git checkout --orphan clang-diag
-          echo "clang-seed failed $(date -u +%s)" > diag.txt
-          git add -A
-          git commit -m "diagnostics"
-          git push --force origin clang-diag
