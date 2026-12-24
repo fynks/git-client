@@ -1,129 +1,82 @@
 # Git Client
 
-A local Git GUI for the desktop: review changes, stage and commit, fetch, pull and push, all in the browser, with Git doing the work. The server is one native Linux executable — compiled with [ScriptC](https://scriptc.dev), no Node.js or Bun inside it — that serves a Preact UI on `127.0.0.1` and keeps running until you stop it.
+A local Git client for the terminal: review changes, stage and commit, fetch, pull and push, with Git doing the work. It is one native Linux executable compiled with Blood — no Node.js, no Bun, no server, no browser — that talks to your system `git` and draws with its own terminal UI.
 
-Installing it on EndeavourOS is one page: [`packaging/INSTALL.md`](packaging/INSTALL.md). [`comparison.md`](comparison.md) compares this build with the Bun one the repository started with, measured the same day, the same way.
+| | |
+| --- | --- |
+| ![Main view](https://github.com/fynks/git-client/blob/arena/5a471938-git-client/blood/docs/tui-main.png?raw=true) | ![Commit editor](https://github.com/fynks/git-client/blob/arena/5a471938-git-client/blood/docs/tui-commit.png?raw=true) |
 
 ## Requirements
 
-- **To run:** Linux x64 with glibc 2.29 or newer, Git 2.30 or newer, and a browser. Nothing else: the executable links only to libc, libm, libdl and libpthread.
-- **To build:** [Bun](https://bun.sh) 1.5 or newer (tooling only — it never runs the server) and about 1.4 GB of disk space. ScriptC, TypeScript, Vite and the linker (zig) are pinned packages, so no C compiler is needed.
+- **To run:** Linux x64 with glibc 2.29 or newer, Git 2.30 or newer, and a UTF-8 terminal with 256 colours (`xterm-256color` and kitty are what it is tested in). Nothing else: the executable links only to the system libraries.
+- **To build:** the Blood toolchain (0.0.22) and system `git`, `gzip` and `sha256sum` for the release script.
 
 ## Build and run
 
 ```sh
-bun install --frozen-lockfile
-bun run build                 # UI first, then the executable; patches the runtime pack
-./release/git-client
+cd blood
+blood build                    # development build, ~14 s cold, ~0.1 s warm
+sh build-release.sh            # check + --release --opt s --lto full + gzip + SHA-256
+./gitclient                    # open the current folder if it is a repository
+./gitclient ~/some/repo        # or name one, or use --dir PATH
 ```
 
-This opens the browser. To install it, copy the one file `release/git-client` to a folder on your `PATH`; `packaging/` has an optional desktop entry and systemd service, and `bun run package` writes a tarball with SHA-256 sums.
+There is nothing to install: copy the one file `gitclient` to a folder on your `PATH`. The release script prints the stripped size and its gzip; the release build is about 1.08 MB (502 KB gzipped).
 
-| Option          | Effect                                        |
-| --------------- | --------------------------------------------- |
-| `--no-open`     | Do not open the browser                       |
-| `--healthcheck` | Check that the program works, then exit       |
-| `--version`     | Print the version                             |
-| `--dev`         | Turn authentication off. For development only |
+| Option           | Effect                                        |
+| ---------------- | --------------------------------------------- |
+| `PATH`           | Open the repository at `PATH` (positional)    |
+| `-d, --dir PATH` | Open the repository at `PATH`                 |
+| `-h, --help`     | Show the help                                 |
+| `-V, --version`  | Print the version (about 1 ms to exec)        |
 
-| Variable                        | Default       | Effect                                                                                  |
-| ------------------------------- | ------------- | --------------------------------------------------------------------------------------- |
-| `GIT_CLIENT_PORT`               | a free port   | Port to use                                                                             |
-| `GIT_CLIENT_HOST`               | `127.0.0.1`   | Address to listen on                                                                    |
-| `GIT_CLIENT_UI_DIR`             | built-in copy | Serve the UI from this folder                                                           |
-| `GIT_CLIENT_TRUSTED_HOSTS`      | none          | Host names (comma separated) this server answers to, for a reverse proxy in front of it |
-| `GIT_CLIENT_MAX_BODY_BYTES`     | 1048576       | Largest JSON body accepted; bigger ones get 413                                         |
-| `GIT_CLIENT_MAX_HEADERS`        | 100           | Header fields per request; more get 431                                                 |
-| `GIT_CLIENT_HEADERS_TIMEOUT_MS` | 10000         | Time allowed to send the request head                                                   |
-| `GIT_CLIENT_REQUEST_TIMEOUT_MS` | 30000         | Time allowed for a whole request                                                        |
-| `GIT_CLIENT_KEEP_ALIVE_MS`      | 5000          | How long an idle kept-alive connection is kept                                          |
+Without a repository the welcome screen opens: type a path to open the current folder's repo, or a URL to clone into it.
 
-The launcher token in the URL is exchanged, once, for an HttpOnly `SameSite=Strict` cookie that lasts 7 days, and the page then drops it from the address bar. If the cookie expires or is deleted, run `git-client` again: the running server's lock file holds the next unspent token, readable only by you, and the new launch opens the browser with it. No restart is needed. Every endpoint but `/api/health` needs the cookie, and every mutation also needs an `Origin` this server answers as.
+## Keys
 
-## Staying up like a service
+| Key | Action |
+| --- | --- |
+| `r` | Refresh (`git status` + visible diff) |
+| `f` / `p` / `P` | Fetch / pull / push |
+| `s` / `u` | Stage / unstage the selected file |
+| `S` / `U` | Stage / unstage all |
+| `Enter` | Move the selection between panels |
+| `c` | Write a commit message (editor overlay; Ctrl+Enter or Enter commits, Esc cancels) |
+| `C` | Commit now, using the message already written |
+| `e` | Edit the selected file in your default editor |
+| `o` | Open the repository folder in your default editor/file manager |
+| `?` | Help overlay |
+| `q` | Quit |
 
-The server does not exit when browser tabs close. A tab announces itself (`POST /api/hello`) and says goodbye when it is hidden (`navigator.sendBeacon("/api/bye")`) so the dashboard can show how many tabs are open, but the server keeps running until you stop it from the **Server** panel or send `SIGINT`/`SIGTERM` (for example with `systemctl --user stop git-client.service`). Closing the browser and opening the URL again just reconnects to the same server.
-
-For a bookmark that survives restarts, use a fixed port: the systemd service in `packaging/` sets `GIT_CLIENT_PORT=4317`, while a plain `git-client` takes any free port.
-
-The lock file is removed by the exit handler, so a crash leaves at most a lock that names a dead process, which the next start recognises as stale and replaces.
-
-## The dashboard, and stopping the server
-
-**Server** in the toolbar opens a panel that describes the running program: its address (with a copy button), version, pid, uptime, resident memory, open tabs and the open repository. It reads `GET /api/server`, which, like every endpoint but `/api/health`, needs the session cookie.
-
-The same panel has the one control that ends the program from the page: **Stop server**, behind a second click, calls `POST /api/shutdown` — which also needs this server's own `Origin` — and the server answers `{"ok":true,"stopping":true}` before exiting, so the page learns that the stop was accepted rather than seeing a dropped connection. The exit is the ordinary one: the lock file is removed and the process ends with code 0. The page then shows a "server stopped" screen with the command to start it again.
-
-Both capabilities are advertised in `/api/health` (`server-info`, `shutdown`), and the UI shows the button only when they are there.
-
-## What it does for a slow disk and a small machine
-
-The work is Git's, so the server avoids starting Git processes and avoidable reads:
-
-- one `git status` per refresh. The work-tree root and the remote list (with the resolved default branch) are cached, so a repository with a remote costs exactly one process, and a diff three instead of four.
-- opening a diff asks Git about that path (`git status -- <path>`), not the whole tree.
-- committing does not run a status first; Git itself refuses an empty index.
-- the folder picker reads directories with `withFileTypes`, so a listing needs no `stat` per entry, and a UI file needs one `stat` rather than three syscalls.
-- the UI is embedded in the executable. Hashed assets are served `immutable` for a year; `index.html` is `no-cache`, so a reload picks up a new build.
-- large files are streamed at the client's pace with backpressure, not read into memory.
-- nothing polls: the UI refreshes on window focus and after a mutation.
-
-Optional Git settings that help on a spinning disk, none of which the program changes for you:
-
-```sh
-git config core.untrackedCache true    # per repository: remember which folders have no untracked files
-git config core.fsmonitor true         # per repository, Git 2.37+: a daemon reports changes
-git config feature.manyFiles true      # per repository: tuning for very large trees
-```
-
-The program never reads or writes your global Git configuration and never touches these settings; run the commands yourself if you want them. `core.untrackedCache` writes an extension into that repository's index, which is why it stays your decision.
-
-## Commands
-
-| Command                 | What it does                                                                         |
-| ----------------------- | ------------------------------------------------------------------------------------ |
-| `bun run dev`           | Run the server from source in Node.js, with Vite for the UI. Nothing is compiled     |
-| `bun run check`         | Type check, and ask ScriptC whether everything can be compiled                       |
-| `bun run test`          | The unit rules and the executable driven over real HTTP: 31 cases, under a second    |
-| `bun run test:browser`  | Click through the UI in Chromium: 6 cases, end to end                                |
-| `bun run coverage`      | Show how much of the code ScriptC compiles statically                                |
-| `bun run build`         | Build the UI, then the executable                                                    |
-| `bun run build:server`  | Only the executable; `patch:runtime` is part of it                                   |
-| `bun run patch:runtime` | Apply the pipelining fix to the runtime pack, on its own                             |
-| `bun run package`       | Pack `release/*.tar.gz` and `release/SHA256SUMS`                                     |
-| `bun run package:arch`  | Build the Arch Linux package `release/*-x86_64.pkg.tar.zst` (needs `bsdtar`, `zstd`) |
-| `bun run icons`         | Regenerate every PNG icon from `src/ui/public/favicon.svg`                           |
-| `bun run release`       | Install, check, build, test and pack                                                 |
-| `bun run clean`         | Delete everything the build creates                                                  |
-
-Bun runs the build scripts and the tests; it is never the runtime of the server. There are three test files and no more: `test/unit.ts` (the rules worth pinning down — Git output parsing, cookie and origin checks), `test/server.ts` (the compiled executable driven over real HTTP against real repositories) and `test/browser/ui.ts` (the real UI in Chromium). `test/harness.ts` is the launcher they share.
+Tab, the arrows and the mouse work everywhere. The default editor resolves `$VISUAL`, then `$EDITOR`, then `xdg-mime` for `text/plain`, then `xdg-open`; it is launched detached, so the TUI keeps running while you edit. Terminal editors such as vim cannot take over the tty from a spawned child and are not supported by this launch path.
 
 ## How it is built
 
-`src/server` is seven files: `http.ts` (node:http, replies as a discriminated union), `app.ts` (one dispatch function over a table of routes, and the handlers), `repo.ts` (porcelain parsing, status, diffs, preferences), `git.ts` (child processes, error messages, the per-repository queue), `security.ts` (token, cookie, Host and Origin rules, CSP), `ui.ts` (the embedded UI, the file server, the folder dialog) and `index.ts` (flags, the single-instance lock, presence, the browser launch). `src/ui` is the React front end; `src/shared` holds the types both use. ScriptC cannot compile Bun or Hono, so what those provided was replaced:
+`blood/src` is small on purpose — the model layer is UI-agnostic and the UI is one file:
 
-| Replaced             | With                                                              | Why                                        |
-| -------------------- | ----------------------------------------------------------------- | ------------------------------------------ |
-| Hono and `Bun.serve` | `src/server/http.ts`, about 200 lines on `node:http`              | ScriptC 0.6.0 cannot compile Hono natively |
-| `Bun.spawn`          | `node:child_process` in `git.ts`, `index.ts` and `ui.ts`          | Bun API                                    |
-| `Bun.which`          | a `PATH` scan in `git.ts` and `ui.ts`, run once per lookup        | Bun API                                    |
-| `Bun.file`           | `node:fs`                                                         | Bun API                                    |
-| `--asset ./dist`     | `scripts/embed-ui.ts` turns the built UI into a TypeScript module | ScriptC cannot embed files                 |
+- `tuiapp.blood` — the whole interface: layout, overlays, keyboard and mouse handling, and the view models it renders from.
+- `ops.blood` — every mutation (stage, unstage, commit, fetch, pull, push, clone) as an `OpOutcome` the UI can show.
+- `gitproc.blood` — the system `git` subprocess wrapper: one process per refresh, no daemon.
+- `status.blood` — `git status --porcelain=v2` parsing, ahead/behind and push/pull gating.
+- `diff.blood`, `difflines.blood` — unified diff parsing and the hunk/line model the right panel renders.
+- `prefs.blood` — last repository, per-user preferences.
+- `editor.blood` — default-editor resolution and the detached launch.
+- `tuibench.blood` — `blood bench` targets for frame construction, diff and status parsing, and view-model rebuild.
 
-The executable contains the UI. It is built with `--node-islands=off --strip --optimization release`, so the build fails rather than running any part in an embedded Node.js.
+The frames are rebuilt from precomputed view models (one pass per status refresh, not per frame): splitting paths, formatting badges and counts all happen when the repository state changes, and a warm frame allocates nothing — verified with `std.perf.heap_allocs()` at 400 files and again with an 800-line diff on screen. `comparison.md` has the numbers and the method.
 
-One thing is a patch rather than a replacement: ScriptC 0.6.0 answers only the first of several requests that arrive on one connection. `scripts/runtime-patch.ts` fixes the runtime pack before every build, verifying the source hash before and the object hash after; `native/README.md` explains the patch, how to verify it and how to remove it when a later ScriptC release contains the fix.
+## Tests and benchmarks
 
-## Known limitations
+```sh
+blood test        # 51 tests: porcelain and diff fixtures, the hunk parser, the
+                  # view models, commit gates, input routing, and an end-to-end
+                  # commit against a scratch repository
+blood bench       # 5 release benchmarks (-O3); --save NAME keeps a baseline
+blood lint        # clean on all package code
+```
 
-- **Cookies ignore the port.** A browser sends the session cookie to every server on `127.0.0.1`, whatever port it uses, so another local program can read it if you point your browser at it. The cookie is HttpOnly and `SameSite=Strict`, the server is loopback-only, and the token is single-use and rotates.
-- **Range requests** for UI files return the whole file.
-- **`HEAD`** answers with the headers of a `GET`, `content-length` included, and no body.
-- **Charset** is spelt `charset=utf-8`.
-- **File names with emoji** sort last instead of by code point, because ScriptC's `localeCompare` does not read the host locale.
-- **Linux x64 only.** `SCRIPTC_TARGET` can name another target, but none has been tried.
-- ScriptC leaves compiler processes and the LLVM cache behind after a build to speed up the next one. To clean up: `pkill -f 'scriptc.*--keep-llvm'` if a build was interrupted, and `bun run clean` removes this project's caches.
+The UI is driven headlessly by the same runtime that draws it, so the tests cover the real frame construction and the real key routing, not a mock.
 
-## The Bun implementation
+## History
 
-This repository began as a Bun program, compiled ahead of time with `bun build --compile --aot`. It was removed at the author's request and this build took its place; [`comparison.md`](comparison.md) is the one document that compares the two, and the Bun code is in the git history, up to the commit before this one.
+This repository began as a Bun program serving a browser UI, became a ScriptC-compiled server serving the same UI, and is now a Blood-compiled terminal client with the server removed. [`comparison.md`](comparison.md) records both transitions with their measurements; the server-era packaging under `packaging/` and the runtime-patch notes under `native/` belong to the ScriptC build and are kept for reference.
