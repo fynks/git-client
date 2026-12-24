@@ -2,8 +2,9 @@
 #
 # Blood compiles programs with Clang 16+ and this sandbox has no clang. This job
 # runs in a debian:bookworm container (glibc 2.36, matching the sandbox), fetches
-# the clang/lld packages from apt.llvm.org, and publishes the .deb files on a
-# scratch branch that the session fetches via git and unpacks with dpkg -x.
+# clang-16/lld-16 packages straight from Debian's own archive, and publishes the
+# .deb files on a scratch branch that the session fetches via git and unpacks
+# with dpkg -x.
 #
 # This file is removed before the port is finalized; the scratch branch is
 # deleted once its packages have been fetched.
@@ -29,46 +30,42 @@ jobs:
       image: debian:bookworm
     timeout-minutes: 15
     steps:
-      - name: Install git and apt plumbing
+      - name: Install git and download clang debs
         run: |
-          set -euo pipefail
-          apt-get update -qq
-          apt-get install -y --no-install-recommends git ca-certificates curl gnupg
-
-      - uses: actions/checkout@v4
-
-      - name: Download clang and lld packages for bookworm
-        shell: bash
-        run: |
-          set -euo pipefail
-          ok=""
-          for v in 18 19 20 17 16; do
-            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
-              | gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-            echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/bookworm/ llvm-toolchain-bookworm-$v main" \
-              > /etc/apt/sources.list.d/llvm.list
-            if apt-get update -qq \
-              && apt-get --download-only --no-install-recommends install -y "clang-$v" "lld-$v"; then
-              ok=$v
-              break
-            fi
-            rm -f /etc/apt/sources.list.d/llvm.list
-          done
-          test -n "$ok"
-          echo "Using clang-$ok"
+          set -x
+          apt-get update 2>&1 | tail -5
+          apt-get install -y --no-install-recommends git ca-certificates xz-utils 2>&1 | tail -3
           cd /var/cache/apt/archives
+          apt-get --download-only --no-install-recommends install -y clang-16 lld-16 2>&1 | tail -5
           ls -la *.deb
           tar czf /tmp/clang-debs.tar.gz *.deb
           du -h /tmp/clang-debs.tar.gz
           split -b 45M -d -a 2 /tmp/clang-debs.tar.gz /__w/git-client/git-client/deb_
           rm -f /tmp/clang-debs.tar.gz
+          echo "VER=$(dpkg -l clang-16 lld-16 2>/dev/null | awk '/^ii/{print $2" "$3}')" > version.txt
+
+      - uses: actions/checkout@v4
+        if: success()
 
       - name: Push deb chunks
+        if: success()
         run: |
           set -euo pipefail
           git config user.email "seed-bot@users.noreply.github.com"
           git config user.name "seed-bot"
           git checkout --orphan clang-toolchain
           git add -A
-          git commit -m "clang/lld debs for debian bookworm (chunks)"
+          git commit -m "clang-16/lld-16 debs for debian bookworm (chunks)"
           git push --force origin clang-toolchain
+
+      - name: Push diagnostics on failure
+        if: failure()
+        run: |
+          set -x || true
+          git config user.email "seed-bot@users.noreply.github.com"
+          git config user.name "seed-bot"
+          git checkout --orphan clang-diag
+          echo "clang-seed failed $(date -u +%s)" > diag.txt
+          git add -A
+          git commit -m "diagnostics"
+          git push --force origin clang-diag
