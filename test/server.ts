@@ -1,6 +1,7 @@
 // The executable as a black box: real HTTP against real repositories. Every
 // claim about state is checked against what Git itself reports.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "bun:test";
@@ -61,6 +62,12 @@ describe("access", () => {
     const signedIn = await server.request("GET", "/api/status", { cookie });
     assert.equal(signedIn.status, 200);
     assert.equal(JSON.parse(signedIn.text).open, false);
+    // A crafted cookie of equal character length but different byte length is
+    // refused cleanly, not answered with a 500.
+    const malformed = await server.request("GET", "/api/status", {
+      cookie: `git_client_session=${"ÿ".repeat(64)}`,
+    });
+    assert.equal(malformed.status, 401);
   });
 
   test("a foreign Host or Origin is refused", async () => {
@@ -479,5 +486,55 @@ describe("lifecycle", () => {
         (await server.request("GET", spent, { cookie: null })).status,
         401,
       );
+  });
+});
+
+// Pin the process budget: a slow disk pays for every extra `git` spawn.
+describe("efficiency", () => {
+  /** PATH with a `git` wrapper that records each subcommand before exec'ing it. */
+  function tracedGit(home: string): { PATH: string; log: string } {
+    const log = join(home, "git-calls");
+    const realGit = execFileSync("sh", ["-c", "command -v git"], {
+      encoding: "utf8",
+    }).trim();
+    const PATH = fakeBin(join(home, "bin"), {
+      // git.ts always prepends --literal-pathspecs, so $2 is the subcommand.
+      git: `printf '%s\\n' "$2" >> '${log}'\nexec '${realGit}' "$@"`,
+    });
+    writeFileSync(log, "");
+    return { PATH, log };
+  }
+
+  const calls = (log: string): string[] =>
+    readFileSync(log, "utf8").trim().split("\n");
+
+  test("opening a repository resolves its work-tree root only once", async () => {
+    const home = tempDir().path;
+    const { PATH, log } = tracedGit(home);
+    await using server = await Server.start({ home, env: { PATH } });
+    await server.api("GET", "/api/health"); // warm the git availability check
+    writeFileSync(log, "");
+    const opened = await server.open(workingTree());
+    assert.equal(opened.http, 200);
+    assert.equal(
+      calls(log).filter((c) => c === "rev-parse").length,
+      1,
+      calls(log).join(", "),
+    );
+  });
+
+  test("a remote fetch runs one status scan under the lock and one after", async () => {
+    const home = tempDir().path;
+    const { PATH, log } = tracedGit(home);
+    await using server = await Server.start({ home, env: { PATH } });
+    const { clone } = remoteAndClone(tempDir().path);
+    assert.equal((await server.open(clone)).http, 200);
+    writeFileSync(log, "");
+    assert.equal((await server.api("POST", "/api/fetch")).http, 200);
+    assert.equal(
+      calls(log).filter((c) => c === "status").length,
+      2,
+      calls(log).join(", "),
+    );
   });
 });

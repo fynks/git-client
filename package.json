@@ -10,7 +10,7 @@
   },
   "scripts": {
     "dev": "bun scripts/embed-ui.ts --if-missing && bun scripts/dev.ts",
-    "check": "bun scripts/embed-ui.ts --if-missing && bunx tsc --noEmit && bun scripts/scriptc.ts coverage --fail-on=blockers",
+    "check": "bun scripts/embed-ui.ts --if-missing && bunx tsc --noEmit && bun scripts/scriptc.ts coverage --fail-on=blockers --fail-on=type-claims",
     "fmt": "bun fmt",
     "fmt:check": "bun fmt --check",
     "test": "bun test ./test/unit.ts ./test/server.ts",

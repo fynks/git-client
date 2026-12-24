@@ -3,12 +3,14 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { classifyGitError } from "../src/server/git.ts";
-import { parseStatus, usernameFromEnv } from "../src/server/repo.ts";
+import { jsonField, parseStatus, usernameFromEnv } from "../src/server/repo.ts";
 import {
   hostAccepted,
   originAccepted,
   parseCookies,
+  safeEqual,
 } from "../src/server/security.ts";
+import { parseDiff } from "../src/ui/parseDiff.ts";
 
 const H = "0".repeat(40);
 const parse = (...records: string[]) => parseStatus(records.join("\0") + "\0");
@@ -220,4 +222,60 @@ test("a mutation must come from this server's own origin", () => {
     originAccepted("https://git.example", proxied, 5000, true),
     true,
   );
+});
+
+test("token comparisons are exact and do not throw on mismatch", () => {
+  const token = "a".repeat(64);
+  assert.equal(safeEqual(token, token), true);
+  assert.equal(safeEqual(token, "b".repeat(64)), false);
+  assert.equal(safeEqual(token, ""), false);
+  assert.equal(safeEqual("", ""), true);
+  // Equal string lengths with unequal UTF-8 byte lengths must not throw.
+  assert.equal(safeEqual("€", "a"), false);
+});
+
+// ---------------------------------------------------------------------------
+// Trusting parsed data without unchecked casts
+// ---------------------------------------------------------------------------
+
+test("jsonField reads only own properties of objects", () => {
+  assert.equal(jsonField(JSON.parse('{"pid":42}'), "pid"), 42);
+  assert.equal(jsonField(JSON.parse("null"), "pid"), undefined);
+  assert.equal(jsonField(JSON.parse("[1,2]"), "pid"), undefined);
+  assert.equal(jsonField(JSON.parse('{"pid":null}'), "pid"), null);
+  // An inherited property is not a lock's own field.
+  assert.equal(jsonField(Object.create({ pid: 7 }), "pid"), undefined);
+});
+
+// ---------------------------------------------------------------------------
+// Unified diff display
+// ---------------------------------------------------------------------------
+
+test("diff headers are read only before the first hunk", () => {
+  const rows = parseDiff(
+    [
+      "diff --git a/f.txt b/f.txt",
+      "--- a/f.txt",
+      "+++ b/f.txt",
+      "@@ -1,2 +1,2 @@",
+      " context",
+      "-++removed line",
+      "+++added line",
+      "\\ No newline at end of file",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.type, r.oldNo, r.newNo]),
+    [
+      ["header", null, null],
+      ["header", null, null],
+      ["header", null, null],
+      ["hunk", null, null],
+      ["context", 1, 1],
+      ["del", 2, null],
+      ["add", null, 2],
+      ["header", null, null],
+    ],
+  );
+  assert.equal(rows[6]?.text, "+++added line");
 });

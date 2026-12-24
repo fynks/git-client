@@ -4,8 +4,8 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   cpSync,
+  createReadStream,
   mkdirSync,
-  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -35,9 +35,17 @@ execFileSync("tar", [
   join(staging, ".."),
   name,
 ]);
-const sums = [BINARY, archive].map(
-  (file) =>
-    `${createHash("sha256").update(readFileSync(file)).digest("hex")}  ${basename(file)}\n`,
+/** Hash in chunks so even a large build never needs to be buffered at once. */
+async function sha256(file: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+const sums = await Promise.all(
+  [BINARY, archive].map(
+    async (file) => `${await sha256(file)}  ${basename(file)}\n`,
+  ),
 );
 writeFileSync(join(RELEASE, "SHA256SUMS"), sums.join(""));
 console.log(`release/${basename(archive)}: ${statSync(archive).size} bytes`);

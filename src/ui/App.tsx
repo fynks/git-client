@@ -157,10 +157,9 @@ export function App() {
   }, []);
 
   /** Tell a backend that supports it that this tab is open, and say goodbye
-   *  when the page goes away, so it can exit instead of lingering in the
-   *  background (ScriptC port: src/server/lifecycle.ts). A backend that does
-   *  not advertise the feature is never contacted, so both versions share
-   *  this file unchanged. One request each way per page load, no heartbeats. */
+   *  when the page goes away so the dashboard's tab count stays accurate.
+   *  The server keeps running after the last tab closes; only the dashboard
+   *  or a signal stops it. One request each way per page load, no heartbeats. */
   useEffect(() => {
     const client = crypto.randomUUID();
     let leave: (() => void) | null = null;
@@ -339,7 +338,8 @@ export function App() {
    *  the focus. No modifier keys, so it stays out of the browser's way. */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "r" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key !== "r" || e.repeat || e.ctrlKey || e.metaKey || e.altKey)
+        return;
       if (document.querySelector(".modal-backdrop")) return;
       const target = e.target as HTMLElement | null;
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;

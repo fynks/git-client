@@ -1,4 +1,4 @@
-// Shared types between the Bun backend and the browser UI.
+// Shared types between the native server and the browser UI.
 
 export type ChangeKind =
   | "modified"
