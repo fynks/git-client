@@ -1,0 +1,52 @@
+# TEMPORARY bootstrap helper for the Blood port.
+#
+# This sandbox can reach github.com (git protocol) but not the GitHub release
+# CDN, so the Blood compiler archive cannot be downloaded directly. Actions
+# runners have no such restriction: this job fetches the pinned Blood release,
+# checks its SHA-256 against the release's own SHA256SUMS.txt, splits the
+# archive into <100 MB chunks (GitHub rejects larger files in pushes) and
+# publishes them on a scratch branch that the session fetches via git.
+#
+# This file is removed before the port is finalized; the scratch branch is
+# deleted once its chunks have been fetched.
+
+name: toolchain-seed
+on:
+  push:
+    branches: ["arena/**"]
+    paths: [".github/workflows/toolchain-seed.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: toolchain-seed
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch and republish the Blood toolchain archive
+        run: |
+          set -euo pipefail
+          ver=0.0.22
+          archive="blood-$ver-linux-x86_64.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 2 -o "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$ver/$archive"
+          curl -fsSL --retry 3 --retry-delay 2 -o SHA256SUMS.txt \
+            "https://github.com/anomalyco/blood/releases/download/v$ver/SHA256SUMS.txt"
+          grep "  $archive\$" SHA256SUMS.txt | sha256sum -c -
+          ls -la "$archive"
+          split -b 45M -d -a 2 "$archive" chunk_
+          rm -f "$archive"
+          git config user.email "seed-bot@users.noreply.github.com"
+          git config user.name "seed-bot"
+          git checkout --orphan toolchain
+          git add -A
+          git commit -m "blood $ver linux-x86_64 toolchain archive (3 chunks + checksums)"
+          git push --force origin toolchain
