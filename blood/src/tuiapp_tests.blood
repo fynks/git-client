@@ -49,6 +49,16 @@ fn fake_state(move files: Vec<FileChange>) -> AppState {
         ctx
         repo: repo_state(.Some("/tmp/fake-repo"))
         status: fake_status(files)
+        rows: Vec.new()
+        staged_ixs: Vec.new()
+        unstaged_ixs: Vec.new()
+        repo_label: "fake-repo"
+        branch_str: "main"
+        ab_str: ""
+        commit_ctx: ""
+        staged_title: "Staged 0"
+        unstaged_title: "Unstaged 0"
+        diff_stats: ""
         cursor: 0u64
         diff: .None
         diff_rows: Vec.new()
@@ -56,6 +66,9 @@ fn fake_state(move files: Vec<FileChange>) -> AppState {
         diff_loading: false
         editing_commit: false
         help_open: false
+        url_focused: false
+        dest_focused: false
+        open_focused: false
         msg_input: tui.TextInputState.multiline()
         clone_open: false
         clone_url: tui.TextInputState.single_line()
@@ -66,6 +79,7 @@ fn fake_state(move files: Vec<FileChange>) -> AppState {
         welcome_err: ""
     }
     st.status.staged_count = 0u64
+    rebuild_view_models(mut st)
     st
 }
 
@@ -181,6 +195,7 @@ test "headless frame renders header, sections, rows and footer" {
     let st = fake_state(files)
     st.status.staged_count = 1u64
     st.status.unstaged_count = 1u64
+    rebuild_view_models(mut st)
     let app = tui.TestApp.new<UiMsg>(100, 30)
     app.draw { mut v => draw_app(mut st, mut v) }
     let text = app.text()
@@ -222,12 +237,12 @@ test "section lists split by section with absolute indices" {
         fake_change("staged:c", "c", .Deleted, .Staged)
     ]
     let st = fake_state(files)
-    let (staged, unstaged) = section_ixs(st)
-    assert staged.len() == 2u64
-    assert unstaged.len() == 1u64
-    assert staged.get_cloned(0u64) is .Some(0u64)
-    assert staged.get_cloned(1u64) is .Some(2u64)
-    assert unstaged.get_cloned(0u64) is .Some(1u64)
+    assert st.staged_ixs.len() == 2u64
+    assert st.unstaged_ixs.len() == 1u64
+    assert st.staged_ixs.get_cloned(0u64) is .Some(0u64)
+    assert st.staged_ixs.get_cloned(1u64) is .Some(2u64)
+    assert st.unstaged_ixs.get_cloned(0u64) is .Some(1u64)
+    assert st.rows.get_cloned(1u64) is .Some(RowVm { dir: "", name: "b", badge: "[M]" })
 }
 
 test "commit flow against a real repository" {
@@ -275,8 +290,68 @@ test "commit flow against a real repository" {
         let log = run_git(ctx.git_bin, [], repo, ["log", "--oneline"], RunOptions { read_only: true, timeout_ms: 5000u64 })
         assert log.ok
         assert log.stdout.contains("tui commit test")
-        let cleaned2: bool = try { std.sys.Fs.remove_tree(base.clone())?
+        let cleaned2: bool = try { std.sys.Fs.remove_tree(base)?
             true } catch { std.sys.IoError { .. } => false }
         let _ = cleaned2
+    }
+}
+
+fn key_ev(code: u32, mods: u8) -> terminal.Event {
+    terminal.Event.Key { code, mods, kind: terminal.KEY_PRESS, key: 0u32, us_key: Option<u32>.None }
+}
+
+test "typing routes into the focused overlay input" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+    let st0 = fake_state([fake_change("staged:one.txt", "one.txt", .Added, .Staged)])
+    let st = st0
+    st.status.staged_count = 1u64
+    rebuild_view_models(mut st)
+    update_ui(mut st, .CommitEdit)
+
+    // Typing lands in the commit input, including capitals and a space that
+    // must not trigger the focused button.
+    let _ = handle_key(mut st, key_ev(84u32, 1u8)) // T
+    let _ = handle_key(mut st, key_ev(85u32, 1u8)) // U
+    let _ = handle_key(mut st, key_ev(73u32, 1u8)) // I
+    let _ = handle_key(mut st, key_ev(58u32, 0u8)) // :
+    let _ = handle_key(mut st, key_ev(32u32, 0u8)) // space
+    assert st.msg_input.text() == "TUI: "
+
+    // Ctrl+Enter commits and clears the message; Esc cancels without git.
+    st.editing_commit = true
+    let _ = handle_key(mut st, key_ev(terminal.KEY_ESCAPE, 0u8))
+    assert !st.editing_commit
+    }
+}
+
+test "welcome typing goes to the path input, enter opens" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+    let st0 = fake_state([])
+    let st = st0
+    st.status.open = false
+    st.status.repo_path = .None
+    // "q" must be typed, not quit: the welcome form owns the keyboard.
+    let _ = handle_key(mut st, key_ev(113u32, 0u8))
+    assert st.open_input.text() == "q"
+    assert st.status.open == false
+    }
+}
+
+test "clone dialog routes typing to the focused field" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+    let st0 = fake_state([])
+    let st = st0
+    update_ui(mut st, .CloneShow)
+    // No frame drawn yet: url is the default target.
+    let _ = handle_key(mut st, key_ev(104u32, 0u8)) // h
+    assert st.clone_url.text() == "h"
+    assert st.clone_dest.text() == ""
+    st.url_focused = false
+    st.dest_focused = true
+    let _ = handle_key(mut st, key_ev(100u32, 0u8)) // d
+    assert st.clone_dest.text() == "d"
+    // Esc closes
+    let _ = handle_key(mut st, key_ev(terminal.KEY_ESCAPE, 0u8))
+    assert !st.clone_open
     }
 }

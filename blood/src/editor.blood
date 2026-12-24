@@ -28,7 +28,7 @@ pub fn editor_head(move value: str) -> str {
     }
 }
 
-priv fn run_capture(program: str, args: Vec<str>, timeout_ms: u64) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+priv fn run_capture(program: str, args: Vec<str>, timeout_ms: u64) -> Option<str> needs { std.sys.Process } {
     let cmd = std.sys.Command {
         program: program.clone()
         args: args.clone()
@@ -50,7 +50,7 @@ priv fn run_capture(program: str, args: Vec<str>, timeout_ms: u64) -> Option<str
 }
 
 /// Whether a command name resolves on PATH (`sh -c 'command -v'`).
-pub fn command_exists(bin: str) -> bool needs { std.sys.Process, std.sys.Env } {
+pub fn command_exists(bin: str) -> bool needs { std.sys.Process } {
     if bin == "" { return false }
     let res = run_capture("/bin/sh", ["-c", "command -v \"$$1\" >/dev/null 2>&1", "sh", bin.clone()], 3000u64)
     match res {
@@ -87,7 +87,7 @@ pub fn default_editor() -> Option<str> needs { std.sys.Env, std.sys.Process } {
 
 /// Launch `bin path` detached from this process: a new session, its own stdio,
 /// so the TUI keeps running and the editor outlives nothing we wait on.
-pub fn launch_detached(bin: str, path: str) -> bool needs { std.sys.Process, std.sys.Env } {
+pub fn launch_detached(bin: str, path: str) -> bool needs { std.sys.Process } {
     if bin == "" { return false }
     let script = "setsid \"$$1\" \"$$2\" </dev/null >/dev/null 2>&1 &\nexit 0"
     let cmd = std.sys.Command {
@@ -111,7 +111,7 @@ pub fn launch_detached(bin: str, path: str) -> bool needs { std.sys.Process, std
 pub fn open_in_editor(path: str) -> OpOutcome needs { std.sys.Env, std.sys.Process } {
     match default_editor() {
         .Some(bin) => {
-            if launch_detached(bin.clone(), path) {
+            if launch_detached(bin, path) {
                 .Ok("Opening in $bin")
             } else {
                 .Failed(git_error("Could not launch $bin."))

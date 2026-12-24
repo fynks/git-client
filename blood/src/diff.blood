@@ -78,12 +78,10 @@ priv fn sample_untracked(move repo_path: str, move file_path: str) -> (bool, u64
         }
     }
     std.sys.Fs.close_quiet(fd)
-    let binary = false
-    for b in sample {
-        if b == 0u8 {
-            binary = true
-            break()
-        }
+    let binary = for b in sample {
+        if b == 0u8 { break true }
+    } else {
+        false
     }
     (binary, info.len)
 }
@@ -98,7 +96,7 @@ pub fn diff_of(
     move file_path: str,
     staged: bool,
     kind: ChangeKind,
-) -> DiffReply needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+) -> DiffReply needs { std.sys.Process, std.sys.Fs } {
     if kind is .Untracked {
         return untracked_diff(ctx, repo_path, file_path)
     }
@@ -112,8 +110,8 @@ pub fn diff_of(
     let stats = run_git(
         ctx.git_bin.clone(),
         ctx.base_env.clone(),
-        repo_path.clone(),
-        args.clone(),
+        repo_path,
+        args,
         RunOptions { read_only: true, timeout_ms: 20000u64 },
     )
     if !stats.ok {
@@ -186,7 +184,7 @@ pub fn diff_of(
         ctx.git_bin.clone(),
         ctx.base_env.clone(),
         repo_path,
-        diff_args.clone(),
+        diff_args,
         RunOptions { read_only: true, timeout_ms: 30000u64, max_bytes: MAX_BYTES, max_lines: MAX_LINES },
     )
     let truncated = !result.ok && result.cause is .Truncated
@@ -207,7 +205,7 @@ pub fn diff_of(
     })
 }
 
-priv fn untracked_diff(ctx: view GitCtx, move repo_path: str, move file_path: str) -> DiffReply needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+priv fn untracked_diff(ctx: view GitCtx, move repo_path: str, move file_path: str) -> DiffReply needs { std.sys.Process, std.sys.Fs } {
     let base = DiffResult {
         path: file_path.clone(),
         staged: false,
@@ -238,7 +236,7 @@ priv fn untracked_diff(ctx: view GitCtx, move repo_path: str, move file_path: st
         ctx.git_bin.clone(),
         ctx.base_env.clone(),
         repo_path,
-        args.clone(),
+        args,
         RunOptions { timeout_ms: 20000u64, max_bytes: MAX_BYTES, max_lines: MAX_LINES },
     )
     // `git diff --no-index` exits 1 when the files differ; anything else failed.

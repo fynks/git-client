@@ -162,7 +162,7 @@ priv fn parse_record(
     } else if first == 117u8 {
         // "u XY sub m1 m2 m3 mW h1 h2 h3 path" — unmerged.
         let fields = record.split(" ")
-        let y = match fields.get_cloned(1u64) {
+        let y = match fields.get_view(1u64) {
             .Some(v) => if v.len > 1u64 { v.byte(1u64) } else { 46u8 }
             .None => 46u8
         }
@@ -441,7 +441,7 @@ pub fn no_repo(git_available: bool, move error: Option<str>, ctx: view GitCtx) -
 /// The remote list, and the remote's default branch, from a `git remote`
 /// output already in hand. Never touches the network: an unknown default stays
 /// unknown and push is disabled until a fetch resolves it.
-priv fn read_remotes(ctx: view GitCtx, move root: str, preferred: str, move list: str) -> RepoMeta needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+priv fn read_remotes(ctx: view GitCtx, move root: str, preferred: str, move list: str) -> RepoMeta needs { std.sys.Process, std.sys.Fs } {
     let remotes: Vec<str> = []
     for line in list.split("\n") {
         let trimmed = line.trim()
@@ -505,7 +505,7 @@ pub struct StatusOutcome {
     pub closed: bool
 }
 
-pub fn status_refresh(mut state: RepoState, ctx: view GitCtx) -> StatusOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn status_refresh(mut state: RepoState, ctx: view GitCtx) -> StatusOutcome needs { std.sys.Process, std.sys.Fs } {
     if ctx.git_bin == "" {
         return StatusOutcome { status: no_repo(false, .Some("Git is not installed."), ctx), closed: false }
     }
@@ -517,7 +517,7 @@ pub fn status_refresh(mut state: RepoState, ctx: view GitCtx) -> StatusOutcome n
         .None => ""
     }
     if state.toplevel is .None {
-        let top = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), path.clone(), ["rev-parse", "--show-toplevel"], RunOptions { read_only: true, timeout_ms: 5000u64 })
+        let top = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), path, ["rev-parse", "--show-toplevel"], RunOptions { read_only: true, timeout_ms: 5000u64 })
         if !top.ok || top.stdout.trim() == "" {
             state.repo_path = .None
             state.toplevel = .None
@@ -547,7 +547,7 @@ pub fn status_refresh(mut state: RepoState, ctx: view GitCtx) -> StatusOutcome n
     let status = run_git(
         ctx.git_bin.clone(),
         ctx.base_env.clone(),
-        root.clone(),
+        root,
         ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"],
         RunOptions { read_only: true, timeout_ms: 15000u64, max_bytes: 16_777_216u64 },
     )
@@ -571,11 +571,11 @@ pub fn status_refresh(mut state: RepoState, ctx: view GitCtx) -> StatusOutcome n
 
     let meta = match cached {
         .Some(m) => m
-        .None => read_remotes(ctx, root.clone(), state.default_remote.clone(), remote_output(ctx, root.clone()))
+        .None => read_remotes(ctx, root.clone(), state.default_remote, remote_output(ctx, root))
     }
     state.meta = .Some(meta.clone())
     let parsed = parse_status(status.stdout)
-    let remote = if has_str(meta.remotes, meta.default_remote.clone()) { meta.default_remote.clone() } else { "" }
+    let remote = if has_str(meta.remotes, meta.default_remote) { meta.default_remote } else { "" }
     let branch = parsed.branch
     let push = push_info(branch, meta.remote_default_branch.clone())
     push.remote = .Some(remote.clone())
@@ -616,7 +616,7 @@ pub fn status_refresh(mut state: RepoState, ctx: view GitCtx) -> StatusOutcome n
 }
 
 /// The `git remote` listing, run separately so the cached path skips it.
-priv fn remote_output(ctx: view GitCtx, root: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+priv fn remote_output(ctx: view GitCtx, root: str) -> str needs { std.sys.Process, std.sys.Fs } {
     let res = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), root, ["remote"], RunOptions { read_only: true, timeout_ms: 5000u64 })
     if res.ok { res.stdout } else { "" }
 }

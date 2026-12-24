@@ -20,26 +20,28 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn say(move line: str) needs { std.os.Libc } {
-    try {
+priv fn say(move line: str) -> bool needs { std.os.Libc } {
+    let wrote = try {
         std.os.eprint("$line\n")?
+        true
     } catch {
-        std.os.Errno { .. } => ()
+        std.os.Errno { .. } => false
     }
+    wrote
 }
 
 priv fn print_help() needs { std.os.Libc } {
-    say("Git Client (native TUI) $APP_VERSION")
-    say("")
-    say("Usage: gitclient [PATH|--dir PATH] [options]")
-    say("")
-    say("Opens PATH as a repository; with no PATH it opens the current folder")
-    say("when it is a Git repository, then the last one from preferences.")
-    say("")
-    say("Options:")
-    say("  -d, --dir PATH   Open the repository at PATH")
-    say("  -h, --help       Show this help")
-    say("  -V, --version    Print the version")
+    let _ = say("Git Client (native TUI) $APP_VERSION")
+    let _ = say("")
+    let _ = say("Usage: gitclient [PATH|--dir PATH] [options]")
+    let _ = say("")
+    let _ = say("Opens PATH as a repository; with no PATH it opens the current folder")
+    let _ = say("when it is a Git repository, then the last one from preferences.")
+    let _ = say("")
+    let _ = say("Options:")
+    let _ = say("  -d, --dir PATH   Open the repository at PATH")
+    let _ = say("  -h, --help       Show this help")
+    let _ = say("  -V, --version    Print the version")
 }
 
 priv fn arg_of(raw_args: [std.bytes.Bytes], flag_a: str, flag_b: str) -> Option<str> {
@@ -110,7 +112,7 @@ priv fn has_flag(raw_args: [std.bytes.Bytes], flag: str) -> bool {
 }
 
 priv fn run_tui() -> u8 needs {
-    std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random,
+    std.sys.Env, std.sys.Process, std.sys.Fs,
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     std.os.Libc, std.os.ExitCleanup
 } {

@@ -4,7 +4,7 @@
 namespace gitclient
 
 /// The folder the config file lives in.
-pub fn config_dir(move home: str) -> str needs { std.sys.Env, std.sys.Fs } {
+pub fn config_dir(move home: str) -> str needs { std.sys.Env } {
     let xdg = std.sys.Env.var("XDG_CONFIG_HOME")
     match xdg {
         .Some(dir) => {
@@ -61,7 +61,7 @@ pub fn save_repository(move home: str, move repo_path: Option<str>) needs { std.
     }
     let body = std.json.encode_pretty(prefs)
     let wrote = try {
-        std.sys.Fs.make_dir_all(dir.clone())?
+        std.sys.Fs.make_dir_all(dir)?
         std.sys.Fs.write("$dir/config.json", std.bytes.of_str(body))?
         true
     } catch { std.sys.IoError { .. } => false }

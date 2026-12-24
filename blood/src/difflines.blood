@@ -2,6 +2,7 @@
 // only: no git access, no clock, so tests run without a repository.
 namespace gitclient
 
+@derive(Copy)
 pub enum LineKind {
     Add
     Del
@@ -14,6 +15,9 @@ pub struct DiffLine {
     pub kind: LineKind
     pub old_no: Option<u64>
     pub new_no: Option<u64>
+    /// Padded line-number prefix ("" for hunk/header rows), precomputed once
+    /// at parse time so the draw path never formats numbers per frame.
+    pub lno: str
     pub text: str
 }
 
@@ -107,24 +111,24 @@ pub fn parse_diff(diff: str) -> Vec<DiffLine> {
                 .Some(v) => new_no = v
                 .None => ()
             }
-            rows.push(DiffLine { kind: .Hunk, old_no: .None, new_no: .None, text: line })
+            rows.push(DiffLine { kind: .Hunk, old_no: .None, new_no: .None, lno: "", text: line })
             continue
         }
         if is_header(line) {
-            rows.push(DiffLine { kind: .Header, old_no: .None, new_no: .None, text: line })
+            rows.push(DiffLine { kind: .Header, old_no: .None, new_no: .None, lno: "", text: line })
             continue
         }
         if line.starts_with("+") {
-            rows.push(DiffLine { kind: .Add, old_no: .None, new_no: .Some(new_no), text: line })
+            rows.push(DiffLine { kind: .Add, old_no: .None, new_no: .Some(new_no), lno: pad_num(new_no), text: line })
             new_no += 1u64
             continue
         }
         if line.starts_with("-") {
-            rows.push(DiffLine { kind: .Del, old_no: .Some(old_no), new_no: .None, text: line })
+            rows.push(DiffLine { kind: .Del, old_no: .Some(old_no), new_no: .None, lno: pad_num(old_no), text: line })
             old_no += 1u64
             continue
         }
-        rows.push(DiffLine { kind: .Context, old_no: .Some(old_no), new_no: .Some(new_no), text: line })
+        rows.push(DiffLine { kind: .Context, old_no: .Some(old_no), new_no: .Some(new_no), lno: pad_num(old_no), text: line })
         old_no += 1u64
         new_no += 1u64
     }

@@ -31,6 +31,7 @@ pub struct GitResult {
 }
 
 /// Knobs one run accepts; every field defaults to the plain safe run.
+@derive(Copy)
 pub struct RunOptions {
     /// A read-only run also leaves no optional lock files behind.
     pub read_only: bool = false
@@ -109,7 +110,7 @@ pub fn run_git(
     cwd: str,
     args: Vec<str>,
     opts: RunOptions,
-) -> GitResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+) -> GitResult needs { std.sys.Process, std.sys.Fs } {
     let argv: Vec<str> = ["--literal-pathspecs"]
     for a in args { argv.push(a.clone()) }
     let cmd = std.sys.Command {

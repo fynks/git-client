@@ -1,0 +1,204 @@
+// Benchmarks for the TUI hot paths: frame construction on a large repository
+// shape, diff parsing, and status parsing. `blood bench` runs these in a
+// release build; `--save/--compare` gates regressions.
+namespace gitclient
+
+// Private state builders: benchmarks must not depend on test files, so dev
+// builds stay clean while `blood bench` gets the same shapes.
+fn bench_ctx() -> GitCtx {
+    GitCtx { git_bin: "", base_env: [], home: "/tmp", user: "bench" }
+}
+
+fn bench_status(move files: Vec<FileChange>) -> RepoStatus {
+    RepoStatus {
+        open: true
+        repo_path: .Some("/tmp/bench-repo")
+        is_git_repo: true
+        git_available: true
+        error: .None
+        branch: BranchInfo { head: .Some("main"), unborn: false, detached: false, upstream: .Some("origin/main"), ahead: .Some(2u64), behind: .Some(1u64) }
+        files
+        staged_count: 0u64
+        unstaged_count: 0u64
+        remotes: ["origin"]
+        default_remote: "origin"
+        remote_default_branch: .None
+        push: PushInfo { allowed: true, reason: .None, remote: .None, default_branch: .None }
+        pull: PullInfo { allowed: true, reason: .None }
+        home: .None
+        user: .None
+    }
+}
+
+fn bench_state(n: u64) -> AppState {
+    let files = bench_files(n)
+    let st = AppState {
+        ctx: bench_ctx()
+        repo: repo_state(.None)
+        status: bench_status(files)
+        rows: Vec.new()
+        staged_ixs: Vec.new()
+        unstaged_ixs: Vec.new()
+        repo_label: ""
+        branch_str: ""
+        ab_str: ""
+        commit_ctx: ""
+        staged_title: "Staged 0"
+        unstaged_title: "Unstaged 0"
+        diff_stats: ""
+        cursor: 0u64
+        diff: .None
+        diff_rows: Vec.new()
+        diff_for: ""
+        diff_loading: false
+        editing_commit: false
+        help_open: false
+        url_focused: false
+        dest_focused: false
+        open_focused: false
+        msg_input: tui.TextInputState.multiline()
+        clone_open: false
+        clone_url: tui.TextInputState.single_line()
+        clone_dest: tui.TextInputState.single_line()
+        open_input: tui.TextInputState.single_line()
+        toast: .None
+        busy: ""
+        welcome_err: ""
+    }
+    let built = st
+    rebuild_view_models(mut built)
+    built
+}
+
+fn bench_files(n: u64) -> Vec<FileChange> {
+    let files: Vec<FileChange> = Vec.with_capacity<FileChange>(n)
+    let i: u64 = 0u64
+    while i < n {
+        let dir = if (i % 3u64) == 0u64 { "src/ui/" } else if (i % 3u64) == 1u64 { "docs/guides/" } else { "" }
+        let name = "file_${i}.txt"
+        let section: FileSection = if (i % 2u64) == 0u64 {
+            FileSection.Staged
+        } else {
+            FileSection.Unstaged
+        }
+        let kind: ChangeKind = match (i % 4u64) {
+            0u64 => ChangeKind.Modified
+            1u64 => ChangeKind.Added
+            2u64 => ChangeKind.Deleted
+            _ => ChangeKind.Untracked
+        }
+        files.push(FileChange {
+            id: "$section:$dir$name"
+            path: "$dir$name"
+            old_path: .None
+            kind
+            section
+            index_status: .None
+            worktree_status: .None
+            similarity: .None
+        })
+        i += 1u64
+    }
+    files
+}
+
+fn bench_diff_text(lines: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("diff --git a/big.txt b/big.txt\nindex 0000000..1111111 100644\n--- a/big.txt\n+++ b/big.txt\n@@ -1,40 +1,40 @@\n")
+    let i: u64 = 0u64
+    while i < lines {
+        match (i % 4u64) {
+            0u64 => out.push_str("ctx line kept\n")
+            1u64 => out.push_str("-removed line of the old body text\n")
+            2u64 => out.push_str("+added line of the new body text\n")
+            _ => out.push_str(" more context that survives the hunk\n")
+        }
+        i += 1u64
+    }
+    std.bytes.to_str(out) ?? ""
+}
+
+pub fn bench_draw_main_frame(mut b: std.perf.Bencher) -> u64 {
+    let st = bench_state(400u64)
+    let app = tui.TestApp.new<UiMsg>(100, 30)
+    let steps: u64 = 0u64
+    while b.step() {
+        app.draw { mut v => draw_app(mut st, mut v) }
+        steps += 1u64
+    }
+    steps.black_box()
+}
+
+pub fn bench_draw_diff_frame(mut b: std.perf.Bencher) -> u64 {
+    let st = bench_state(400u64)
+    let st2 = st
+    st2.diff_rows = parse_diff(bench_diff_text(800u64))
+    st2.diff = .Some(DiffResult {
+        path: "big.txt"
+        staged: false
+        kind: .Modified
+        is_binary: false
+        truncated: false
+        too_large: false
+        added: 200u64
+        removed: 200u64
+        diff: bench_diff_text(800u64)
+        truncated_note: .None
+    })
+    let app = tui.TestApp.new<UiMsg>(100, 30)
+    let steps: u64 = 0u64
+    while b.step() {
+        app.draw { mut v => draw_app(mut st2, mut v) }
+        steps += 1u64
+    }
+    steps.black_box()
+}
+
+pub fn bench_parse_diff(mut b: std.perf.Bencher) -> u64 {
+    let text = bench_diff_text(2000u64)
+    let steps: u64 = 0u64
+    while b.step() {
+        let rows = parse_diff(text)
+        steps = rows.len()
+    }
+    steps.black_box()
+}
+
+pub fn bench_rebuild_view_models(mut b: std.perf.Bencher) -> u64 {
+    let st = bench_state(400u64)
+    let work = st
+    let steps: u64 = 0u64
+    while b.step() {
+        rebuild_view_models(mut work)
+        steps = work.staged_ixs.len() + work.unstaged_ixs.len()
+    }
+    steps.black_box()
+}
+
+pub fn bench_parse_status(mut b: std.perf.Bencher) -> u64 {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("\0# branch.oid 1234abcd5678\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +12 -3\0")
+    let i: u64 = 0u64
+    while i < 400u64 {
+        let y = match (i % 4u64) {
+            0u64 => "M"
+            1u64 => "A"
+            2u64 => "D"
+            _ => "?"
+        }
+        raw.push_str("1 .")
+        raw.push_str(y)
+        raw.push_str(" N... 000000 000000 000000 111 222 ")
+        raw.push_str("src/ui/file_")
+        raw.push_str("${i}.txt")
+        raw.push_str("\0")
+        i += 1u64
+    }
+    let text = std.bytes.to_str(raw) ?? ""
+    let steps: u64 = 0u64
+    while b.step() {
+        let parsed = parse_status(text)
+        steps = parsed.files.len()
+    }
+    steps.black_box()
+}

@@ -20,6 +20,7 @@ pub enum UiMsg {
     OpenRepoFolder
     CommitNow
     CommitEdit
+    CommitCancel
     OpenPath(str)
     CloneShow
     CloneSubmit
@@ -33,10 +34,28 @@ pub struct Toast {
     pub at: u64
 }
 
+/// One pre-rendered change row: strings built once per status refresh so a
+/// frame redraw never splits paths or formats badges again.
+pub struct RowVm {
+    pub dir: str
+    pub name: str
+    pub badge: str
+}
+
 pub struct AppState {
     pub ctx: GitCtx
     pub repo: RepoState
     pub status: RepoStatus
+    pub rows: Vec<RowVm>
+    pub staged_ixs: Vec<u64>
+    pub unstaged_ixs: Vec<u64>
+    pub repo_label: str
+    pub branch_str: str
+    pub ab_str: str
+    pub commit_ctx: str
+    pub staged_title: str
+    pub unstaged_title: str
+    pub diff_stats: str
     pub cursor: u64
     pub diff: Option<DiffResult>
     pub diff_rows: Vec<DiffLine>
@@ -44,6 +63,9 @@ pub struct AppState {
     pub diff_loading: bool
     pub editing_commit: bool
     pub help_open: bool
+    pub url_focused: bool
+    pub dest_focused: bool
+    pub open_focused: bool
     pub msg_input: tui.TextInputState
     pub clone_open: bool
     pub clone_url: tui.TextInputState
@@ -88,6 +110,22 @@ pub fn badge_color(kind: ChangeKind) -> tui.Color {
 }
 
 priv fn c_dim() -> tui.Color { tui.Color.ansi(8u8) }
+
+priv fn badge_color_of(vm: view RowVm) -> tui.Color {
+    if vm.badge == "[A]" || vm.badge == "[C]" {
+        tui.Color.ansi(2u8)
+    } else if vm.badge == "[D]" || vm.badge == "[U]" {
+        tui.Color.ansi(1u8)
+    } else if vm.badge == "[R]" {
+        tui.Color.ansi(4u8)
+    } else if vm.badge == "[?]" {
+        tui.Color.ansi(3u8)
+    } else if vm.badge == "[T]" {
+        tui.Color.ansi(5u8)
+    } else {
+        tui.Color.ansi(6u8)
+    }
+}
 priv fn c_ink() -> tui.Color { tui.Color.ansi(7u8) }
 priv fn c_accent() -> tui.Color { tui.Color.ansi(6u8) }
 
@@ -152,12 +190,22 @@ pub fn commit_ready(st: view AppState) -> bool {
 // State construction and status
 // ---------------------------------------------------------------------------
 
-pub fn new_state(move ctx: GitCtx, initial_repo: Option<str>) -> AppState needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn new_state(move ctx: GitCtx, initial_repo: Option<str>) -> AppState needs { std.sys.Process, std.sys.Fs } {
     let blank = no_repo(true, .None, ctx)
     let st = AppState {
         ctx
         repo: repo_state(initial_repo.clone())
         status: blank
+        rows: Vec.new()
+        staged_ixs: Vec.new()
+        unstaged_ixs: Vec.new()
+        repo_label: ""
+        branch_str: ""
+        ab_str: ""
+        commit_ctx: ""
+        staged_title: "Staged 0"
+        unstaged_title: "Unstaged 0"
+        diff_stats: ""
         cursor: 0u64
         diff: .None
         diff_rows: Vec.new()
@@ -165,6 +213,9 @@ pub fn new_state(move ctx: GitCtx, initial_repo: Option<str>) -> AppState needs 
         diff_loading: false
         editing_commit: false
         help_open: false
+        url_focused: false
+        dest_focused: false
+        open_focused: false
         msg_input: tui.TextInputState.multiline()
         clone_open: false
         clone_url: tui.TextInputState.single_line()
@@ -179,9 +230,40 @@ pub fn new_state(move ctx: GitCtx, initial_repo: Option<str>) -> AppState needs 
     st
 }
 
-pub fn refresh_status(mut st: AppState) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+/// Rebuild everything draw reads per frame: row strings, section index lists,
+/// header labels and the commit footer. Pure over `status`; runs once per
+/// refresh instead of once per frame.
+pub fn rebuild_view_models(mut st: AppState) {
+    let rows: Vec<RowVm> = Vec.with_capacity<RowVm>(st.status.files.len())
+    let staged: Vec<u64> = Vec.new()
+    let unstaged: Vec<u64> = Vec.new()
+    let ix: u64 = 0u64
+    for f in st.status.files {
+        let (dir, name) = split_path(f.path.clone())
+        rows.push(RowVm { dir, name, badge: "[${badge_for(f.kind)}]" })
+        if f.section is .Staged {
+            staged.push(ix)
+        } else {
+            unstaged.push(ix)
+        }
+        ix += 1u64
+    }
+    st.rows = rows
+    st.staged_ixs = staged
+    st.unstaged_ixs = unstaged
+    st.repo_label = root_basename(repo_root(st))
+    st.branch_str = branch_label(st.status.branch)
+    st.ab_str = ab_label(st.status.branch)
+    let n = st.status.staged_count
+    st.commit_ctx = "$n ${count_word(n)} staged · committing to ${st.branch_str}"
+    st.staged_title = "Staged ${st.staged_ixs.len()}"
+    st.unstaged_title = "Unstaged ${st.unstaged_ixs.len()}"
+}
+
+pub fn refresh_status(mut st: AppState) needs { std.sys.Process, std.sys.Fs } {
     let outcome = status_refresh(mut st.repo, st.ctx)
     st.status = outcome.status
+    rebuild_view_models(mut st)
     if outcome.closed {
         st.cursor = 0u64
         st.diff = .None
@@ -215,7 +297,7 @@ pub fn apply_outcome(mut st: AppState, outcome: OpOutcome) {
     }
 }
 
-pub fn load_cursor_diff(mut st: AppState) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn load_cursor_diff(mut st: AppState) needs { std.sys.Process, std.sys.Fs } {
     match cursor_ix(st) {
         .Some(ix) => {
             let f = st.status.files[ix]
@@ -227,12 +309,14 @@ pub fn load_cursor_diff(mut st: AppState) needs { std.sys.Process, std.sys.Env, 
                 .Done(res) => {
                     st.diff_for = f.id
                     st.diff_rows = parse_diff(res.diff)
+                    st.diff_stats = "+${res.added} −${res.removed}"
                     st.diff = .Some(res)
                 }
                 .Failed(err) => {
                     st.diff_for = ""
                     st.diff_rows = Vec.new()
                     st.diff = .None
+                    st.diff_stats = ""
                     st.toast = .Some(Toast { kind: .Danger, text: err.message, at: std.perf.now_ns() })
                 }
             }
@@ -241,17 +325,18 @@ pub fn load_cursor_diff(mut st: AppState) needs { std.sys.Process, std.sys.Env, 
             st.diff_for = ""
             st.diff_rows = Vec.new()
             st.diff = .None
+            st.diff_stats = ""
         }
     }
 }
 
-pub fn select_file(mut st: AppState, ix: u64) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn select_file(mut st: AppState, ix: u64) needs { std.sys.Process, std.sys.Fs } {
     if ix >= st.status.files.len() { return }
     st.cursor = ix
     load_cursor_diff(mut st)
 }
 
-pub fn stage_cursor(mut st: AppState) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn stage_cursor(mut st: AppState) needs { std.sys.Process, std.sys.Fs } {
     match cursor_ix(st) {
         .Some(ix) => {
             let f = st.status.files[ix]
@@ -265,7 +350,7 @@ pub fn stage_cursor(mut st: AppState) needs { std.sys.Process, std.sys.Env, std.
     }
 }
 
-pub fn unstage_cursor(mut st: AppState) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn unstage_cursor(mut st: AppState) needs { std.sys.Process, std.sys.Fs } {
     match cursor_ix(st) {
         .Some(ix) => {
             let f = st.status.files[ix]
@@ -279,21 +364,21 @@ pub fn unstage_cursor(mut st: AppState) needs { std.sys.Process, std.sys.Env, st
     }
 }
 
-pub fn do_refresh(mut st: AppState) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn do_refresh(mut st: AppState) needs { std.sys.Process, std.sys.Fs } {
     st.busy = "Refreshing…"
     refresh_status(mut st)
     load_cursor_diff(mut st)
     st.busy = ""
 }
 
-pub fn run_fetch(mut st: AppState) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn run_fetch(mut st: AppState) needs { std.sys.Process, std.sys.Fs } {
     st.busy = "Fetching…"
-    let outcome = fetch(st.ctx, repo_root(st), st.status.default_remote.clone(), st.status.remotes.len() > 0u64)
+    let outcome = fetch(st.ctx, repo_root(st), st.status.default_remote, st.status.remotes.len() > 0u64)
     refresh_status(mut st)
     apply_outcome(mut st, outcome)
 }
 
-pub fn run_pull(mut st: AppState) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn run_pull(mut st: AppState) needs { std.sys.Process, std.sys.Fs } {
     st.busy = "Pulling…"
     let reason = match st.status.pull.reason {
         .Some(r) => r.clone()
@@ -304,19 +389,19 @@ pub fn run_pull(mut st: AppState) needs { std.sys.Process, std.sys.Env, std.sys.
     apply_outcome(mut st, outcome)
 }
 
-pub fn run_push(mut st: AppState) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn run_push(mut st: AppState) needs { std.sys.Process, std.sys.Fs } {
     st.busy = "Pushing…"
     let branch = branch_label(st.status.branch)
     let reason = match st.status.push.reason {
         .Some(r) => r.clone()
         .None => ""
     }
-    let outcome = push(st.ctx, repo_root(st), branch, st.status.push.allowed, reason, st.status.default_remote.clone())
+    let outcome = push(st.ctx, repo_root(st), branch, st.status.push.allowed, reason, st.status.default_remote)
     refresh_status(mut st)
     apply_outcome(mut st, outcome)
 }
 
-pub fn run_commit(mut st: AppState) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn run_commit(mut st: AppState) needs { std.sys.Process, std.sys.Fs } {
     if st.status.staged_count == 0u64 {
         st.toast = .Some(Toast { kind: .Warn, text: "Stage at least one change to commit.", at: std.perf.now_ns() })
         return
@@ -370,7 +455,7 @@ pub fn run_open_path(mut st: AppState, move path: str) needs { std.sys.Process, 
 pub fn run_clone(mut st: AppState) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let url = st.clone_url.text()
     let dest = st.clone_dest.text()
-    let outcome = clone_repo(st.ctx, url, dest, st.ctx.home.clone())
+    let outcome = clone_repo(st.ctx, url, dest, st.ctx.home)
     match outcome {
         .Ok(root) => {
             st.clone_open = false
@@ -456,6 +541,10 @@ pub fn update_ui(mut st: AppState, msg: UiMsg) -> tui.Action needs { std.sys.Pro
             st.editing_commit = true
             .Redraw
         }
+        .CommitCancel => {
+            st.editing_commit = false
+            .Redraw
+        }
         .OpenPath(path) => {
             run_open_path(mut st, path.clone())
             .Redraw
@@ -483,7 +572,8 @@ pub fn update_ui(mut st: AppState, msg: UiMsg) -> tui.Action needs { std.sys.Pro
 pub fn handle_key(mut st: AppState, ev: terminal.Event) -> tui.Action needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     match ev {
         terminal.Event.Key { code, mods, .. } => {
-            // A dialog or the commit editor swallows everything but its own keys.
+            // Overlays and the welcome form own the keyboard first; typing
+            // reaches the app (the runtime routes only Tab/Enter/Space).
             if st.help_open {
                 if code == terminal.KEY_ESCAPE || code == 63u32 {
                     st.help_open = false
@@ -492,23 +582,13 @@ pub fn handle_key(mut st: AppState, ev: terminal.Event) -> tui.Action needs { st
                 return .None
             }
             if st.clone_open {
-                if code == terminal.KEY_ESCAPE {
-                    st.clone_open = false
-                    return .Redraw
-                }
-                return .None
+                return clone_keys(mut st, code, mods)
             }
             if st.editing_commit {
-                if code == terminal.KEY_ESCAPE {
-                    st.editing_commit = false
-                    return .Redraw
-                }
-                if code == 13u32 && (mods & terminal.MOD_CTRL) != 0u8 {
-                    st.editing_commit = false
-                    run_commit(mut st)
-                    return .Redraw
-                }
-                return .None
+                return commit_keys(mut st, code, mods)
+            }
+            if !st.status.open {
+                return welcome_keys(mut st, code, mods)
             }
             match code {
                 113u32 => tui.Action.Quit // q
@@ -560,6 +640,85 @@ pub fn handle_key(mut st: AppState, ev: terminal.Event) -> tui.Action needs { st
     }
 }
 
+/// Forward one routed key into a `TextInputState`; `Changed` and `Submit`
+/// both mean the frame must redraw (Submit through its action below).
+priv fn input_redraw(action: tui.InputAction) -> tui.Action {
+    match action {
+        .None => .None
+        _ => .Redraw
+    }
+}
+
+/// Keys while the commit editor overlay is open.
+priv fn commit_keys(mut st: AppState, code: u32, mods: u8) -> tui.Action needs { std.sys.Process, std.sys.Fs } {
+    if code == terminal.KEY_ESCAPE {
+        st.editing_commit = false
+        return .Redraw
+    }
+    if code == 13u32 && (mods & terminal.MOD_CTRL) != 0u8 {
+        st.editing_commit = false
+        run_commit(mut st)
+        return .Redraw
+    }
+    let action = st.msg_input.handle_key(tui.KeyEvent { code, mods })
+    match action {
+        .Submit => {
+            st.editing_commit = false
+            run_commit(mut st)
+            .Redraw
+        }
+        .Cancel => {
+            st.editing_commit = false
+            .Redraw
+        }
+        _ => input_redraw(action)
+    }
+}
+
+/// Keys while the clone dialog is open: typing lands in the focused field.
+priv fn clone_keys(mut st: AppState, code: u32, mods: u8) -> tui.Action needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if code == terminal.KEY_ESCAPE {
+        st.clone_open = false
+        return .Redraw
+    }
+    if code == 13u32 && (mods & terminal.MOD_CTRL) != 0u8 {
+        run_clone(mut st)
+        return .Redraw
+    }
+    let action = if st.dest_focused && !st.url_focused {
+        st.clone_dest.handle_key(tui.KeyEvent { code, mods })
+    } else {
+        st.clone_url.handle_key(tui.KeyEvent { code, mods })
+    }
+    match action {
+        .Submit => {
+            run_clone(mut st)
+            .Redraw
+        }
+        .Cancel => {
+            st.clone_open = false
+            .Redraw
+        }
+        _ => input_redraw(action)
+    }
+}
+
+/// Keys on the welcome screen: the path input, Enter to open.
+priv fn welcome_keys(mut st: AppState, code: u32, mods: u8) -> tui.Action needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if code == terminal.KEY_ESCAPE {
+        return .None
+    }
+    let action = st.open_input.handle_key(tui.KeyEvent { code, mods })
+    match action {
+        .Submit => {
+            run_open_path(mut st, st.open_input.text())
+            .Redraw
+        }
+        .Cancel => .None
+        _ => input_redraw(action)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Draw
 // ---------------------------------------------------------------------------
@@ -583,23 +742,23 @@ priv fn toast_line(st: view AppState, now: u64) -> str {
     }
 }
 
-priv fn draw_file_row(mut v: tui.View<UiMsg>, f: view FileChange, ix: u64, selected: bool) {
-    let (dir, name) = split_path(f.path.clone())
-    let sel = if selected { "› " } else { "  " }
-    let dim_dir = dir != ""
-    v.row_keyed("file-$ix", tui.Box { width: .Fill, height: .Hug, focusable: true, hover_background: c_dim(), gap: 1u8 }) {
+priv fn draw_file_row(mut v: tui.View<UiMsg>, vm: view RowVm, ix: u64, selected: bool) {
+    v.indexed(ix) {
         mut v => {
-            v.text("$sel[${badge_for(f.kind)}]", tui.TextOptions { foreground: badge_color(f.kind), bold: true })
-            if dim_dir {
-                v.text_untrusted(dir, tui.TextOptions { foreground: c_dim() })
-                v.text_untrusted(name, tui.TextOptions { foreground: c_ink(), bold: selected })
-            } else {
-                v.text_untrusted(name, tui.TextOptions { foreground: c_ink(), bold: selected, width: .Fill })
+            v.row_keyed("file", tui.Box { width: .Fill, height: .Hug, focusable: true, hover_background: c_dim(), gap: 1u8 }) {
+                mut v => {
+                    v.text(if selected { "›" } else { " " }, tui.TextOptions { foreground: c_accent(), bold: true })
+                    v.text(vm.badge, tui.TextOptions { foreground: badge_color_of(vm), bold: true })
+                    if vm.dir == "" {
+                        v.text_untrusted(vm.name, tui.TextOptions { foreground: c_ink(), bold: selected, width: .Fill })
+                    } else {
+                        v.text_untrusted(vm.dir, tui.TextOptions { foreground: c_dim() })
+                        v.text_untrusted(vm.name, tui.TextOptions { foreground: c_ink(), bold: selected })
+                        v.box(tui.Box { width: .Fill, height: .Hug }) { mut _v => () }
+                    }
+                    v.on_click(.SelectFile(ix))
+                }
             }
-            if dim_dir {
-                v.box(tui.Box { width: .Fill, height: .Hug }) { mut _v => () }
-            }
-            v.on_click(.SelectFile(ix))
         }
     }
 }
@@ -607,7 +766,7 @@ priv fn draw_file_row(mut v: tui.View<UiMsg>, f: view FileChange, ix: u64, selec
 priv fn draw_section(mut v: tui.View<UiMsg>, key: str, title: str, ixs: Vec<u64>, st: view AppState, action_btn: str, move action_msg: UiMsg) {
     v.row(tui.Box { width: .Fill, height: .Hug, gap: 1u8 }) {
         mut v => {
-            v.text("$title ${ixs.len()}", tui.TextOptions { bold: true, foreground: c_accent() })
+            v.text(title, tui.TextOptions { bold: true, foreground: c_accent() })
             v.box(tui.Box { width: .Fill, height: .Hug }) { mut _v => () }
             v.button("btn-$key", action_btn, action_msg, tui.ButtonOptions { dim: true })
         }
@@ -616,51 +775,29 @@ priv fn draw_section(mut v: tui.View<UiMsg>, key: str, title: str, ixs: Vec<u64>
         v.text("   —", tui.TextOptions { dim: true })
     } else {
         for ix in ixs {
-            draw_file_row(mut v, st.status.files[ix], ix, ix == st.cursor)
+            draw_file_row(mut v, st.rows[ix], ix, ix == st.cursor)
         }
     }
 }
 
-/// Two section passes with absolute indices so selection survives grouping.
-priv fn section_ixs(st: view AppState) -> (Vec<u64>, Vec<u64>) {
-    let staged: Vec<u64> = Vec.new()
-    let unstaged: Vec<u64> = Vec.new()
-    let ix: u64 = 0u64
-    for f in st.status.files {
-        if f.section is .Staged {
-            staged.push(ix)
-        } else {
-            unstaged.push(ix)
-        }
-        ix += 1u64
+priv fn draw_commit_box(mut v: tui.View<UiMsg>, st: view AppState) {
+    let text = st.msg_input.text()
+    let first_line = match find_opt(text, "\n") {
+        .Some(i) => text[0..i].clone()
+        .None => text
     }
-    (staged, unstaged)
-}
-
-priv fn draw_commit_box(mut v: tui.View<UiMsg>, mut st: AppState) {
     v.col_keyed("commit", tui.Box { width: .Fill, height: .Hug, gap: 1u8, padding: tui.Insets.all(1u8), border: tui.Border.Rounded, border_color: c_dim() }) {
         mut v => {
-            let text = st.msg_input.text()
-            let first_line = match find_opt(text, "\n") {
-                .Some(i) => text[0..i].clone()
-                .None => text
-            }
-            if st.editing_commit {
-                v.text("Commit message — Ctrl+Enter commits, Esc closes", tui.TextOptions { dim: true })
-                tui.text_input(mut v, "commit_msg", mut st.msg_input, "Commit message — describe what changed", tui.TextInputOptions { width: .Fill })
-            } else {
-                let shown = if first_line == "" { "Commit message — describe what changed" } else { first_line }
-                v.row_keyed("commit_preview", tui.Box { width: .Fill, height: .Hug, focusable: true, hover_background: c_dim(), gap: 1u8 }) {
-                    mut v => {
-                        v.text(shown, tui.TextOptions { dim: first_line == "", foreground: c_ink(), width: .Fill })
-                        v.on_click(.CommitEdit)
-                    }
+            let shown = if first_line == "" { "Commit message — describe what changed" } else { first_line }
+            v.row_keyed("commit_preview", tui.Box { width: .Fill, height: .Hug, focusable: true, hover_background: c_dim(), gap: 1u8 }) {
+                mut v => {
+                    v.text(shown, tui.TextOptions { dim: first_line == "", foreground: c_ink(), width: .Fill })
+                    v.on_click(.CommitEdit)
                 }
             }
-            let n = st.status.staged_count
             v.row(tui.Box { width: .Fill, height: .Hug, gap: 1u8 }) {
                 mut v => {
-                    v.text("$n ${count_word(n)} staged · committing to ${branch_label(st.status.branch)}", tui.TextOptions { dim: true, width: .Fill })
+                    v.text(st.commit_ctx, tui.TextOptions { dim: true, width: .Fill })
                     v.button("commit_btn", if commit_ready(st) { "Commit ⏎" } else { "Commit" }, .CommitNow, tui.ButtonOptions { bold: commit_ready(st) })
                 }
             }
@@ -668,23 +805,34 @@ priv fn draw_commit_box(mut v: tui.View<UiMsg>, mut st: AppState) {
     }
 }
 
-priv fn line_ink(line: view DiffLine) -> (str, tui.Color, bool) {
-    let lno = match line.kind {
-        .Add => match line.new_no {
-            .Some(n) => pad_num(n)
-            .None => "  "
+/// The commit editor is a focus-trapping overlay: the message input is the
+/// first focusable inside, so typed keys go to the text, never to global
+/// hotkeys. Ctrl+Enter commits, Esc cancels.
+priv fn draw_commit_editor(mut v: tui.View<UiMsg>, mut st: AppState) {
+    v.overlay("commit_overlay", tui.Overlay {}) {
+        mut v => {
+            tui.kit.panel(mut v, "commit_panel", "Commit", tui.Box { width: .Hug, height: .Hug, min_width: 60u16, padding: tui.Insets.all(1u8), background: tui.Color.ansi(0u8), border_color: c_dim() }) {
+                mut v => {
+                    v.col(tui.Box { width: .Fill, height: .Hug, gap: 1u8 }) {
+                        mut v => {
+                            v.text("Commit message — Ctrl+Enter commits, Esc closes", tui.TextOptions { dim: true })
+                            tui.text_input(mut v, "commit_msg", mut st.msg_input, "Commit message — describe what changed", tui.TextInputOptions { width: tui.Sizing.Fixed { cells: 54u16 } })
+                            v.row(tui.Box { width: .Fill, height: .Hug, gap: 1u8 }) {
+                                mut v => {
+                                    v.text(st.commit_ctx, tui.TextOptions { dim: true, width: .Fill })
+                                    v.button("commit_go", if commit_ready(st) { "Commit ⏎" } else { "Commit" }, .CommitNow, tui.ButtonOptions { bold: true })
+                                    v.button("commit_cancel", "Cancel", .CommitCancel, tui.ButtonOptions { dim: true })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-        .Del => match line.old_no {
-            .Some(n) => pad_num(n)
-            .None => "  "
-        }
-        .Context => match line.old_no {
-            .Some(n) => pad_num(n)
-            .None => "  "
-        }
-        .Hunk => "  "
-        .Header => "  "
     }
+}
+
+priv fn line_ink(line: view DiffLine) -> (tui.Color, bool) {
     let ink = match line.kind {
         .Add => tui.Color.ansi(2u8)
         .Del => tui.Color.ansi(1u8)
@@ -693,14 +841,14 @@ priv fn line_ink(line: view DiffLine) -> (str, tui.Color, bool) {
         .Header => c_dim()
     }
     let bold = line.kind is .Hunk
-    (lno, ink, bold)
+    (ink, bold)
 }
 
 priv fn draw_diff_line(mut v: tui.View<UiMsg>, line: view DiffLine) {
     v.rich(tui.TextOptions {}) {
         mut v => {
-            let (lno, ink, bold) = line_ink(line)
-            v.span("$lno ", tui.Style { foreground: c_dim() })
+            let (ink, bold) = line_ink(line)
+            v.span(line.lno, tui.Style { foreground: c_dim() })
             v.span(line.text, tui.Style { foreground: ink, bold })
         }
     }
@@ -714,13 +862,9 @@ priv fn draw_diff_panel(mut v: tui.View<UiMsg>, st: view AppState) {
                     let f = st.status.files[ix]
                     v.row(tui.Box { width: .Fill, height: .Hug, gap: 1u8 }) {
                         mut v => {
-                            v.text("[${badge_for(f.kind)}]", tui.TextOptions { foreground: badge_color(f.kind), bold: true })
+                            v.text(st.rows[ix].badge, tui.TextOptions { foreground: badge_color(f.kind), bold: true })
                             v.text_untrusted(f.path, tui.TextOptions { foreground: c_ink(), bold: true, width: .Fill })
-                            let stats = match st.diff {
-                                .Some(d) => "+${d.added} −${d.removed}"
-                                .None => ""
-                            }
-                            v.text(stats, tui.TextOptions { dim: true })
+                            v.text(st.diff_stats, tui.TextOptions { dim: true })
                         }
                     }
                     if st.diff_loading {
@@ -772,10 +916,8 @@ priv fn draw_header(mut v: tui.View<UiMsg>, st: view AppState, now: u64) {
         mut v => {
             v.text(" Git Client ", tui.TextOptions { bold: true, foreground: tui.Color.ansi(0u8), background: c_accent() })
             if st.status.open {
-                v.text_untrusted(" ${root_basename(repo_root(st))} ", tui.TextOptions { foreground: c_ink() })
-                let ab = ab_label(st.status.branch)
-                let ab_part = if ab != "" { " $ab" } else { "" }
-                v.text("⎇ ${branch_label(st.status.branch)}$ab_part", tui.TextOptions { foreground: c_accent() })
+                v.text_untrusted(" ${st.repo_label} ", tui.TextOptions { foreground: c_ink() })
+                v.text("⎇ ${st.branch_str}${st.ab_str}", tui.TextOptions { foreground: c_accent() })
             }
             v.box(tui.Box { width: .Fill, height: .Hug }) { mut _v => () }
             if st.busy != "" {
@@ -788,7 +930,7 @@ priv fn draw_header(mut v: tui.View<UiMsg>, st: view AppState, now: u64) {
 priv fn draw_footer(mut v: tui.View<UiMsg>, st: view AppState, now: u64) {
     let toast = toast_line(st, now)
     let left = if toast != "" { toast } else if st.busy != "" { st.busy.clone() } else { "Ready" }
-    tui.kit.status_bar(mut v, "status_bar", left, "r refresh · f fetch · p pull · P push · s/u stage · S/U all · e edit · o folder · c msg · C commit · ? help · q quit")
+    tui.kit.status_bar(mut v, "status_bar", left, "r refresh · s/u stage · S/U all · e edit · C commit · ? help · q quit")
 }
 
 priv fn draw_welcome(mut v: tui.View<UiMsg>, mut st: AppState) {
@@ -800,6 +942,7 @@ priv fn draw_welcome(mut v: tui.View<UiMsg>, mut st: AppState) {
                 mut v => {
                     v.text("Repository path", tui.TextOptions { foreground: c_ink() })
                     tui.text_input(mut v, "open_path", mut st.open_input, "~/project", tui.TextInputOptions { width: tui.Sizing.Fixed { cells: 40u16 } })
+                    st.open_focused = v.is_focused(v.child_id("open_path"))
                     if st.welcome_err != "" {
                         v.text_untrusted(st.welcome_err, tui.TextOptions { foreground: tui.Color.ansi(1u8) })
                     }
@@ -840,7 +983,7 @@ priv fn draw_clone_dialog(mut v: tui.View<UiMsg>, mut st: AppState) {
 priv fn draw_help(mut v: tui.View<UiMsg>) {
     v.overlay("help_overlay", tui.Overlay {}) {
         mut v => {
-            tui.kit.panel(mut v, "help_panel", "Keys", tui.Box { width: .Hug, height: .Hug, gap: 0u8, padding: tui.Insets.all(1u8) }) {
+            tui.kit.panel(mut v, "help_panel", "Keys", tui.Box { width: .Hug, height: .Hug, gap: 0u8, padding: tui.Insets.all(1u8), background: tui.Color.ansi(0u8), border_color: c_dim() }) {
                 mut v => {
                     v.text("r refresh      f fetch       p pull        P push", tui.TextOptions {})
                     v.text("s stage file   u unstage     S stage all   U unstage all", tui.TextOptions {})
@@ -867,7 +1010,6 @@ pub fn draw_app(mut st: AppState, mut v: tui.View<UiMsg>) {
         }
         return
     }
-    let (staged, unstaged) = section_ixs(st)
     v.col(tui.Box { width: .Fill, height: .Fill }) {
         mut v => {
             draw_header(mut v, st, now)
@@ -875,9 +1017,9 @@ pub fn draw_app(mut st: AppState, mut v: tui.View<UiMsg>) {
                 mut v => {
                     v.scroll("changes_scroll", tui.Scroll { width: tui.Sizing.Fixed { cells: 50u16 }, height: .Fill }) {
                         mut v => {
-                            draw_section(mut v, "staged", "Staged", staged, st, "[-] all", .UnstageAll)
-                            draw_section(mut v, "unstaged", "Unstaged", unstaged, st, "[+] all", .StageAll)
-                            draw_commit_box(mut v, mut st)
+                            draw_section(mut v, "staged", st.staged_title, st.staged_ixs, st, "[-] all", .UnstageAll)
+                            draw_section(mut v, "unstaged", st.unstaged_title, st.unstaged_ixs, st, "[+] all", .StageAll)
+                            draw_commit_box(mut v, st)
                         }
                     }
                     draw_diff_panel(mut v, st)
@@ -885,6 +1027,9 @@ pub fn draw_app(mut st: AppState, mut v: tui.View<UiMsg>) {
             }
             draw_footer(mut v, st, now)
         }
+    }
+    if st.editing_commit {
+        draw_commit_editor(mut v, mut st)
     }
     if st.help_open {
         draw_help(mut v)
@@ -900,7 +1045,7 @@ pub fn draw_app(mut st: AppState, mut v: tui.View<UiMsg>) {
 
 pub fn tui_main(move ctx: GitCtx, initial_repo: Option<str>) -> u8 needs {
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup,
-    std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random
+    std.sys.Env, std.sys.Process, std.sys.Fs
 } {
     let config = tui.RunConfig { title: "Git Client" }
     let rt = tui.Runtime.new<UiMsg>(80u16, 24u16, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
