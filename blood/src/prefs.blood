@@ -1,0 +1,69 @@
+// Preferences: the repository to reopen on the next launch, kept in
+// `~/.config/git-client/config.json` (or `$XDG_CONFIG_HOME`), written
+// atomically, best effort.
+namespace gitclient
+
+/// The folder the config file lives in.
+pub fn config_dir(move home: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME")
+    match xdg {
+        .Some(dir) => {
+            let trimmed = trim_slashes(dir)
+            if trimmed == "" {
+                "$home/.config/git-client"
+            } else {
+                "$trimmed/git-client"
+            }
+        }
+        .None => "$home/.config/git-client"
+    }
+}
+
+priv fn trim_slashes(move s: str) -> str {
+    loop {
+        if s.len() == 0u64 { break }
+        if s.byte(s.len() - 1u64) != 47u8 { break }
+        s = s[0..(s.len() - 1u64)].clone()
+    }
+    s
+}
+
+/// What the config file holds; a missing or malformed file means defaults.
+pub fn read_preferences(move home: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let dir = config_dir(home)
+    let bytes = try {
+        std.sys.Fs.read("$dir/config.json")?
+    } catch { std.sys.IoError { .. } => return .None }
+    // The original tolerated any JSON whose `lastRepositoryPath` is a string.
+    let text = std.text.from_utf8_lossy(bytes)
+    let parsed: Option<PrefsFile> = try {
+        std.Option.Some(std.json.decode<PrefsFile>(text)?)
+    } catch { std.json.Bad { .. } => std.Option.None }
+    match parsed {
+        .Some(prefs) => prefs.last_repository_path
+        .None => .None
+    }
+}
+
+@derive(std.Json)
+priv struct PrefsFile {
+    schema_version: u64 = 1u64
+    @std.Json(rename_all: "camelCase", omit_empty)
+    last_repository_path: Option<str>
+}
+
+/// Record the open repository for the next launch; best effort: a failure to
+/// write never fails a request.
+pub fn save_repository(move home: str, move repo_path: Option<str>) needs { std.sys.Env, std.sys.Fs } {
+    let dir = config_dir(home)
+    let prefs = PrefsFile {
+        last_repository_path: repo_path,
+    }
+    let body = std.json.encode_pretty(prefs)
+    let wrote = try {
+        std.sys.Fs.make_dir_all(dir.clone())?
+        std.sys.Fs.write("$dir/config.json", std.bytes.of_str(body))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    let _ = wrote
+}

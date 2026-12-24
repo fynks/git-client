@@ -1,0 +1,258 @@
+// Diffs: the untracked preview (no-index against /dev/null), the tracked diff
+// with its numstat pre-check, and the caps the original applied: 2 MiB, 2000
+// lines, binary detection by NUL in the first 8 KiB.
+namespace gitclient
+
+const MAX_BYTES: u64 = 2_097_152u64
+const MAX_LINES: u64 = 2000u64
+const BINARY_SAMPLE: u64 = 8192u64
+
+const TRUNCATED_NOTE: str = "Diff truncated to the first 2000 lines (2.0 MB cap). Open the file in an editor to see the rest."
+
+/// A diff answer: either the rendered diff or the failure a handler reports.
+pub enum DiffReply {
+    Done(DiffResult)
+    Failed(GitError)
+}
+
+/// Changed lines, counted from the hunks of a unified diff.
+pub fn count_lines(diff: str) -> (u64, u64) {
+    let added: u64 = 0u64
+    let removed: u64 = 0u64
+    let in_hunk = false
+    for line in diff.split("\n") {
+        if line.starts_with("@@") {
+            in_hunk = true
+        } else if !in_hunk {
+            continue()
+        } else if line.starts_with("+") && !line.starts_with("+++") {
+            added = added + 1u64
+        } else if line.starts_with("-") && !line.starts_with("---") {
+            removed = removed + 1u64
+        }
+    }
+    (added, removed)
+}
+
+/// `1234.5 KB` / `1.2 MB`, as the original sized oversized untracked files.
+pub fn size_label(bytes: u64) -> str {
+    if bytes >= 1_048_576u64 {
+        let mb = bytes.to_f64() / 1_048_576.0
+        "${std.text.fmt_f64_fixed(mb, 1u64)} MB"
+    } else {
+        let kb = bytes.to_f64() / 1024.0
+        "${std.text.fmt_f64_fixed(kb, 1u64)} KB"
+    }
+}
+
+/// A NUL byte in the first 8 KiB marks a file as binary, as Git does. Answers
+/// `(binary, size)`; unreadable files answer `(false, 0)` like the original.
+priv fn sample_untracked(move repo_path: str, move file_path: str) -> (bool, u64) needs { std.sys.Fs } {
+    let path = "$repo_path/$file_path"
+    let stat: Option<std.sys.Stat> = try {
+        std.Option.Some(std.sys.Fs.stat(path)?)
+    } catch { std.sys.IoError { .. } => std.Option.None }
+    let info = match stat {
+        .Some(s) => s
+        .None => return (false, 0u64)
+    }
+    if !(info.kind is std.sys.FileKind.File) || info.len == 0u64 {
+        return (false, 0u64)
+    }
+    let take = if info.len < BINARY_SAMPLE { info.len } else { BINARY_SAMPLE }
+    let opened: Option<std.os.Fd> = try {
+        std.Option.Some(std.sys.Fs.open(path, std.sys.OpenHow.Read)?)
+    } catch { std.sys.IoError { .. } => std.Option.None }
+    let fd = match opened {
+        .Some(f) => f
+        .None => return (false, 0u64)
+    }
+    let read: Option<Vec<u8>> = try {
+        std.Option.Some(std.sys.Fs.read_exact_at(fd, 0u64, take)?)
+    } catch { std.sys.IoError { .. } => std.Option.None }
+    let sample = match read {
+        .Some(bytes) => bytes
+        .None => {
+            std.sys.Fs.close_quiet(fd)
+            return (false, 0u64)
+        }
+    }
+    std.sys.Fs.close_quiet(fd)
+    let binary = false
+    for b in sample {
+        if b == 0u8 {
+            binary = true
+            break()
+        }
+    }
+    (binary, info.len)
+}
+
+/// The diff of one file: untracked files go through `diff --no-index`
+/// (which exits 1 when the files differ, and that is success here); tracked
+/// files ask numstat first so a change already over the line cap never
+/// spawns a full diff.
+pub fn diff_of(
+    ctx: view GitCtx,
+    move repo_path: str,
+    move file_path: str,
+    staged: bool,
+    kind: ChangeKind,
+) -> DiffReply needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if kind is .Untracked {
+        return untracked_diff(ctx, repo_path, file_path)
+    }
+
+    // Tracked: let numstat say whether it is binary and how big the change is.
+    let args: Vec<str> = if staged {
+        ["diff", "--cached", "--numstat", "-z", "--", file_path.clone()]
+    } else {
+        ["diff", "--numstat", "-z", "--", file_path.clone()]
+    }
+    let stats = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo_path.clone(),
+        args.clone(),
+        RunOptions { read_only: true, timeout_ms: 20000u64 },
+    )
+    if !stats.ok {
+        return DiffReply.Failed(ensure_ok("Reading diff stats", args, stats))
+    }
+    let added: u64 = 0u64
+    let removed: u64 = 0u64
+    let binary = false
+    for record in stats.stdout.split("\0") {
+        if record == "" { continue() }
+        let fields = record.split("\t")
+        let a = match fields.get_cloned(0u64) {
+            .Some(v) => v
+            .None => "0"
+        }
+        let d = match fields.get_cloned(1u64) {
+            .Some(v) => v
+            .None => "0"
+        }
+        if a == "-" && d == "-" {
+            binary = true
+        }
+        match parse_decimal(a) {
+            .Some(n) => added = added + n
+            .None => ()
+        }
+        match parse_decimal(d) {
+            .Some(n) => removed = removed + n
+            .None => ()
+        }
+    }
+    if binary {
+        return DiffReply.Done(DiffResult {
+            path: file_path.clone(),
+            staged,
+            kind,
+            is_binary: true,
+            truncated: false,
+            too_large: false,
+            added: 0u64,
+            removed: 0u64,
+            diff: "",
+            truncated_note: .None,
+        })
+    }
+    // numstat undercounts (it leaves out context), so a count already above the
+    // cap means the full diff certainly is: do not spawn git diff for it.
+    let total = added + removed
+    if total > MAX_LINES {
+        return DiffReply.Done(DiffResult {
+            path: file_path.clone(),
+            staged,
+            kind,
+            is_binary: false,
+            truncated: true,
+            too_large: true,
+            added,
+            removed,
+            diff: "",
+            truncated_note: .Some("Diff has $total changed lines; preview skipped. Open the file in an editor to see the changes."),
+        })
+    }
+
+    let diff_args: Vec<str> = if staged {
+        ["diff", "--cached", "--no-ext-diff", "--no-color", "--unified=3", "--", file_path.clone()]
+    } else {
+        ["diff", "--no-ext-diff", "--no-color", "--unified=3", "--", file_path.clone()]
+    }
+    let result = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo_path,
+        diff_args.clone(),
+        RunOptions { read_only: true, timeout_ms: 30000u64, max_bytes: MAX_BYTES, max_lines: MAX_LINES },
+    )
+    let truncated = !result.ok && result.cause is .Truncated
+    if !result.ok && !truncated && !(result.cause is .Git && result.code == 1i64) {
+        return DiffReply.Failed(ensure_ok("Reading the diff", diff_args, result))
+    }
+    DiffReply.Done(DiffResult {
+        path: file_path,
+        staged,
+        kind,
+        is_binary: false,
+        truncated,
+        too_large: false,
+        added,
+        removed,
+        diff: result.stdout,
+        truncated_note: if truncated { .Some(TRUNCATED_NOTE) } else { .None },
+    })
+}
+
+priv fn untracked_diff(ctx: view GitCtx, move repo_path: str, move file_path: str) -> DiffReply needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let base = DiffResult {
+        path: file_path.clone(),
+        staged: false,
+        kind: .Untracked,
+        is_binary: false,
+        truncated: false,
+        too_large: false,
+        added: 0u64,
+        removed: 0u64,
+        diff: "",
+        truncated_note: .None,
+    }
+    let sampled = sample_untracked(repo_path.clone(), file_path.clone())
+    let binary = sampled.0
+    let size = sampled.1
+    if binary {
+        return DiffReply.Done(DiffResult { is_binary: true, ..base })
+    }
+    if size > MAX_BYTES {
+        return DiffReply.Done(DiffResult {
+            too_large: true,
+            truncated_note: .Some("This untracked file is ${size_label(size)}; the diff is not shown here."),
+            ..base
+        })
+    }
+    let args: Vec<str> = ["diff", "--no-index", "--no-color", "--", "/dev/null", file_path]
+    let result = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo_path,
+        args.clone(),
+        RunOptions { timeout_ms: 20000u64, max_bytes: MAX_BYTES, max_lines: MAX_LINES },
+    )
+    // `git diff --no-index` exits 1 when the files differ; anything else failed.
+    let truncated = !result.ok && result.cause is .Truncated
+    if !result.ok && !truncated && !(result.cause is .Git && result.code == 1i64) {
+        return DiffReply.Failed(ensure_ok("Reading the file's diff", args, result))
+    }
+    let counted = count_lines(result.stdout)
+    DiffReply.Done(DiffResult {
+        diff: result.stdout,
+        added: counted.0,
+        removed: counted.1,
+        truncated,
+        truncated_note: if truncated { .Some(TRUNCATED_NOTE) } else { .None },
+        ..base
+    })
+}

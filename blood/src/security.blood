@@ -1,0 +1,190 @@
+// Localhost security: the launcher token, the session cookie, the Host names
+// this server answers to, the origins a mutation may come from, and the CSP.
+// Every rule comes from configuration; none is derived from the request.
+namespace gitclient
+
+pub const COOKIE_NAME: str = "git_client_session"
+pub const SESSION_LIFETIME_SECS: u64 = 7u64 * 24u64 * 60u64 * 60u64
+
+/// The Content Security Policy served with the page. Vite inlines one style
+/// tag in development builds, hence `unsafe-inline` for styles only.
+pub const CSP: str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+
+/// `GIT_CLIENT_TRUSTED_HOSTS=a.example,b.example`; empty by default.
+pub fn parse_host_list(value: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    match value {
+        .None => ()
+        .Some(raw) => {
+            for part in raw.split(",") {
+                let name = part.trim()
+                if name != "" { out.push(name.lower()) }
+            }
+        }
+    }
+    out
+}
+
+/// Hexadecimal digit for a value 0..=15.
+pub fn hex_digit(n: u64) -> str {
+    match n {
+        0u64 => "0"
+        1u64 => "1"
+        2u64 => "2"
+        3u64 => "3"
+        4u64 => "4"
+        5u64 => "5"
+        6u64 => "6"
+        7u64 => "7"
+        8u64 => "8"
+        9u64 => "9"
+        10u64 => "a"
+        11u64 => "b"
+        12u64 => "c"
+        13u64 => "d"
+        14u64 => "e"
+        _ => "f"
+    }
+}
+
+/// Bytes as lowercase hex text, the one encoding tokens use.
+pub fn to_hex(raw: [u8]) -> str {
+    let out: str = ""
+    for b in raw {
+        let wide = b.to_u64()
+        out = "$out${hex_digit(wide / 16u64)}${hex_digit(wide % 16u64)}"
+    }
+    out
+}
+
+/// 64 lowercase hex characters from 32 OS-provided random bytes
+/// (`getentropy`): the source for the launcher token and the session value.
+pub fn generate_token() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let raw = std.sys.Random.bytes(32u64)?
+    to_hex(raw)
+}
+
+/// The `Set-Cookie` header for the session: HttpOnly, SameSite=Strict, one
+/// week. Read by the browser alone; script never sees it.
+pub fn build_cookie(token: str) -> str {
+    "$COOKIE_NAME=$token; HttpOnly; SameSite=Strict; Path=/; Max-Age=$SESSION_LIFETIME_SECS"
+}
+
+/// Every cookie in one `Cookie` header, by name. The first value wins for a
+/// repeated name, and an entry without `=` is skipped.
+pub fn parse_cookies(header: Option<str>) -> std.Map<str, str> {
+    let out: std.Map<str, str> = std.Map.new()
+    match header {
+        .None => ()
+        .Some(raw) => {
+            for part in raw.split(";") {
+                let at = find_opt(part, "=") ?? continue
+                if at == 0 { continue }
+                let name = part[0..at].trim()
+                if name == "" { continue }
+                if !out.contains(name) { out.insert(name, part[(at + 1u64)..].trim()) }
+            }
+        }
+    }
+    out
+}
+
+/// True for the loopback names a local server answers to, IPv6 included.
+pub fn is_local_host_name(name: str) -> bool {
+    let lower = name.lower()
+    lower == "127.0.0.1" || lower == "localhost" || lower == "[::1]" || lower == "::1"
+}
+
+/// Which host names this server accepts, given its bind configuration.
+pub struct HostPolicy {
+    /// Bound to loopback: answer only loopback names (defeats DNS rebinding).
+    pub local_only: bool
+    pub allowed_hosts: Vec<str>
+}
+
+/// A Host header this server answers as: a loopback name, an operator-listed
+/// trusted name, or any name at all when the server is exposed on purpose
+/// with no list restricting it.
+pub fn host_accepted(hostname: str, policy: HostPolicy) -> bool {
+    let name = hostname.lower()
+    if is_local_host_name(name) { return true }
+    if policy.allowed_hosts.contains(name) { return true }
+    !policy.local_only && policy.allowed_hosts.is_empty()
+}
+
+/// `str.rfind` as an Option, shared by the parsers in this package.
+pub fn rfind_opt(s: str, needle: str) -> Option<u64> {
+    try { .Some(s.rfind(needle)?) } catch { std.NotFound { .. } => .None }
+}
+
+/// One parsed origin: scheme, lower-cased host and the port it names.
+pub struct OriginParts {
+    pub scheme: str
+    pub host: str
+    pub port: u64
+    pub has_port: bool
+}
+
+/// Parse `scheme://host[:port][/...]`. Returns None for anything that is not
+/// an absolute URL with an authority, including `null` and junk text.
+pub fn parse_origin(origin: str) -> Option<OriginParts> {
+    let sep = find_opt(origin, "://") ?? return .None
+    if sep == 0 { return .None }
+    let scheme = origin[0..sep].lower()
+    if scheme != "http" && scheme != "https" { return .None }
+    let rest = origin[(sep + 3u64)..].clone()
+    match find_opt(rest, "/") {
+        .Some(at) => rest = rest[0..at].clone()
+        .None => ()
+    }
+    // Credentials in the authority would hide the real host from the checks.
+    match find_opt(rest, "@") {
+        .Some(at) => rest = rest[(at + 1u64)..].clone()
+        .None => ()
+    }
+    if rest == "" { return .None }
+    if find_opt(rest, "[") is .Some(at) {
+        // IPv6 literal: the port, when present, follows the closing bracket.
+        let close = find_opt(rest, "]") ?? return .None
+        let host = rest[0..(close + 1u64)].clone()
+        let port: u64 = 0u64
+        let has_port = false
+        if close + 1u64 < rest.len() && rest.byte(close + 1u64) == 58u8 {
+            let port_text = rest[(close + 2u64)..].clone()
+            let parsed = std.num.parse_u64(port_text) ?? return .None
+            port = parsed
+            has_port = true
+        }
+        return .Some(OriginParts { scheme, host: host.lower(), port, has_port })
+    }
+    match rfind_opt(rest, ":") {
+        .Some(at) => {
+            if at == 0 { return .None }
+            let port_text = rest[(at + 1u64)..].clone()
+            if port_text == "" { return .None }
+            let parsed = std.num.parse_u64(port_text) ?? return .None
+            .Some(OriginParts { scheme, host: rest[0..at].lower(), port: parsed, has_port: true })
+        }
+        .None => .Some(OriginParts { scheme, host: rest.lower(), port: 0u64, has_port: false })
+    }
+}
+
+/// A mutation must come from this server's own loopback origin at its own
+/// port, or from a trusted name (any port: a proxy may terminate TLS
+/// elsewhere). A missing origin is allowed for reads only.
+pub fn origin_accepted(origin: Option<str>, policy: HostPolicy, port: u64, allow_missing: bool) -> bool {
+    let raw = match origin {
+        .None => return allow_missing
+        .Some(text) => text
+    }
+    if raw == "" { return allow_missing }
+    let parts = parse_origin(raw) ?? return false
+    if policy.allowed_hosts.contains(parts.host) { return true }
+    if !is_local_host_name(parts.host) { return !policy.local_only }
+    // Loopback names must be plain HTTP on this port: this server does not
+    // speak TLS, and another port is another server.
+    if parts.scheme != "http" { return false }
+    if port == 0u64 { return true }
+    let origin_port = if parts.has_port { parts.port } else { 80u64 }
+    origin_port == port
+}

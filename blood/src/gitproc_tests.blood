@@ -1,0 +1,61 @@
+// Smoke tests for the git process runner and failure classifier.
+namespace gitclient
+
+test "run git --version" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        assert find_git_bin() is .Some(_)
+        let bin = match find_git_bin() {
+            .Some(path) => path
+            .None => ""
+        }
+        let res = run_git(bin, [], "", ["--version"], RunOptions {})
+        assert res.ok
+        assert res.stdout.starts_with("git version")
+    }
+}
+
+test "classify known failures" {
+    let args: Vec<str> = ["push"]
+    assert classify_git_error(args, "To x\n ! [rejected]        main -> main (non-fast-forward)\nerror: failed to push some refs", 1i64)
+        == "Push rejected: the remote contains newer commits."
+    assert classify_git_error(["clone"], "fatal: could not read Username for 'https://x': terminal prompts disabled", 128i64)
+        == "Authentication failed."
+    assert classify_git_error(["status"], "fatal: not a git repository (or any of the parent directories): .git", 128i64)
+        == "Not a Git repository."
+    let unk = classify_git_error(["fetch"], "error: something odd\nremote: enumerating objects", 1i64)
+    assert unk == "Git operation failed (fetch): error: something odd"
+}
+
+test "missing folder reports no_folder" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        assert find_git_bin() is .Some(_)
+        let bin = match find_git_bin() {
+            .Some(path) => path
+            .None => ""
+        }
+        let res = run_git(bin, [], "/tmp/definitely-not-here-12345", ["status"], RunOptions {})
+        assert !res.ok
+        assert res.cause is .MissingFolder
+    }
+}
+
+test "env pins prompt and locale" {
+    let base: Vec<str> = ["PATH=/usr/bin", "GIT_TERMINAL_PROMPT=1", "LC_ALL=de_DE.UTF-8"]
+    let env = env_for(base, true)
+    let has_old_prompt = find_opt_entry(env, "GIT_TERMINAL_PROMPT=1")
+    assert !has_old_prompt
+    assert has_entry(env, "GIT_TERMINAL_PROMPT=0")
+    assert has_entry(env, "LC_ALL=C")
+    assert has_entry(env, "GIT_OPTIONAL_LOCKS=0")
+}
+
+fn has_entry(list: Vec<str>, want: str) -> bool {
+    for entry in list {
+        if entry == want { return true }
+    }
+    false
+}
+
+fn find_opt_entry(list: Vec<str>, want: str) -> bool {
+    has_entry(list, want)
+}

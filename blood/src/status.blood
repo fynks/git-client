@@ -1,0 +1,624 @@
+// `git status --porcelain=v2 -z --branch --untracked-files=all`: parsing, the
+// cached repository state, and the status a refresh returns. Parsing is byte
+// faithful to the original application so the UI reads the same shapes.
+namespace gitclient
+
+// ---------------------------------------------------------------------------
+// Porcelain v2 parsing
+// ---------------------------------------------------------------------------
+
+priv fn kind_of(code: u8) -> ChangeKind {
+    if code == 77u8 { .Modified }        // M
+    else if code == 65u8 { .Added }      // A
+    else if code == 68u8 { .Deleted }    // D
+    else if code == 82u8 { .Renamed }    // R
+    else if code == 67u8 { .Copied }     // C
+    else if code == 84u8 { .TypeChange } // T
+    else if code == 85u8 { .Unmerged }   // U
+    else { .Modified }
+}
+
+priv fn unchanged(code: u8) -> bool {
+    code == 46u8 || code == 32u8 // "." or " "
+}
+
+/// The path of a record: the remainder after its N space-separated fields, so
+/// names with spaces, tabs or newlines survive.
+priv fn rest_of(move record: str, fields: u64) -> str {
+    for _ in 0..fields {
+        match find_opt(record, " ") {
+            .Some(at) => record = record[(at + 1u64)..].clone()
+            .None => return ""
+        }
+    }
+    record
+}
+
+/// The first unsigned decimal run in `text` after a `sign` byte (`+` or `-`),
+/// as the original's `/\+(\d+)/` and `/-(\d+)/` regexes matched them.
+priv fn number_after(text: str, sign: u8) -> Option<u64> {
+    for i in 0..text.len {
+        if text.byte(i) == sign {
+            let end = i + 1u64
+            for j in (i + 1u64)..text.len {
+                let b = text.byte(j)
+                if b >= 48u8 && b <= 57u8 { end = j + 1u64 } else { break }
+            }
+            if end > i + 1u64 {
+                return parse_decimal(text[(i + 1u64)..end].clone())
+            }
+        }
+    }
+    .None
+}
+
+/// Digits to a number, saturating instead of wrapping.
+pub fn parse_decimal(digits: str) -> Option<u64> {
+    if digits == "" { return .None }
+    let value: u64 = 0u64
+    for i in 0..digits.len {
+        let b = digits.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        let d = (b - 48u8).to_u64()
+        value = if value > (18_446_744_073_709_551_615u64 - d) / 10u64 {
+            18_446_744_073_709_551_615u64
+        } else {
+            value * 10u64 + d
+        }
+    }
+    .Some(value)
+}
+
+/// One parsed status: branch header facts plus the flat file list.
+pub struct ParsedStatus {
+    pub branch: BranchInfo
+    pub files: Vec<FileChange>
+    pub staged_count: u64
+    pub unstaged_count: u64
+}
+
+/// Record a change in one section; ids are `section:path`, exactly as the
+/// original keys them.
+priv fn add_change(
+    move parsed: ParsedStatus,
+    move path: str,
+    section: FileSection,
+    kind: ChangeKind,
+    move old_path: Option<str>,
+    move index_status: Option<str>,
+    move worktree_status: Option<str>,
+    move similarity: Option<u64>,
+) -> ParsedStatus {
+    let staged = match section {
+        .Staged => true
+        .Unstaged => false
+    }
+    let id = if staged { "staged:$path" } else { "unstaged:$path" }
+    let file = FileChange {
+        id,
+        path,
+        old_path,
+        kind,
+        section,
+        index_status,
+        worktree_status,
+        similarity,
+    }
+    let counted = parsed
+    if staged { counted.staged_count = counted.staged_count + 1u64 } else { counted.unstaged_count = counted.unstaged_count + 1u64 }
+    counted.files.push(file)
+    counted
+}
+
+/// Parse a full `--porcelain=v2 -z --branch` payload.
+pub fn parse_status(raw: str) -> ParsedStatus {
+    let branch = BranchInfo {
+        head: .None,
+        unborn: false,
+        detached: false,
+        upstream: .None,
+        ahead: .None,
+        behind: .None,
+    }
+    let parsed = ParsedStatus { branch, files: Vec.new(), staged_count: 0u64, unstaged_count: 0u64 }
+    let tokens = raw.split("\0")
+    loop (i: u64 = 0) {
+        if i >= tokens.len() { break }
+        let record = match tokens.get_cloned(i) {
+            .Some(t) => t
+            .None => ""
+        }
+        if record == "" { continue(i + 1u64) }
+        let consumed_next = parse_record(mut parsed, record, tokens, i)
+        // A rename record consumes the following token as its old path.
+        if consumed_next { continue(i + 2u64) } else { continue(i + 1u64) }
+    }
+    parsed
+}
+
+/// One porcelain-v2 record. Answers whether the next token was consumed (the
+/// rename record's original path). `parsed` is updated in place.
+priv fn parse_record(
+    mut parsed: ParsedStatus,
+    move record: str,
+    tokens: Vec<str>,
+    i: u64,
+) -> bool {
+    let first = if record.len > 0u64 { record.byte(0u64) } else { 0u8 }
+    if first == 35u8 {
+        // "# branch.head name", "# branch.upstream name", "# branch.ab +a -b"
+        let body = if record.len >= 2u64 { record[2..].clone() } else { "" }
+        if body.starts_with("branch.head ") {
+            let name = body[12..].clone()
+            if name == "(initial)" {
+                parsed.branch.unborn = true
+            } else if name == "(detached)" {
+                parsed.branch.detached = true
+            } else {
+                parsed.branch.head = .Some(name)
+            }
+        } else if body.starts_with("branch.upstream ") {
+            parsed.branch.upstream = .Some(body[16..].clone())
+        } else if body.starts_with("branch.ab ") {
+            match number_after(body, 43u8) {
+                .Some(ahead) => parsed.branch.ahead = .Some(ahead)
+                .None => ()
+            }
+            match number_after(body, 45u8) {
+                .Some(behind) => parsed.branch.behind = .Some(behind)
+                .None => ()
+            }
+        }
+        false
+    } else if first == 63u8 {
+        // "? path" — untracked.
+        if record.len > 2u64 {
+            parsed = add_change(move parsed, record[2..].clone(), .Unstaged, .Untracked, .None, .None, .None, .None)
+        }
+        false
+    } else if first == 49u8 {
+        // "1 XY sub mH mI mW hH hW path"
+        let fields = record.split(" ")
+        let xy = match fields.get_cloned(1u64) {
+            .Some(v) => v
+            .None => ".."
+        }
+        let x = if xy.len > 0u64 { xy.byte(0u64) } else { 46u8 }
+        let y = if xy.len > 1u64 { xy.byte(1u64) } else { 46u8 }
+        let path = rest_of(record, 8u64)
+        if !unchanged(x) {
+            parsed = add_change(
+                move parsed,
+                path.clone(),
+                .Staged,
+                kind_of(x),
+                .None,
+                .Some(one_char(x)),
+                .None,
+                .None,
+            )
+        }
+        if !unchanged(y) {
+            parsed = add_change(
+                move parsed,
+                path,
+                .Unstaged,
+                kind_of(y),
+                .None,
+                .None,
+                .Some(one_char(y)),
+                .None,
+            )
+        }
+        false
+    } else if first == 50u8 {
+        // "2 XY sub mH mI mW hH hX score path origPath"
+        let fields = record.split(" ")
+        let xy = match fields.get_cloned(1u64) {
+            .Some(v) => v
+            .None => ".."
+        }
+        let score_raw = match fields.get_cloned(8u64) {
+            .Some(v) => v
+            .None => "R100"
+        }
+        let path = rest_of(record, 9u64)
+        let old_path = match tokens.get_cloned(i + 1u64) {
+            .Some(t) => if t == "" { path.clone() } else { t }
+            .None => path.clone()
+        }
+        let similarity: Option<u64> = if score_raw.len() > 1u64 {
+            parse_decimal(score_raw[1..].clone())
+        } else {
+            .None
+        }
+        let x = if xy.len > 0u64 { xy.byte(0u64) } else { 46u8 }
+        let y = if xy.len > 1u64 { xy.byte(1u64) } else { 46u8 }
+        if !unchanged(x) {
+            let kind: ChangeKind = if x == 67u8 { .Copied } else { .Renamed }
+            parsed = add_change(
+                move parsed,
+                path.clone(),
+                .Staged,
+                kind,
+                .Some(old_path.clone()),
+                .Some(one_char(x)),
+                .None,
+                similarity,
+            )
+        }
+        if !unchanged(y) {
+            parsed = add_change(
+                move parsed,
+                path,
+                .Unstaged,
+                kind_of(y),
+                .Some(old_path),
+                .None,
+                .Some(one_char(y)),
+                similarity,
+            )
+        }
+        true
+    } else if first == 117u8 {
+        // "u XY sub m1 m2 m3 mW h1 h2 h3 path" — unmerged.
+        let fields = record.split(" ")
+        let y = match fields.get_cloned(1u64) {
+            .Some(v) => if v.len > 1u64 { v.byte(1u64) } else { 46u8 }
+            .None => 46u8
+        }
+        let path = rest_of(record, 10u64)
+        parsed = add_change(
+            move parsed,
+            path,
+            .Unstaged,
+            .Unmerged,
+            .None,
+            .None,
+            .Some(one_char(y)),
+            .None,
+        )
+        false
+    } else {
+        false
+    }
+}
+
+priv fn one_char(b: u8) -> str {
+    std.text.from_scalar(b.to_u32())
+}
+
+// ---------------------------------------------------------------------------
+// Push and pull gating
+// ---------------------------------------------------------------------------
+
+/// Push only on the remote's default branch; unknown (None) blocks it. Never
+/// guessed: a fetch resolves it.
+pub fn push_info(branch: BranchInfo, move remote_default_branch: Option<str>) -> PushInfo {
+    let push = PushInfo {
+        allowed: false,
+        reason: .None,
+        remote: .None,
+        default_branch: remote_default_branch.clone(),
+    }
+    if branch.head is .None {
+        push.reason = .Some(if branch.unborn {
+            "Create an initial commit before pushing."
+        } else {
+            "Detached HEAD: check out a branch to push."
+        })
+    } else if remote_default_branch is .None {
+        push.reason = .Some("The remote's default branch is not known yet. Fetch to resolve it.")
+    } else {
+        let want = match remote_default_branch {
+            .Some(name) => name
+            .None => ""
+        }
+        let have = match branch.head {
+            .Some(name) => name
+            .None => ""
+        }
+        if have == want {
+            push.allowed = true
+        } else {
+            push.reason = .Some("Push is enabled only on the default branch '$want'.")
+        }
+    }
+    push
+}
+
+// ---------------------------------------------------------------------------
+// The open repository and the status a refresh returns
+// ---------------------------------------------------------------------------
+
+/// The login name this process runs as: `USER`, then `LOGNAME`, then the last
+/// part of the home folder.
+pub fn username_from_env(move user: Option<str>, move logname: Option<str>, move home: str) -> str {
+    let u = match user {
+        .Some(v) => v.trim()
+        .None => ""
+    }
+    if u != "" { return u }
+    let l = match logname {
+        .Some(v) => v.trim()
+        .None => ""
+    }
+    if l != "" { return l }
+    let trimmed = trim_trailing(home, 47u8)
+    match rfind_opt(trimmed, "/") {
+        .Some(pos) => {
+            let last = trimmed[(pos + 1u64)..].clone()
+            if last != "" { last } else { "user" }
+        }
+        .None => {
+            if trimmed != "" { trimmed } else { "user" }
+        }
+    }
+}
+
+/// `s` with every trailing `c` byte gone (the original's `trimEndMatches`).
+priv fn trim_trailing(move s: str, c: u8) -> str {
+    loop {
+        if s.len() == 0u64 { break }
+        if s.byte(s.len() - 1u64) != c { break }
+        s = s[0..(s.len() - 1u64)].clone()
+    }
+    s
+}
+
+/// Cached remote facts; recomputed whenever the remote list is empty.
+pub struct RepoMeta {
+    pub root: str
+    pub remotes: Vec<str>
+    pub default_remote: str
+    pub remote_default_branch: Option<str>
+}
+
+/// The open repository, as the handlers share it.
+pub struct RepoState {
+    pub repo_path: Option<str>
+    /// The work-tree root, resolved once and cached: one process fewer.
+    pub toplevel: Option<str>
+    /// Cached remote list and default branch; None when it must be re-read.
+    pub meta: Option<RepoMeta>
+    pub default_remote: str
+}
+
+pub fn repo_state(move repo_path: Option<str>) -> RepoState {
+    RepoState { repo_path, toplevel: .None, meta: .None, default_remote: "origin" }
+}
+
+/// Everything a run of the server needs to drive git.
+pub struct GitCtx {
+    /// Absolute path of the git binary, resolved at startup.
+    pub git_bin: str
+    /// The process environment the children inherit.
+    pub base_env: Vec<str>
+    pub home: str
+    pub user: str
+}
+
+/// The status a no-repository state reports.
+pub fn no_repo(git_available: bool, move error: Option<str>, ctx: view GitCtx) -> RepoStatus {
+    RepoStatus {
+        open: false,
+        repo_path: .None,
+        is_git_repo: false,
+        git_available,
+        error,
+        branch: BranchInfo { head: .None, unborn: false, detached: false, upstream: .None, ahead: .None, behind: .None },
+        files: Vec.new(),
+        staged_count: 0u64,
+        unstaged_count: 0u64,
+        remotes: Vec.new(),
+        default_remote: "origin",
+        remote_default_branch: .None,
+        push: PushInfo { allowed: false, reason: .Some("No repository is open."), remote: .None, default_branch: .None },
+        pull: PullInfo { allowed: false, reason: .Some("No repository is open.") },
+        home: .Some(ctx.home.clone()),
+        user: .Some(ctx.user.clone()),
+    }
+}
+
+/// The remote list, and the remote's default branch, from a `git remote`
+/// output already in hand. Never touches the network: an unknown default stays
+/// unknown and push is disabled until a fetch resolves it.
+priv fn read_remotes(ctx: view GitCtx, move root: str, preferred: str, move list: str) -> RepoMeta needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let remotes: Vec<str> = []
+    for line in list.split("\n") {
+        let trimmed = line.trim()
+        if trimmed != "" { remotes.push(trimmed.clone()) }
+    }
+    let found = if has_str(remotes, preferred) {
+        preferred
+    } else {
+        match remotes.get_cloned(0u64) {
+            .Some(first) => first
+            .None => ""
+        }
+    }
+    let remote_default_branch: Option<str> = .None
+    if found != "" {
+        let head = run_git(
+            ctx.git_bin,
+            ctx.base_env.clone(),
+            root,
+            ["symbolic-ref", "--short", "refs/remotes/$found/HEAD"],
+            RunOptions { read_only: true, timeout_ms: 5000u64 },
+        )
+        if head.ok && head.stdout.trim() != "" {
+            let trimmed = head.stdout.trim()
+            // `origin/main` -> `main`: everything before the first slash.
+            remote_default_branch = .Some(match find_opt(trimmed, "/") {
+                .Some(slash) => trimmed[(slash + 1u64)..].clone()
+                .None => trimmed
+            })
+        }
+    }
+    RepoMeta {
+        root,
+        remotes,
+        default_remote: if found != "" { found } else { preferred },
+        remote_default_branch,
+    }
+}
+
+priv fn has_str(list: Vec<str>, want: str) -> bool {
+    for entry in list {
+        if entry == want { return true }
+    }
+    false
+}
+
+priv fn reason_of(cause: Failure) -> Option<str> {
+    match cause {
+        .Truncated => .Some("The working tree has too many changes to display (status exceeded the output limit).")
+        .Timeout => .Some("Reading the repository status timed out. Try refreshing.")
+        .MissingGit => .Some("Git is not installed.")
+        .MissingFolder => .Some("The folder no longer exists.")
+        .Git => .None
+    }
+}
+
+/// A refresh result: the status, plus whether the repository was closed for
+/// good (so the caller persists the loss).
+pub struct StatusOutcome {
+    pub status: RepoStatus
+    pub closed: bool
+}
+
+/// The status a refresh returns. Runs against the shared state behind `cell`.
+pub fn status_of(
+    cell: view std.sync.Mutex<RepoState>,
+    ctx: view GitCtx,
+) -> StatusOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    cell.with { mut state => status_refresh(mut state, ctx) }
+}
+
+pub fn status_refresh(mut state: RepoState, ctx: view GitCtx) -> StatusOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if ctx.git_bin == "" {
+        return StatusOutcome { status: no_repo(false, .Some("Git is not installed."), ctx), closed: false }
+    }
+    if state.repo_path is .None {
+        return StatusOutcome { status: no_repo(true, .None, ctx), closed: false }
+    }
+    let path = match state.repo_path {
+        .Some(p) => p.clone()
+        .None => ""
+    }
+    if state.toplevel is .None {
+        let top = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), path.clone(), ["rev-parse", "--show-toplevel"], RunOptions { read_only: true, timeout_ms: 5000u64 })
+        if !top.ok || top.stdout.trim() == "" {
+            state.repo_path = .None
+            state.toplevel = .None
+            let message = if top.ok {
+                "Not a Git repository."
+            } else {
+                match reason_of(top.cause) {
+                    .Some(r) => r
+                    .None => classify_git_error(["rev-parse"], top.stderr, top.code)
+                }
+            }
+            return StatusOutcome { status: no_repo(true, .Some(message), ctx), closed: true }
+        }
+        state.toplevel = .Some(top.stdout.trim().clone())
+    }
+    let root = match state.toplevel {
+        .Some(r) => r.clone()
+        .None => ""
+    }
+
+    // The remote list changes rarely and is independent of status, so it is
+    // cached; "no remotes" is not, so a remote added in a terminal is noticed.
+    let cached: Option<RepoMeta> = match state.meta.clone() {
+        .Some(meta) => if meta.root == root && meta.remotes.len() > 0u64 { .Some(meta) } else { .None }
+        .None => .None
+    }
+    let status = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        root.clone(),
+        ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"],
+        RunOptions { read_only: true, timeout_ms: 15000u64, max_bytes: 16_777_216u64 },
+    )
+    if !status.ok {
+        if status.cause is .MissingFolder {
+            state.repo_path = .None
+            state.toplevel = .None
+            let message = match reason_of(status.cause) {
+                .Some(r) => r
+                .None => "The folder no longer exists."
+            }
+            return StatusOutcome { status: no_repo(true, .Some(message), ctx), closed: true }
+        }
+        let git_still = !(status.cause is .MissingGit)
+        let message = match reason_of(status.cause) {
+            .Some(r) => r
+            .None => classify_git_error(["status"], status.stderr, status.code)
+        }
+        return StatusOutcome { status: no_repo(git_still, .Some(message), ctx), closed: false }
+    }
+
+    let meta = match cached {
+        .Some(m) => m
+        .None => read_remotes(ctx, root.clone(), state.default_remote.clone(), remote_output(ctx, root.clone()))
+    }
+    state.meta = .Some(meta.clone())
+    let parsed = parse_status(status.stdout)
+    let remote = if has_str(meta.remotes, meta.default_remote.clone()) { meta.default_remote.clone() } else { "" }
+    let branch = parsed.branch
+    let push = push_info(branch, meta.remote_default_branch.clone())
+    push.remote = .Some(remote.clone())
+    if remote == "" {
+        push.allowed = false
+        push.reason = .Some("No remote repository is configured.")
+    }
+    let pull = PullInfo { allowed: false, reason: .None }
+    if branch.head is .None {
+        pull.reason = .Some("No branch is checked out.")
+    } else if parsed.staged_count > 0u64 || parsed.unstaged_count > 0u64 {
+        pull.reason = .Some("Cannot pull while uncommitted changes exist.")
+    } else if branch.upstream is .None {
+        pull.reason = .Some("This branch has no upstream configured.")
+    } else {
+        pull.allowed = true
+    }
+
+    let status_reply = RepoStatus {
+        open: true,
+        repo_path: .Some(root),
+        is_git_repo: true,
+        git_available: true,
+        error: .None,
+        branch,
+        files: parsed.files,
+        staged_count: parsed.staged_count,
+        unstaged_count: parsed.unstaged_count,
+        remotes: meta.remotes,
+        default_remote: meta.default_remote,
+        remote_default_branch: meta.remote_default_branch,
+        push,
+        pull,
+        home: .None,
+        user: .Some(ctx.user.clone()),
+    }
+    StatusOutcome { status: status_reply, closed: false }
+}
+
+/// The `git remote` listing, run separately so the cached path skips it.
+priv fn remote_output(ctx: view GitCtx, root: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let res = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), root, ["remote"], RunOptions { read_only: true, timeout_ms: 5000u64 })
+    if res.ok { res.stdout } else { "" }
+}
+
+/// The changes of one path, without scanning the whole tree.
+pub fn changes_of(ctx: view GitCtx, move repo_path: str, move path: str) -> Vec<FileChange> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let result = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo_path,
+        ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--", path],
+        RunOptions { read_only: true, timeout_ms: 15000u64, max_bytes: 1_048_576u64 },
+    )
+    if result.ok { parse_status(result.stdout).files } else { Vec.new() }
+}

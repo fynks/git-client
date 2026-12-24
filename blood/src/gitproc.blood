@@ -1,0 +1,301 @@
+// Git through child processes: argument vectors only, literal pathspecs, no
+// terminal prompts, both streams captured within budgets, and a typed result.
+// Git is the authority over repository state; this module only runs it and
+// explains what it answered.
+namespace gitclient
+
+/// Why a run did not succeed.
+@derive(std.Eq, std.Show, Copy)
+pub enum Failure {
+    /// Git answered nonzero.
+    Git
+    /// The run budget elapsed and the child was killed.
+    Timeout
+    /// The output passed its capture limit and the child was stopped.
+    Truncated
+    /// No `git` executable was found.
+    MissingGit
+    /// The working folder the child was pointed at is gone.
+    MissingFolder
+}
+
+/// Everything one run answers, success or not.
+@derive(std.Eq, std.Show)
+pub struct GitResult {
+    pub ok: bool
+    pub stdout: str
+    pub stderr: str
+    /// Exit code, or -1 when the child ended another way.
+    pub code: i64
+    pub cause: Failure
+}
+
+/// Knobs one run accepts; every field defaults to the plain safe run.
+pub struct RunOptions {
+    /// A read-only run also leaves no optional lock files behind.
+    pub read_only: bool = false
+    /// Run budget; 0 means no limit.
+    pub timeout_ms: u64 = 0
+    /// Capture cap for the child's streams; 0 means the runtime default.
+    pub max_bytes: u64 = 0
+    /// Stop buffering stdout after this many lines; 0 means no limit.
+    pub max_lines: u64 = 0
+}
+
+
+/// A Git failure a handler can answer with a message and a code.
+@derive(std.Eq, std.Show)
+pub struct GitError {
+    pub message: str
+    pub code: str
+}
+
+pub fn git_error(move message: str) -> GitError { GitError { message, code: "git_error" } }
+
+// ---------------------------------------------------------------------------
+// Finding git, and the environment a child runs in
+// ---------------------------------------------------------------------------
+
+/// The absolute path of `git`, so a PATH entry cannot shadow it with another
+/// program. Resolved once, at startup, and passed down from `main`.
+pub fn find_git_bin() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var("PATH") ?? return .None
+    for dir in path.split(":") {
+        if dir == "" { continue }
+        let candidate = "$dir/git"
+        match try { std.sys.Fs.stat(candidate)? } catch { std.sys.IoError { .. } => continue } {
+            st => if st.kind is std.sys.FileKind.File { return .Some(candidate) }
+        }
+    }
+    .None
+}
+
+/// The child environment: the process's own variables with git's prompt and
+/// locale pinned, and no optional lock files on a read-only run.
+pub fn env_for(base: Vec<str>, read_only: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for entry in base {
+        let drop = find_opt(entry, "=") is .Some(at)
+            && (starts_with_key(entry, at, "GIT_TERMINAL_PROMPT")
+                || starts_with_key(entry, at, "LC_ALL")
+                || (read_only && starts_with_key(entry, at, "GIT_OPTIONAL_LOCKS")))
+        if !drop { out.push(entry.clone()) }
+    }
+    out.push("GIT_TERMINAL_PROMPT=0")
+    out.push("LC_ALL=C")
+    if read_only { out.push("GIT_OPTIONAL_LOCKS=0") }
+    out
+}
+
+priv fn starts_with_key(entry: str, at: u64, key: str) -> bool {
+    at == key.len() && entry[0..at] == key
+}
+
+/// `str.find` as an Option, shared by the parsers in this package.
+pub fn find_opt(s: str, needle: str) -> Option<u64> {
+    try { .Some(s.find(needle)?) } catch { std.NotFound { .. } => .None }
+}
+
+// ---------------------------------------------------------------------------
+// Running git
+// ---------------------------------------------------------------------------
+
+/// Run `git` with an argument vector, capture both streams, and answer a
+/// typed result. Every argument is passed verbatim: nothing is ever
+/// interpolated into a shell command.
+pub fn run_git(
+    git_bin: str,
+    base_env: Vec<str>,
+    cwd: str,
+    args: Vec<str>,
+    opts: RunOptions,
+) -> GitResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let argv: Vec<str> = ["--literal-pathspecs"]
+    for a in args { argv.push(a.clone()) }
+    let cmd = std.sys.Command {
+        program: git_bin.clone(),
+        args: argv,
+        cwd: cwd.clone(),
+        env: .Some(env_for(base_env, opts.read_only)),
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: opts.timeout_ms * 1_000_000u64,
+    }
+    let limit = if opts.max_bytes == 0u64 { std.sys.MAX_CAPTURE_BYTES } else { opts.max_bytes }
+    let outcome: std.Result<std.sys.BytesOutput, GitResult> = try {
+        std.Result.Ok(std.sys.run_bytes(cmd, limit)?)
+    } catch { e => std.Result.Err(spawn_failed_result(e, cwd)) }
+    let out = match outcome {
+        .Ok { value: bytes } => bytes
+        .Err { error: early } => { return early }
+    }
+    let text = std.text.from_utf8_lossy(out.stdout)
+    let errs = std.text.from_utf8_lossy(out.stderr)
+    // A line cap cuts stdout after N complete lines, exactly as the original
+    // stopped buffering mid-stream; anything past it marks the run truncated.
+    if opts.max_lines > 0u64 {
+        let seen: u64 = 0u64
+        let cut = text.len()
+        for i in 0..text.len() {
+            if text.byte(i) == 10u8 {
+                seen = seen + 1u64
+                if seen == opts.max_lines {
+                    cut = i + 1u64
+                    break
+                }
+            }
+        }
+        if cut < text.len() {
+            text = text[0..cut].clone()
+            return GitResult { ok: false, stdout: text, stderr: errs, code: 0i64, cause: .Truncated }
+        }
+    }
+    if out.truncated {
+        return GitResult { ok: false, stdout: text, stderr: errs, code: 0i64, cause: .Truncated }
+    }
+    if out.timed_out {
+        return GitResult { ok: false, stdout: "", stderr: errs, code: -1i64, cause: .Timeout }
+    }
+    match out.status {
+        .Code { code } => {
+            if code == 0u8 {
+                GitResult { ok: true, stdout: text, stderr: errs, code: 0i64, cause: .Git }
+            } else {
+                GitResult { ok: false, stdout: text, stderr: errs, code: code.to_i64(), cause: .Git }
+            }
+        }
+        _ => GitResult { ok: false, stdout: text, stderr: errs, code: -1i64, cause: .Git }
+    }
+}
+
+priv fn explain_io(e: std.sys.IoError) -> str {
+    "$e"
+}
+
+/// A run with text fed to the child's stdin (`git commit -F -`). Captures both
+/// streams without a byte cap; commit output is small.
+/// A failed spawn: the folder is gone, or git is not installed.
+priv fn spawn_failed_result(e: std.sys.IoError, cwd: str) -> GitResult needs { std.sys.Fs } {
+    let cwd_stands = try { std.sys.Fs.exists(cwd)? } catch { std.sys.IoError { .. } => false }
+    if cwd_stands {
+        GitResult { ok: false, stdout: "", stderr: "git not found", code: 127i64, cause: .MissingGit }
+    } else {
+        GitResult { ok: false, stdout: "", stderr: explain_io(e), code: -1i64, cause: .MissingFolder }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Explaining a failure
+// ---------------------------------------------------------------------------
+
+/// Lines in which git says what it is doing, not what went wrong.
+fn is_progress_line(line: str) -> bool {
+    let prefixes: Vec<str> = [
+        "cloning into ",
+        "from ",
+        "to ",
+        "receiving ",
+        "resolving ",
+        "updating ",
+        "warning: ",
+        "hint: ",
+        "remote: enumerating",
+        "remote: counting",
+        "remote: compressing",
+        "remote: total",
+    ]
+    let lower = line.lower()
+    for p in prefixes {
+        if lower.starts_with(p) { return true }
+    }
+    // " [^!]": a context line of a conflict listing is progress noise too.
+    if line.starts_with(" ") && line.len() > 1u64 && line.byte(1u64) != 33u8 { return true }
+    false
+}
+
+/// Does `second` appear in `text` after `first` does? The original regexes
+/// joined patterns with `.*`; the same facts, checked without a regex engine.
+fn two_in_order(text: str, first: str, second: str) -> bool {
+    let at = find_opt(text, first) ?? return false
+    try {
+        let _ = text.find_from(second, at)?
+        true
+    } catch { std.NotFound { .. } => false }
+}
+
+/// The user-facing message for a git failure: a plain explanation when the
+/// failure is a known one, git's own reason otherwise, never its progress.
+pub fn classify_git_error(args: Vec<str>, stderr: str, code: i64) -> str {
+    let text = stderr.lower()
+    let head = match args.get_cloned(0u64) {
+        .Some(a) => a.lower()
+        .None => ""
+    }
+    if code == 127i64 || text.contains("git not found") { return "Git is not installed." }
+    if text.contains("not a git repository") || text.contains("must be run in a work tree") {
+        return "Not a Git repository."
+    }
+    if text.contains("dubious ownership") || text.contains("unsafe repository") {
+        return "Git refuses this folder because another user owns it (see Git's safe.directory setting)."
+    }
+    if text.contains("authentication failed")
+        || text.contains("could not read username")
+        || text.contains("permission denied (publickey)")
+        || text.contains("terminal prompts disabled")
+    {
+        return "Authentication failed."
+    }
+    if text.contains("non-fast-forward") || two_in_order(text, "rejected", "fetch first")
+        || two_in_order(text, "rejected", "non-fast")
+    {
+        return "Push rejected: the remote contains newer commits."
+    }
+    if text.contains("could not resolve host")
+        || text.contains("connection timed out")
+        || text.contains("unable to access")
+        || text.contains("unable to connect")
+        || text.contains("network is unreachable")
+        || text.contains("failed to connect")
+    {
+        return "Network error: could not reach the remote."
+    }
+    if text.contains("no configured push destination")
+        || text.contains("no upstream")
+        || text.contains("there is no tracking information")
+    {
+        return "No upstream branch is configured for this branch."
+    }
+    if text.contains("dst refspec") || text.contains("remote part of the refspec") {
+        return "The remote does not have the requested branch."
+    }
+    if text.contains("already up to date") { return "Already up to date." }
+    if head == "pull" && text.contains("you have unstaged changes") {
+        return "Cannot pull while uncommitted changes exist."
+    }
+    let reason: str = ""
+    for line in stderr.split("\r\n") {
+        for part in line.split("\n") {
+            let trimmed = part.trim()
+            if trimmed == "" { continue }
+            if is_progress_line(trimmed) { continue }
+            reason = trimmed
+            break
+        }
+        if reason != "" { break }
+    }
+    if reason == "" { reason = "unknown error" }
+    let label = if head == "" { "git" } else { head }
+    "Git operation failed ($label): $reason"
+}
+
+/// Turn a failed result into a GitError a handler can answer with.
+pub fn ensure_ok(label: str, args: Vec<str>, result: GitResult) -> GitError {
+    if result.ok { return GitError { message: "", code: "" } }
+    match result.cause {
+        .MissingGit => GitError { message: "Git is not installed.", code: "git_missing" }
+        .MissingFolder => GitError { message: "The folder no longer exists.", code: "no_folder" }
+        .Timeout => GitError { message: "$label timed out.", code: "timeout" }
+        .Truncated => GitError { message: "$label produced too much output and was stopped.", code: "truncated" }
+        .Git => GitError { message: classify_git_error(args, result.stderr, result.code), code: "git_error" }
+    }
+}

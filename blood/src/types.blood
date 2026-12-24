@@ -1,0 +1,244 @@
+// Shared API types: the JSON shapes the browser UI reads. Field names carry
+// `rename`/`omit_empty` attributes so the wire format matches the original
+// application byte for byte, including `null` heads and omitted optional
+// fields.
+namespace gitclient
+
+// ---------------------------------------------------------------------------
+// Changes
+// ---------------------------------------------------------------------------
+
+/// One kind of change a file can carry; the wire names match porcelain v2.
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "lowercase")
+pub enum ChangeKind {
+    Modified
+    Added
+    Deleted
+    Renamed
+    Copied
+    Untracked
+    Unmerged
+    TypeChange
+}
+
+/// Where a change appears: the index (staged) or the work tree (unstaged).
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "lowercase")
+pub enum FileSection {
+    Staged
+    Unstaged
+}
+
+/// A single appearance of a file in either the staged or unstaged section.
+/// A file with both staged and unstaged changes yields two FileChange objects.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct FileChange {
+    /// Stable id used for selection and diff keying: `section:path`.
+    pub id: str
+    /// Display path (the new path for renames).
+    pub path: str
+    /// Old path, present for renames and copies.
+    @std.Json(omit_empty) pub old_path: Option<str>
+    pub kind: ChangeKind
+    pub section: FileSection
+    /// Raw index status code (x) from porcelain v2.
+    @std.Json(omit_empty) pub index_status: Option<str>
+    /// Raw worktree status code (y) from porcelain v2.
+    @std.Json(omit_empty) pub worktree_status: Option<str>
+    /// Rename/copy similarity percentage (0-100) when available.
+    @std.Json(omit_empty) pub similarity: Option<u64>
+}
+
+// ---------------------------------------------------------------------------
+// Branch, push and pull
+// ---------------------------------------------------------------------------
+
+/// The current branch and its relation to the upstream.
+@derive(std.Json, std.Eq, std.Show)
+pub struct BranchInfo {
+    /// Current branch name, or null for unborn and detached HEAD.
+    pub head: Option<str>
+    pub unborn: bool
+    pub detached: bool
+    @std.Json(omit_empty) pub upstream: Option<str>
+    @std.Json(omit_empty) pub ahead: Option<u64>
+    @std.Json(omit_empty) pub behind: Option<u64>
+}
+
+/// Whether a push may happen now, and why not when it may not.
+@derive(std.Json, std.Eq, std.Show)
+pub struct PushInfo {
+    pub allowed: bool
+    @std.Json(omit_empty) pub reason: Option<str>
+    /// The default remote when one is configured, never set otherwise.
+    @std.Json(omit_empty) pub remote: Option<str>
+    /// The remote's resolved default branch, e.g. `main`.
+    @std.Json(omit_empty) pub default_branch: Option<str>
+}
+
+/// Whether a pull may happen now, and why not when it may not.
+@derive(std.Json, std.Eq, std.Show)
+pub struct PullInfo {
+    pub allowed: bool
+    @std.Json(omit_empty) pub reason: Option<str>
+}
+
+/// Everything a refresh reports about the open repository.
+@derive(std.Json, std.Eq, std.Show)
+pub struct RepoStatus {
+    pub open: bool
+    /// The work-tree root, or null while nothing is open.
+    pub repo_path: Option<str>
+    pub is_git_repo: bool
+    pub git_available: bool
+    @std.Json(omit_empty) pub error: Option<str>
+    pub branch: BranchInfo
+    pub files: Vec<FileChange>
+    pub staged_count: u64
+    pub unstaged_count: u64
+    pub remotes: Vec<str>
+    pub default_remote: str
+    @std.Json(omit_empty) pub remote_default_branch: Option<str>
+    pub push: PushInfo
+    pub pull: PullInfo
+    /// The user's home folder, sent while no repository is open.
+    @std.Json(omit_empty) pub home: Option<str>
+    /// The OS login name this server runs as.
+    @std.Json(omit_empty) pub user: Option<str>
+}
+
+// ---------------------------------------------------------------------------
+// Diffs
+// ---------------------------------------------------------------------------
+
+/// One file's diff, with the limits and notices the UI shows.
+@derive(std.Json, std.Eq, std.Show)
+pub struct DiffResult {
+    pub path: str
+    pub staged: bool
+    pub kind: ChangeKind
+    pub is_binary: bool
+    pub truncated: bool
+    pub too_large: bool
+    pub added: u64
+    pub removed: u64
+    /// Unified diff text (may be truncated). Empty for binary files.
+    pub diff: str
+    @std.Json(omit_empty) pub truncated_note: Option<str>
+}
+
+// ---------------------------------------------------------------------------
+// Server dashboard, health, folder browser
+// ---------------------------------------------------------------------------
+
+/// The limits the server runs under, shown on the dashboard.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ServerLimits {
+    pub max_body_bytes: u64
+    pub max_headers: u64
+    pub headers_timeout_ms: u64
+    pub request_timeout_ms: u64
+    pub keep_alive_ms: u64
+}
+
+/// What GET /api/server answers.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ServerInfo {
+    pub ok: bool
+    pub name: str
+    pub version: str
+    pub user: str
+    pub pid: u64
+    pub port: u64
+    pub uptime_seconds: u64
+    pub memory_kib: u64
+    pub tabs: u64
+    pub repo_path: Option<str>
+    pub host: HostInfo
+    pub limits: ServerLimits
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct HostInfo {
+    pub local_only: bool
+    pub trusted_hosts: Vec<str>
+    pub features: Vec<str>
+}
+
+/// What GET /api/health answers; the one public endpoint.
+@derive(std.Json, std.Eq, std.Show)
+pub struct HealthReply {
+    pub ok: bool
+    pub version: str
+    pub git: GitAvail
+    pub features: Vec<str>
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct GitAvail {
+    pub available: bool
+}
+
+/// A directory entry of the folder browser.
+@derive(std.Json, std.Eq, std.Show)
+pub struct FsEntry {
+    pub name: str
+    pub path: str
+    pub is_directory: bool
+}
+
+/// What POST /api/picker answers: a native dialog's path, a dismissal, or the
+/// browser's own picker taking over.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct PickerResult {
+    @std.Json(omit_empty) pub path: Option<str>
+    @std.Json(omit_empty) pub needs_browser_picker: Option<bool>
+    @std.Json(omit_empty) pub cancelled: Option<bool>
+    @std.Json(omit_empty) pub error: Option<str>
+}
+
+/// What GET /api/fs/list answers.
+@derive(std.Json, std.Eq, std.Show)
+pub struct FsListing {
+    pub path: str
+    pub entries: Vec<FsEntry>
+}
+
+/// What POST /api/hello and POST /api/bye answer.
+@derive(std.Json, std.Eq, std.Show)
+pub struct TabsReply {
+    pub ok: bool
+    pub tabs: u64
+}
+
+/// What POST /api/shutdown answers.
+@derive(std.Json, std.Eq, std.Show)
+pub struct StoppingReply {
+    pub ok: bool
+    pub stopping: bool
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/// The JSON error envelope: `{"error": "...", "code": "..."}`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ApiError {
+    pub error: str
+    @std.Json(omit_empty) pub code: Option<str>
+}
+
+// ---------------------------------------------------------------------------
+// Preferences
+// ---------------------------------------------------------------------------
+
+/// The file `~/.config/git-client/config.json` holds.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Preferences {
+    pub schema_version: u64
+    @std.Json(omit_empty) pub last_repository_path: Option<str>
+}

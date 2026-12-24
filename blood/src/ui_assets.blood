@@ -1,0 +1,13 @@
+// Embedded UI assets. Regenerated from the built UI by scripts (see
+// packaging/docs); empty when the UI ships as a folder next to the executable.
+namespace gitclient
+
+/// Every embedded asset: virtual path and raw bytes.
+pub fn ui_assets() -> Vec<UiAsset> {
+    Vec.new()
+}
+
+/// How many assets are embedded; zero means the UI comes from disk.
+pub fn ui_assets_len() -> u64 {
+    0u64
+}

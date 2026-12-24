@@ -1,0 +1,29 @@
+// Preferences round trip: read what the original wrote, write what it reads.
+namespace gitclient
+
+test "prefs encode shape" {
+    let prefs = PrefsFile { last_repository_path: .Some("/tmp/repo") }
+    let text = std.json.encode(prefs)
+    assert text.contains("\"schemaVersion\":1")
+    assert text.contains("\"lastRepositoryPath\":\"/tmp/repo\"")
+    let empty = std.json.encode(PrefsFile { last_repository_path: .None })
+    assert !empty.contains("lastRepositoryPath")
+}
+
+test "prefs decode tolerates original file with unknown fields" {
+    let raw = "{\n  \"schemaVersion\": 1,\n  \"lastRepositoryPath\": \"/home/user/proj\",\n  \"future\": true\n}"
+    let prefs = match try { std.Option.Some<PrefsFile>(std.json.decode<PrefsFile>(raw)?) } catch { std.json.Bad { .. } => std.Option.None<PrefsFile> } {
+        .Some(p) => p
+        .None => PrefsFile { last_repository_path: .None }
+    }
+    assert prefs.last_repository_path is .Some("/home/user/proj")
+}
+
+test "prefs decode of junk is rejected" {
+    let raw = "not json at all"
+    let ok = try {
+        std.json.decode<PrefsFile>(raw)?
+        false
+    } catch { std.json.Bad { .. } => true }
+    assert ok
+}

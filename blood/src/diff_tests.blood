@@ -1,0 +1,126 @@
+// The diff layer: line counting, size labels, and a real git worktree —
+// tracked, staged, untracked, and binary files.
+namespace gitclient
+
+priv fn ctx_for() -> GitCtx needs { std.sys.Env, std.sys.Fs } {
+    GitCtx {
+        git_bin: find_git_bin() ?? "",
+        base_env: [],
+        home: std.sys.Env.var("HOME") ?? "",
+        user: "tester",
+    }
+}
+
+test "count lines reads the hunks of a unified diff" {
+    let sample = "@@ -1,2 +1,3 @@\n hello\n+added one\n-removed\n+added two\n context\n@@ -9 +9 @@\n-old tail\n+new tail\n"
+    let (added, removed) = count_lines(sample)
+    assert added == 3u64 && removed == 2u64
+    // Content that only looks like hunks outside one counts nothing.
+    let (zero_add, zero_del) = count_lines("@@ -1 +1 @@\n@@ again\n")
+    assert zero_add == 0u64 && zero_del == 0u64
+    let (none_a, none_r) = count_lines("no diff here")
+    assert none_a == 0u64 && none_r == 0u64
+}
+
+test "size label matches the original formatting" {
+    assert size_label(0u64) == "0.0 KB"
+    assert size_label(512u64) == "0.5 KB"
+    assert size_label(1_048_576u64) == "1.0 MB"
+    assert size_label(2_621_440u64) == "2.5 MB"
+}
+
+test "a tracked change renders a unified diff with counts" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let base = "/tmp/gc-diff-tracked-${std.sys.Process.pid()}"
+        let repo = "$base/repo"
+        let cleaned: bool = try { std.sys.Fs.remove_tree(base)?
+            true } catch { std.sys.IoError { .. } => false }
+        let _ = cleaned
+        std.sys.Fs.make_dir_all(repo)?
+        let ctx = ctx_for()
+        let init = run_git(ctx.git_bin, [], repo, ["init", "-q"], RunOptions { timeout_ms: 15000u64 })
+        assert init.ok
+        std.sys.Fs.write("$repo/one.txt", std.bytes.of_str("hello\n"))?
+        let add = run_git(ctx.git_bin, [], repo, ["add", "one.txt"], RunOptions { timeout_ms: 15000u64 })
+        assert add.ok
+        std.sys.Fs.write("$repo/one.txt", std.bytes.of_str("hello\nchanged\n"))?
+        let reply = diff_of(ctx, repo.clone(), "one.txt", false, .Modified)
+        match reply {
+            .Done(result) => {
+                assert result.path == "one.txt"
+                assert !result.staged
+                assert !result.is_binary && !result.truncated && !result.too_large
+                assert result.added == 1u64 && result.removed == 0u64
+                assert result.diff.contains("diff --git")
+                assert result.diff.contains("+changed")
+            }
+            .Failed(e) => { assert false; let _ = e.message }
+        }
+        let cleaned: bool = try { std.sys.Fs.remove_tree(base)?
+            true } catch { std.sys.IoError { .. } => false }
+        let _ = cleaned
+    }
+}
+
+test "a staged change asks --cached" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let base = "/tmp/gc-diff-staged-${std.sys.Process.pid()}"
+        let repo = "$base/repo"
+        let cleaned: bool = try { std.sys.Fs.remove_tree(base)?
+            true } catch { std.sys.IoError { .. } => false }
+        let _ = cleaned
+        std.sys.Fs.make_dir_all(repo)?
+        let ctx = ctx_for()
+        let _ = run_git(ctx.git_bin, [], repo, ["init", "-q"], RunOptions { timeout_ms: 15000u64 })
+        std.sys.Fs.write("$repo/two.txt", std.bytes.of_str("first\n"))?
+        let _ = run_git(ctx.git_bin, [], repo, ["add", "two.txt"], RunOptions { timeout_ms: 15000u64 })
+        let reply = diff_of(ctx, repo.clone(), "two.txt", true, .Added)
+        match reply {
+            .Done(result) => {
+                assert result.staged
+                assert result.kind is .Added
+                assert result.diff.contains("new file mode")
+            }
+            .Failed(e) => { assert false; let _ = e.message }
+        }
+        let cleaned: bool = try { std.sys.Fs.remove_tree(base)?
+            true } catch { std.sys.IoError { .. } => false }
+        let _ = cleaned
+    }
+}
+
+test "an untracked file previews through no-index" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let base = "/tmp/gc-diff-untracked-${std.sys.Process.pid()}"
+        let repo = "$base/repo"
+        let cleaned: bool = try { std.sys.Fs.remove_tree(base)?
+            true } catch { std.sys.IoError { .. } => false }
+        let _ = cleaned
+        std.sys.Fs.make_dir_all(repo)?
+        let ctx = ctx_for()
+        let _ = run_git(ctx.git_bin, [], repo, ["init", "-q"], RunOptions { timeout_ms: 15000u64 })
+        std.sys.Fs.write("$repo/fresh.txt", std.bytes.of_str("line one\nline two\n"))?
+        let reply = diff_of(ctx, repo.clone(), "fresh.txt", false, .Untracked)
+        match reply {
+            .Done(result) => {
+                assert result.kind is .Untracked
+                assert result.diff.contains("line one")
+                assert result.added == 2u64
+            }
+            .Failed(e) => { assert false; let _ = e.message }
+        }
+        // A binary untracked file: no diff text, no counts.
+        std.sys.Fs.write("$repo/blob.bin", [104u8, 105u8, 0u8, 33u8])?
+        let binary = diff_of(ctx, repo.clone(), "blob.bin", false, .Untracked)
+        match binary {
+            .Done(result) => {
+                assert result.is_binary
+                assert result.diff == ""
+            }
+            .Failed(_) => assert false
+        }
+        let cleaned: bool = try { std.sys.Fs.remove_tree(base)?
+            true } catch { std.sys.IoError { .. } => false }
+        let _ = cleaned
+    }
+}

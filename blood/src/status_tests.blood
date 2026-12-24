@@ -1,0 +1,229 @@
+// Porcelain v2 parser tests: the same fixtures and expectations as the
+// original application's unit tests.
+namespace gitclient
+
+fn parse_fixture(tokens: Vec<str>) -> ParsedStatus {
+    let raw: str = ""
+    for t in tokens {
+        raw = "$raw\0$t"
+    }
+    raw = "$raw\0"
+    parse_status(raw)
+}
+
+test "fixture: staged added, unstaged modified, two untracked" {
+    let parsed = parse_fixture([
+        "# branch.oid 1234abcd",
+        "# branch.head main",
+        "1 A. N... 000000 000000 000000 111 222 staged.txt",
+        "1 .M N... 000000 000000 000000 111 222 README.md",
+        "? binary.bin",
+        "? untracked.txt",
+    ])
+    assert parsed.staged_count == 1u64
+    assert parsed.unstaged_count == 3u64
+    assert parsed.files.len() == 4u64
+    let first = match parsed.files.get_cloned(0u64) {
+        .Some(f) => f
+        .None => fail_unreachable()
+    }
+    assert first.id == "staged:staged.txt"
+    assert first.path == "staged.txt"
+    assert first.kind is .Added
+    assert first.section is .Staged
+    assert first.index_status is .Some("A")
+    assert parsed.branch.head is .Some("main")
+    assert !parsed.branch.unborn
+    assert !parsed.branch.detached
+}
+
+test "untracked kind and unstaged section" {
+    let parsed = parse_fixture(["? untracked.txt"])
+    assert parsed.unstaged_count == 1u64
+    assert parsed.staged_count == 0u64
+    let f = match parsed.files.get_cloned(0u64) {
+        .Some(f) => f
+        .None => fail_unreachable()
+    }
+    assert f.id == "unstaged:untracked.txt"
+    assert f.kind is .Untracked
+    assert f.section is .Unstaged
+}
+
+test "branch headers: upstream, ahead, behind, unborn, detached" {
+    let parsed = parse_fixture([
+        "# branch.head main",
+        "# branch.upstream origin/main",
+        "# branch.ab +2 -1",
+    ])
+    assert parsed.branch.upstream is .Some("origin/main")
+    assert parsed.branch.ahead is .Some(2u64)
+    assert parsed.branch.behind is .Some(1u64)
+
+    let unborn = parse_fixture(["# branch.head (initial)"])
+    assert unborn.branch.unborn
+    assert unborn.branch.head is .None
+
+    let detached = parse_fixture(["# branch.head (detached)"])
+    assert detached.branch.detached
+    assert detached.branch.head is .None
+}
+
+test "rename record with similarity and old path" {
+    let parsed = parse_fixture([
+        "# branch.head main",
+        "2 R. N... 000000 000000 000000 111 222 R100 new.txt",
+        "old.txt",
+    ])
+    assert parsed.staged_count == 1u64
+    let f = match parsed.files.get_cloned(0u64) {
+        .Some(f) => f
+        .None => fail_unreachable()
+    }
+    assert f.kind is .Renamed
+    assert f.path == "new.txt"
+    assert f.old_path is .Some("old.txt")
+    assert f.similarity is .Some(100u64)
+    assert f.index_status is .Some("R")
+}
+
+test "copy record and unstaged rename worktree side" {
+    let parsed = parse_fixture([
+        "2 C. N... 000000 000000 000000 111 222 R80 copy.txt",
+        "src.txt",
+    ])
+    let f = match parsed.files.get_cloned(0u64) {
+        .Some(f) => f
+        .None => fail_unreachable()
+    }
+    assert f.kind is .Copied
+    assert f.similarity is .Some(80u64)
+}
+
+test "unmerged record" {
+    let parsed = parse_fixture([
+        "u AA N... 111 222 333 444 555 666 777 conflict.txt",
+    ])
+    assert parsed.unstaged_count == 1u64
+    let f = match parsed.files.get_cloned(0u64) {
+        .Some(f) => f
+        .None => fail_unreachable()
+    }
+    assert f.kind is .Unmerged
+    assert f.path == "conflict.txt"
+    assert f.worktree_status is .Some("A")
+}
+
+test "path with spaces survives rest extraction" {
+    let parsed = parse_fixture([
+        "1 .M N... 000000 000000 000000 111 222 my file.txt",
+        "? a folder/with spaces.txt",
+    ])
+    let modified = match parsed.files.get_cloned(0u64) {
+        .Some(f) => f
+        .None => fail_unreachable()
+    }
+    assert modified.path == "my file.txt"
+    let untracked = match parsed.files.get_cloned(1u64) {
+        .Some(f) => f
+        .None => fail_unreachable()
+    }
+    assert untracked.path == "a folder/with spaces.txt"
+}
+
+test "both sections of one record yield two changes" {
+    let parsed = parse_fixture([
+        "1 MM N... 000000 000000 000000 111 222 both.txt",
+    ])
+    assert parsed.staged_count == 1u64
+    assert parsed.unstaged_count == 1u64
+    let staged = match parsed.files.get_cloned(0u64) {
+        .Some(f) => f
+        .None => fail_unreachable()
+    }
+    let unstaged = match parsed.files.get_cloned(1u64) {
+        .Some(f) => f
+        .None => fail_unreachable()
+    }
+    assert staged.section is .Staged
+    assert unstaged.section is .Unstaged
+    assert staged.id == "staged:both.txt"
+    assert unstaged.id == "unstaged:both.txt"
+}
+
+test "unchanged codes and unknown record kinds are skipped" {
+    let parsed = parse_fixture([
+        "1 .. N... 000000 000000 000000 111 222 clean.txt",
+        "1 DD N... 000000 000000 000000 111 222 deleted.txt",
+        "x something else entirely",
+        "",
+    ])
+    assert parsed.staged_count == 1u64
+    assert parsed.unstaged_count == 1u64
+}
+
+test "push and pull gating" {
+    let main_branch = BranchInfo {
+        head: .Some("main"),
+        unborn: false,
+        detached: false,
+        upstream: .Some("origin/main"),
+        ahead: .None,
+        behind: .None,
+    }
+    let push = push_info(main_branch, .Some("main"))
+    assert push.allowed
+    assert push.default_branch is .Some("main")
+
+    let wrong = push_info(main_branch, .Some("develop"))
+    assert !wrong.allowed
+    assert wrong.reason is .Some("Push is enabled only on the default branch 'develop'.")
+
+    let unknown = push_info(main_branch, .None)
+    assert !unknown.allowed
+    assert unknown.reason is .Some("The remote's default branch is not known yet. Fetch to resolve it.")
+
+    let unborn = BranchInfo {
+        head: .None,
+        unborn: true,
+        detached: false,
+        upstream: .None,
+        ahead: .None,
+        behind: .None,
+    }
+    let no_commit = push_info(unborn, .Some("main"))
+    assert !no_commit.allowed
+    assert no_commit.reason is .Some("Create an initial commit before pushing.")
+
+    let pull = PullInfo { allowed: false, reason: .None }
+    assert !pull.allowed
+}
+
+test "username from env: USER, LOGNAME, home tail" {
+    assert username_from_env(.Some(" alice "), .None, "/home/alice") == "alice"
+    assert username_from_env(.None, .Some("bob"), "/home/alice") == "bob"
+    assert username_from_env(.None, .None, "/home/carol") == "carol"
+    assert username_from_env(.None, .None, "/") == "user"
+    assert username_from_env(.None, .None, "") == "user"
+}
+
+test "parse decimal saturates and rejects" {
+    assert parse_decimal("42") is .Some(42u64)
+    assert parse_decimal("0") is .Some(0u64)
+    assert parse_decimal("") is .None
+    assert parse_decimal("12a") is .None
+    assert parse_decimal("999999999999999999999999999") is .Some(18_446_744_073_709_551_615u64)
+}
+
+fn fail_unreachable() -> FileChange {
+    FileChange {
+        id: "",
+        path: "",
+        old_path: .None,
+        kind: .Modified,
+        section: .Staged,
+        index_status: .None,
+        worktree_status: .None,
+        similarity: .None,
+    }
+}

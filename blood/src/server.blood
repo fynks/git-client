@@ -1,0 +1,1341 @@
+// The API: one dispatch over a table of routes, and the handlers. Every check
+// (Host, session, Origin, open repository) happens in one place, declared per
+// route rather than repeated in each handler. The page and its assets come
+// from the embedded UI, a folder on disk, or the Vite dev server.
+namespace gitclient
+
+pub const APP_VERSION: str = "0.1.0"
+
+/// Open browser tabs and the mutable server facts, behind one mutex.
+pub struct AppCore {
+    pub pid: u64
+    pub repo: RepoState
+    /// Launcher handshake token, rotated after every exchange.
+    pub token: str
+    /// The port actually bound.
+    pub port: u64
+    pub tabs: Vec<str>
+    pub stop: bool
+    pub stop_reason: str
+}
+
+/// One embedded UI asset: its virtual path and raw bytes.
+pub struct UiAsset {
+    pub path: str
+    pub bytes: Vec<u8>
+}
+
+/// The configuration a handler may need; fixed for the life of the process.
+pub struct ServerConfig {
+    pub ctx: GitCtx
+    pub session: str
+    /// `--dev`: no authentication, no Origin check. Never the default.
+    pub dev_mode: bool
+    /// Bound to loopback: only loopback Host names are answered.
+    pub local_only: bool
+    pub allowed_hosts: Vec<str>
+    pub ui_root: Option<str>
+    pub vite_url: Option<str>
+    /// What the UI may use; see `/api/health`.
+    pub features: Vec<str>
+    pub limits: ServerLimits
+    pub assets: Vec<UiAsset>
+    pub lock_path: str
+    pub held_id: str
+    pub started_ms: u64
+}
+
+const EMBEDDED_ROOT: str = "/$$embedded/dist"
+
+// ---------------------------------------------------------------------------
+// Reply helpers
+// ---------------------------------------------------------------------------
+
+/// The headers every API reply carries.
+priv fn api_headers(move r: http.Response) -> http.Response {
+    let a = http.Response.with_header(move r, "content-security-policy", "default-src 'none'")
+    let b = http.Response.with_header(move a, "x-content-type-options", "nosniff")
+    http.Response.with_header(move b, "referrer-policy", "no-referrer")
+}
+
+/// The headers the page and its assets carry.
+priv fn page_headers(move r: http.Response) -> http.Response {
+    let a = http.Response.with_header(move r, "x-content-type-options", "nosniff")
+    let b = http.Response.with_header(move a, "referrer-policy", "no-referrer")
+    http.Response.with_header(move b, "x-frame-options", "DENY")
+}
+
+priv fn json_reply<T: std.Json>(status: u16, value: T) -> http.Response {
+    api_headers(move http.Response {
+        status,
+        content_type: "application/json; charset=utf-8",
+        headers: "",
+        body: http.Body.Text(std.json.encode(value)),
+    })
+}
+
+priv fn error_reply(status: u16, move message: str, move code: Option<str>) -> http.Response {
+    json_reply(status, ApiError { error: message, code })
+}
+
+priv fn text_reply(status: u16, move body: str) -> http.Response {
+    http.Response { status, content_type: "text/plain; charset=utf-8", headers: "", body: http.Body.Text(body) }
+}
+
+priv fn fail_git(err: GitError) -> http.Response {
+    error_reply(400u16, err.message.clone(), .Some(err.code.clone()))
+}
+
+// ---------------------------------------------------------------------------
+// Request body helpers
+// ---------------------------------------------------------------------------
+
+/// The JSON object in the body; absent or malformed means an empty one, as the
+/// original's `parseObject` answered.
+priv fn field_of<T: std.Json>(req: http.Request) -> Option<T> {
+    let raw = req.body_bytes()
+    if raw.len() == 0u64 { return .None }
+    let text = std.text.from_utf8_lossy(raw)
+    let parsed: Option<T> = try {
+        std.Option.Some<T>(std.json.decode<T>(text)?)
+    } catch { std.json.Bad { .. } => std.Option.None }
+    parsed
+}
+
+@derive(std.Json)
+priv struct OpenBody {
+    @std.Json(omit_empty) pub path: Option<str>
+}
+
+@derive(std.Json)
+priv struct PathsBody {
+    @std.Json(omit_empty) pub path: Option<str>
+    @std.Json(omit_empty) pub old_path: Option<str>
+}
+
+@derive(std.Json)
+priv struct MessageBody {
+    @std.Json(omit_empty) pub message: Option<str>
+}
+
+@derive(std.Json)
+priv struct CloneBody {
+    @std.Json(omit_empty) pub url: Option<str>
+    @std.Json(omit_empty) pub destination: Option<str>
+}
+
+@derive(std.Json)
+priv struct ClientBody {
+    @std.Json(omit_empty) pub client: Option<str>
+}
+
+@derive(std.Json)
+priv struct StartPathBody {
+    @std.Json(omit_empty) pub start_path: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct LockFile {
+    pub pid: u64
+    pub port: u64
+    pub instance_id: str
+    pub token: str
+}
+
+/// One string field of a decoded body, empty when absent or not a string.
+priv fn body_field(move body: Option<PathsBody>, want_old: bool) -> str {
+    match body {
+        .Some(b) => {
+            if want_old {
+                match b.old_path {
+                    .Some(v) => v
+                    .None => ""
+                }
+            } else {
+                match b.path {
+                    .Some(v) => v
+                    .None => ""
+                }
+            }
+        }
+        .None => ""
+    }
+}
+
+/// Both paths of a rename are needed; a plain change has one.
+priv fn paths_of(req: http.Request) -> Option<Vec<str>> {
+    let body = field_of<PathsBody>(req)?
+    let path = match body.path {
+        .Some(p) => p
+        .None => return .None
+    }
+    if path == "" { return .None }
+    let old = match body.old_path {
+        .Some(o) => o
+        .None => ""
+    }
+    let list: Vec<str> = if old != "" && old != path {
+        [old, path]
+    } else {
+        [path]
+    }
+    .Some(list)
+}
+
+/// Percent-decoding for query values (`+` becomes a space).
+priv fn percent_decode(move raw: str) -> str {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len())
+    loop (i: u64 = 0) {
+        if i >= raw.len() { break }
+        let b = raw.byte(i)
+        if b == 43u8 {
+            buf.push_byte(32u8)
+            continue(i + 1u64)
+        }
+        if b == 37u8 && i + 2u64 < raw.len() {
+            let hi = hex_value(raw.byte(i + 1u64))
+            let lo = hex_value(raw.byte(i + 2u64))
+            if hi is .Some(h) && lo is .Some(l) {
+                buf.push_byte(h * 16u8 + l)
+                continue(i + 3u64)
+            }
+        }
+        buf.push_byte(b)
+        continue(i + 1u64)
+    }
+    let decoded: Option<str> = try {
+        std.Option.Some(std.bytes.to_str(buf.view_of())?)
+    } catch { std.Malformed { .. } => std.Option.None }
+    match decoded {
+        .Some(text) => text
+        .None => std.text.from_utf8_lossy(buf.view_of())
+    }
+}
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { .Some(b - 48u8) }
+    else if b >= 97u8 && b <= 102u8 { .Some(b - 87u8) }
+    else if b >= 65u8 && b <= 70u8 { .Some(b - 55u8) }
+    else { .None }
+}
+
+/// One `?name=value` from a raw query string.
+priv fn query_param(query: str, name: str) -> Option<str> {
+    for pair in query.split("&") {
+        let at = find_opt(pair, "=") ?? continue
+        if pair[0..at] == name {
+            return .Some(percent_decode(pair[(at + 1u64)..].clone()))
+        }
+    }
+    .None
+}
+
+priv fn all_digits(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+/// The host name a Host header names, its port stripped.
+priv fn host_hostname(move header: str) -> str {
+    if find_opt(header, "[") is .Some(_) {
+        match find_opt(header, "]") {
+            .Some(close) => return header[0..(close + 1u64)].clone()
+            .None => ()
+        }
+    }
+    match rfind_opt(header, ":") {
+        .Some(at) => {
+            let tail = header[(at + 1u64)..].clone()
+            if all_digits(tail) { header[0..at].clone() } else { header }
+        }
+        .None => header
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The folder dialog: browsers cannot hand back absolute paths, so the native
+// dialog is preferred and the page's own browser is the fallback.
+// ---------------------------------------------------------------------------
+
+/// The absolute path of a program on `PATH`.
+pub fn find_in_path(move name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var("PATH") ?? return .None
+    for dir in path.split(":") {
+        if dir == "" { continue }
+        let candidate = "$dir/$name"
+        let stat: Option<std.sys.Stat> = try {
+            std.Option.Some(std.sys.Fs.stat(candidate)?)
+        } catch { std.sys.IoError { .. } => std.Option.None }
+        match stat {
+            .Some(st) => if st.kind is std.sys.FileKind.File { return .Some(candidate) }
+            .None => ()
+        }
+    }
+    .None
+}
+
+/// Run one dialog; found=false means the program is not installed.
+priv fn run_dialog(move bin: str, move args: Vec<str>) -> (bool, bool, Option<str>) needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: bin,
+        args,
+        cwd: "",
+        env: .None,
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 0u64,
+    }
+    let out = try {
+        std.sys.run_bytes(cmd, 1_048_576u64)?
+    } catch { std.sys.IoError { .. } => return (false, false, .None) }
+    match out.status {
+        .Code { code } => {
+            if code == 0u8 {
+                let path = std.text.from_utf8_lossy(out.stdout).trim()
+                if path == "" {
+                    (true, false, .None)
+                } else {
+                    (true, false, .Some(path))
+                }
+            } else {
+                (true, true, .None)
+            }
+        }
+        _ => (true, true, .None)
+    }
+}
+
+/// KDE first, then GTK; a dismissal ends the search instead of falling through
+/// to the page's own picker.
+pub fn open_folder_picker(move start: str) -> PickerResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let kdialog_args: Vec<str> = ["--getexistingdirectory", start.clone()]
+    let zenity_args: Vec<str> = ["--file-selection", "--directory", "--filename", "$start/"]
+    let dialogs: Vec<(str, Vec<str>)> = [("kdialog", kdialog_args), ("zenity", zenity_args)]
+    for pair in dialogs {
+        let bin = find_in_path(pair.0.clone())
+        let found = match bin {
+            .Some(b) => run_dialog(b, pair.1.clone())
+            .None => {
+                let none: Option<str> = .None
+                (false, false, none)
+            }
+        }
+        if found.0 {
+            if found.2 is .Some(path) {
+                return PickerResult { path: .Some(path), needs_browser_picker: .None, cancelled: .None, error: .None }
+            }
+            if found.1 {
+                return PickerResult { path: .None, needs_browser_picker: .None, cancelled: .Some(true), error: .None }
+            }
+        }
+    }
+    PickerResult { path: .None, needs_browser_picker: .Some(true), cancelled: .None, error: .None }
+}
+
+// ---------------------------------------------------------------------------
+// The page and its assets
+// ---------------------------------------------------------------------------
+
+priv fn mime_of(ext: str) -> str {
+    if ext == ".html" { "text/html; charset=utf-8" }
+    else if ext == ".js" { "text/javascript; charset=utf-8" }
+    else if ext == ".mjs" { "text/javascript; charset=utf-8" }
+    else if ext == ".css" { "text/css; charset=utf-8" }
+    else if ext == ".json" { "application/json; charset=utf-8" }
+    else if ext == ".webmanifest" { "application/manifest+json; charset=utf-8" }
+    else if ext == ".svg" { "image/svg+xml" }
+    else if ext == ".png" { "image/png" }
+    else if ext == ".jpg" { "image/jpeg" }
+    else if ext == ".jpeg" { "image/jpeg" }
+    else if ext == ".gif" { "image/gif" }
+    else if ext == ".ico" { "image/x-icon" }
+    else if ext == ".woff2" { "font/woff2" }
+    else if ext == ".woff" { "font/woff" }
+    else if ext == ".ttf" { "font/ttf" }
+    else if ext == ".map" { "application/json" }
+    else { "application/octet-stream" }
+}
+
+priv fn extension_of(path: str) -> str {
+    let dot = rfind_opt(path, ".")
+    let slash = rfind_opt(path, "/")
+    match dot {
+        .Some(d) => match slash {
+            .Some(s) => if d > s { path[d..].clone() } else { "" }
+            .None => path[d..].clone()
+        }
+        .None => ""
+    }
+}
+
+/// `/assets/name-D4fA_x2y.css` and friends: content-hashed, immutable.
+priv fn hashed_asset(path: str) -> bool {
+    let at = find_opt(path, "/assets/") ?? return false
+    let rest = path[(at + 8u64)..].clone()
+    if find_opt(rest, "/") is .Some(_) { return false }
+    let dot = rfind_opt(rest, ".") ?? return false
+    let base = rest[0..dot].clone()
+    let dash = rfind_opt(base, "-") ?? return false
+    let hash = base[(dash + 1u64)..].clone()
+    if hash.len() != 8u64 { return false }
+    for i in 0..hash.len() {
+        let b = hash.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+/// Path segments with `.` and `..` applied; None when it escapes the root.
+priv fn normalize_url_path(move path: str) -> Option<str> {
+    let out: Vec<str> = []
+    for seg in path.split("/") {
+        if seg == "" || seg == "." { continue }
+        if seg == ".." {
+            if out.len() == 0u64 { return .None }
+            out = out.slice(0u64, out.len() - 1u64)
+            continue
+        }
+        out.push(seg.clone())
+    }
+    .Some(std.text.join(out, "/"))
+}
+
+priv fn ui_file_bytes(move bytes: Vec<u8>, ext: str, cache: str) -> http.Response {
+    let r = http.Response {
+        status: 200u16,
+        content_type: mime_of(ext),
+        headers: "",
+        body: http.Body.Bytes(bytes),
+    }
+    let with_cache = http.Response.with_header(r, "cache-control", cache)
+    page_headers(move with_cache)
+}
+
+/// The page and its assets: from Vite in development, else from the UI root
+/// (embedded first, a folder on disk otherwise).
+priv fn serve_ui(
+    cfg: view ServerConfig,
+    url_path: str,
+) -> http.Response needs { std.sys.Fs, http.Client } {
+    match cfg.vite_url.clone() {
+        .Some(base) => {
+            let clean = trim_trailing(base, 47u8)
+            let req = http.ClientRequest.get("$clean$url_path").with_timeout(http.ClientTimeout { total_ms: 10_000u64 })
+            let fetched: Option<http.ClientResponse> = try {
+                std.Option.Some(http.Client.execute(req)?)
+            } catch {
+                http.ClientError.Request { .. } => std.Option.None
+                http.ClientError.Response { .. } => std.Option.None
+            }
+            let res = match fetched {
+                .Some(r) => r
+                .None => return text_reply(503u16, "Vite dev server unavailable")
+            }
+            let ct = match res.header("content-type") {
+                .Some(v) => v
+                .None => ""
+            }
+            let cc = match res.header("cache-control") {
+                .Some(v) => v
+                .None => "no-cache"
+            }
+            let r = http.Response {
+                status: res.status,
+                content_type: ct,
+                headers: "",
+                body: http.Body.Bytes(res.body),
+            }
+            let with_cc = http.Response.with_header(r, "cache-control", cc)
+            return page_headers(move with_cc)
+        }
+        .None => ()
+    }
+    let root = match cfg.ui_root {
+        .Some(r) => r
+        .None => return text_reply(503u16, "UI not available")
+    }
+
+    let decoded = percent_decode(url_path.clone())
+    let path = if decoded == "/" || decoded == "" { "/index.html" } else { decoded }
+    if find_opt(path, "\0") is .Some(_) { return text_reply(403u16, "Forbidden") }
+    let norm = match normalize_url_path(path.clone()) {
+        .Some(n) => n
+        .None => return text_reply(403u16, "Forbidden")
+    }
+    let cache = if hashed_asset(path) {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    }
+    let ext = extension_of(norm)
+
+    // Embedded assets live below a virtual root, so path handling and the
+    // traversal check do not care where a file comes from.
+    if root == EMBEDDED_ROOT {
+        let served = embedded_file(cfg.assets, norm)
+        match served {
+            .Some(bytes) => return ui_file_bytes(bytes, ext, cache)
+            .None => ()
+        }
+    } else {
+        let target = "$root/$norm"
+        let read: Option<Vec<u8>> = try {
+            std.Option.Some(std.sys.Fs.read(target)?)
+        } catch { std.sys.IoError { .. } => std.Option.None }
+        match read {
+            .Some(bytes) => return ui_file_bytes(bytes, ext, cache)
+            .None => ()
+        }
+    }
+    // Single-page app: an unknown path is the page itself.
+    if root == EMBEDDED_ROOT {
+        let index = embedded_file(cfg.assets, "index.html")
+        match index {
+            .Some(bytes) => return ui_file_bytes(bytes, ".html", "no-cache")
+            .None => ()
+        }
+    } else {
+        let read: Option<Vec<u8>> = try {
+            std.Option.Some(std.sys.Fs.read("$root/index.html")?)
+        } catch { std.sys.IoError { .. } => std.Option.None }
+        match read {
+            .Some(bytes) => return ui_file_bytes(bytes, ".html", "no-cache")
+            .None => ()
+        }
+    }
+    text_reply(404u16, "Not Found")
+}
+
+priv fn embedded_file(assets: Vec<UiAsset>, name: str) -> Option<Vec<u8>> {
+    for asset in assets {
+        if asset.path == name {
+            return .Some(asset.bytes.clone())
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Route table: ids, and the checks each needs
+// ---------------------------------------------------------------------------
+
+const R_HEALTH: u32 = 0u32
+const R_HELLO: u32 = 1u32
+const R_BYE: u32 = 2u32
+const R_SERVER: u32 = 3u32
+const R_SHUTDOWN: u32 = 4u32
+const R_STATUS: u32 = 5u32
+const R_OPEN: u32 = 6u32
+const R_CLOSE: u32 = 7u32
+const R_STAGE: u32 = 8u32
+const R_UNSTAGE: u32 = 9u32
+const R_STAGE_ALL: u32 = 10u32
+const R_UNSTAGE_ALL: u32 = 11u32
+const R_COMMIT: u32 = 12u32
+const R_FETCH: u32 = 13u32
+const R_PULL: u32 = 14u32
+const R_PUSH: u32 = 15u32
+const R_CLONE: u32 = 16u32
+const R_PICKER: u32 = 17u32
+const R_FS_LIST: u32 = 18u32
+const R_DIFF: u32 = 19u32
+
+/// (needs the session cookie, needs this server's Origin, needs an open repo).
+priv fn route_needs_auth(rid: u32) -> bool {
+    rid != R_HEALTH
+}
+
+priv fn route_needs_origin(rid: u32) -> bool {
+    rid == R_HELLO || rid == R_BYE || rid == R_SHUTDOWN || rid == R_OPEN || rid == R_CLOSE
+        || rid == R_STAGE || rid == R_UNSTAGE || rid == R_STAGE_ALL || rid == R_UNSTAGE_ALL
+        || rid == R_COMMIT || rid == R_FETCH || rid == R_PULL || rid == R_PUSH
+        || rid == R_CLONE || rid == R_PICKER
+}
+
+priv fn route_needs_repo(rid: u32) -> bool {
+    rid == R_STAGE || rid == R_UNSTAGE || rid == R_STAGE_ALL || rid == R_UNSTAGE_ALL
+        || rid == R_COMMIT || rid == R_FETCH || rid == R_PULL || rid == R_PUSH
+        || rid == R_DIFF
+}
+
+// ---------------------------------------------------------------------------
+// Shared-state accessors
+// ---------------------------------------------------------------------------
+
+/// The shared cell every handler reads and writes.
+priv fn core_cell(move core: AppCore) -> std.sync.Shared<std.sync.Mutex<AppCore>> {
+    std.sync.Shared.new_mutex<AppCore>(core)
+}
+
+priv fn current_repo(cell: std.sync.Shared<std.sync.Mutex<AppCore>>) -> str {
+    std.sync.Shared.with_mutex<AppCore, str>(cell, |mut c: AppCore| -> str {
+        match c.repo.repo_path.clone() {
+            .Some(p) => p
+            .None => ""
+        }
+    })
+}
+
+priv fn core_pid(cell: std.sync.Shared<std.sync.Mutex<AppCore>>) -> u64 {
+    std.sync.Shared.with_mutex<AppCore, u64>(cell, |mut c: AppCore| -> u64 { c.pid })
+}
+
+priv fn core_port(cell: std.sync.Shared<std.sync.Mutex<AppCore>>) -> u64 {
+    std.sync.Shared.with_mutex<AppCore, u64>(cell, |mut c: AppCore| -> u64 { c.port })
+}
+
+priv fn set_repo(cell: std.sync.Shared<std.sync.Mutex<AppCore>>, move next: Option<str>) {
+    let done = std.sync.Shared.with_mutex<AppCore, u8>(cell, |mut c: AppCore| -> u8 {
+        c.repo = repo_state(next)
+        0u8
+    })
+    let _ = done
+}
+
+priv fn reply_status(cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig) -> http.Response needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let outcome = std.sync.Shared.with_mutex<AppCore, StatusOutcome>(cell, |mut c: AppCore| -> StatusOutcome {
+        status_refresh(mut c.repo, cfg.ctx)
+    })
+    if outcome.closed {
+        save_repository(cfg.ctx.home.clone(), .None)
+    }
+    json_reply(200u16, outcome.status)
+}
+
+// ---------------------------------------------------------------------------
+// Git operation helpers
+// ---------------------------------------------------------------------------
+
+/// Resolve the remote's default branch; best effort, and it never guesses.
+priv fn refresh_remote_head(ctx: view GitCtx, repo: str, remote: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let set_head = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo.clone(),
+        ["remote", "set-head", remote.clone(), "--auto"],
+        RunOptions { timeout_ms: 10000u64 },
+    )
+    if set_head.ok { return }
+    // An empty remote advertises no refs and has no default branch yet: the first
+    // push establishes it, so the current branch becomes the default.
+    let listed = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo.clone(),
+        ["ls-remote", remote.clone()],
+        RunOptions { timeout_ms: 10000u64, max_bytes: 65_536u64 },
+    )
+    if !listed.ok || listed.stdout.trim() != "" { return }
+    let head = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo.clone(),
+        ["symbolic-ref", "--short", "HEAD"],
+        RunOptions { read_only: true, timeout_ms: 5000u64 },
+    )
+    let branch = head.stdout.trim()
+    if !head.ok || branch == "" { return }
+    let _ = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo,
+        ["symbolic-ref", "refs/remotes/$remote/HEAD", "refs/remotes/$remote/$branch"],
+        RunOptions { timeout_ms: 5000u64 },
+    )
+}
+
+/// Before the first commit there is no HEAD to restore from.
+priv fn unstage_args(ctx: view GitCtx, repo: str, list: Vec<str>, recursive: bool) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let head = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo,
+        ["rev-parse", "--verify", "--quiet", "HEAD"],
+        RunOptions { read_only: true, timeout_ms: 5000u64 },
+    )
+    let argv: Vec<str> = []
+    if head.ok {
+        argv.push("restore")
+        argv.push("--staged")
+        argv.push("--")
+    } else {
+        argv.push("rm")
+        argv.push("--cached")
+        argv.push("--force")
+        argv.push("--quiet")
+        if recursive {
+            argv.push("-r")
+        }
+        argv.push("--")
+    }
+    for path in list {
+        argv.push(path.clone())
+    }
+    argv
+}
+
+priv fn nothing_staged_in(move text: str) -> bool {
+    let lower = text.lower()
+    lower.contains("nothing to commit")
+        || lower.contains("nothing added to commit")
+        || lower.contains("no changes added to commit")
+        || lower.contains("nothing staged")
+}
+
+/// `git://`, `ssh://`, `git@host:path`, a path ending in `.git`, or a path that
+/// exists on disk.
+priv fn url_shape(url: str) -> bool {
+    if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("ssh://")
+        || url.starts_with("git://") || url.starts_with("git@") || url.starts_with("file://") {
+        return true
+    }
+    if url.ends_with(".git") { return true }
+    match find_opt(url, "@") {
+        .Some(at) => {
+            if at == 0u64 { return false }
+            let rest = url[(at + 1u64)..].clone()
+            match find_opt(rest, ":") {
+                .Some(colon) => colon > 0u64 && !(find_opt(rest[0..colon], "/") is .Some(_))
+                .None => false
+            }
+        }
+        .None => false
+    }
+}
+
+priv fn kind_from_text(text: str) -> Option<ChangeKind> {
+    if text == "modified" { .Some(.Modified) }
+    else if text == "added" { .Some(.Added) }
+    else if text == "deleted" { .Some(.Deleted) }
+    else if text == "renamed" { .Some(.Renamed) }
+    else if text == "copied" { .Some(.Copied) }
+    else if text == "untracked" { .Some(.Untracked) }
+    else if text == "unmerged" { .Some(.Unmerged) }
+    else if text == "typechange" { .Some(.TypeChange) }
+    else { .None }
+}
+
+priv fn contains_str(list: Vec<str>, want: str) -> bool {
+    has_str(list, want)
+}
+
+priv fn fs_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch { std.sys.IoError { .. } => false }
+}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+/// Resident pages of this process, from /proc/self/statm (4 KiB pages).
+priv fn resident_memory_kib() -> u64 needs { std.sys.Fs } {
+    let text: Option<str> = try {
+        std.Option.Some(std.sys.Fs.read_text("/proc/self/statm")?)
+    } catch {
+        std.sys.IoError { .. } => std.Option.None
+        std.Malformed { .. } => std.Option.None
+    }
+    match text {
+        .Some(t) => {
+            let fields = t.trim().split(" ")
+            match fields.get_cloned(1u64) {
+                .Some(pages) => {
+                    let parsed: Option<u64> = try {
+                        std.Option.Some(std.num.parse_u64(pages)?)
+                    } catch {
+                        std.Malformed { .. } => std.Option.None
+                        std.Overflow { .. } => std.Option.None
+                    }
+                    match parsed {
+                        .Some(n) => n * 4u64
+                        .None => 0u64
+                    }
+                }
+                .None => 0u64
+            }
+        }
+        .None => 0u64
+    }
+}
+
+/// The page: a launcher token is exchanged, once, for a session cookie.
+priv fn page_reply(cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request, path: str) -> http.Response needs { std.sys.Fs, std.sys.Random, http.Client } {
+    let served = serve_ui(cfg, path)
+    let with_page = if cfg.vite_url is .Some(_) {
+        served
+    } else {
+        http.Response.with_header(page_headers(move served), "content-security-policy", CSP)
+    }
+    if cfg.dev_mode {
+        return http.Response.with_header(with_page, "set-cookie", build_cookie(cfg.session.clone()))
+    }
+    // Before the cookie: a token that was presented is spent even when the
+    // browser is already signed in, and the cookie's lifetime starts over.
+    let query = std.bytes.to_str(req.query()) ?? ""
+    match query_param(query, "token") {
+        .Some(presented) => {
+            let expected = std.sync.Shared.with_mutex<AppCore, str>(cell, |mut c: AppCore| -> str { c.token.clone() })
+            if presented == expected {
+                // Rotated, so the URL cannot be replayed from browser history,
+                // and the token never appears in a redirect or a body.
+                let fresh_opt: Option<str> = try {
+                    std.Option.Some<str>(generate_token()?)
+                } catch { std.os.Errno { .. } => std.Option.None }
+                let fresh = match fresh_opt {
+                    .Some(t) => t
+                    .None => ""
+                }
+                if fresh != "" {
+                    let (pid, port) = std.sync.Shared.with_mutex<AppCore, (u64, u64)>(cell, |mut c: AppCore| -> (u64, u64) {
+                        c.token = fresh.clone()
+                        (c.pid, c.port)
+                    })
+                    publish_lock(cfg.lock_path.clone(), cfg.held_id.clone(), pid, port, fresh.clone())
+                }
+                return http.Response.with_header(with_page, "set-cookie", build_cookie(cfg.session.clone()))
+            }
+        }
+        .None => ()
+    }
+    let cookies = parse_cookies(http.Request.header(req, "cookie"))
+    match std.Map.get_cloned_str(cookies, COOKIE_NAME) {
+        .Some(value) => if value == cfg.session {
+            return with_page
+        }
+        .None => ()
+    }
+    page_headers(text_reply(401u16, "Open Git Client from the launcher."))
+}
+
+/// One route's work; every check has already passed when this runs.
+priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
+    if rid == R_HEALTH {
+        return json_reply(200u16, HealthReply {
+            ok: true,
+            version: APP_VERSION,
+            git: GitAvail { available: cfg.ctx.git_bin != "" },
+            features: cfg.features.clone(),
+        })
+    }
+    if rid == R_HELLO || rid == R_BYE {
+        let client = match field_of<ClientBody>(req) {
+            .Some(b) => match b.client {
+                .Some(v) => v
+                .None => ""
+            }
+            .None => ""
+        }
+        let tabs = std.sync.Shared.with_mutex<AppCore, u64>(cell, |mut c: AppCore| -> u64 {
+            if rid == R_HELLO {
+                if client != "" && !has_str(c.tabs, client) {
+                    c.tabs.push(client.clone())
+                }
+            } else {
+                c.tabs = remove_tab(move c.tabs, client)
+            }
+            c.tabs.len()
+        })
+        return json_reply(200u16, TabsReply { ok: true, tabs })
+    }
+    if rid == R_SERVER {
+        let now_ms = std.sys.Clock.now()
+        let (repo_path, tabs) = std.sync.Shared.with_mutex<AppCore, (Option<str>, u64)>(cell, |mut c: AppCore| -> (Option<str>, u64) {
+            (c.repo.repo_path.clone(), c.tabs.len())
+        })
+        return json_reply(200u16, ServerInfo {
+            ok: true,
+            name: "Git Client",
+            version: APP_VERSION,
+            user: cfg.ctx.user.clone(),
+            pid: core_pid(cell),
+            port: core_port(cell),
+            uptime_seconds: (now_ms - cfg.started_ms) / 1_000_000_000u64,
+            memory_kib: resident_memory_kib(),
+            tabs,
+            repo_path,
+            host: HostInfo {
+                local_only: cfg.local_only,
+                trusted_hosts: cfg.allowed_hosts.clone(),
+                features: cfg.features.clone(),
+            },
+            limits: cfg.limits.clone(),
+        })
+    }
+    if rid == R_SHUTDOWN {
+        if !contains_str(cfg.features, "shutdown") {
+            return error_reply(409u16, "This backend cannot be stopped from the page.", .None)
+        }
+        std.sync.Shared.with_mutex<AppCore, u8>(cell, |mut c: AppCore| -> u8 {
+            c.stop = true
+            c.stop_reason = "asked to stop from the page"
+            0u8
+        })
+        // The reply goes out first: by then the socket is idle and the exit
+        // path closes it.
+        return json_reply(200u16, StoppingReply { ok: true, stopping: true })
+    }
+    if rid == R_STATUS {
+        return reply_status(cell, cfg)
+    }
+    if rid == R_OPEN {
+        let path = match field_of<OpenBody>(req) {
+            .Some(b) => match b.path {
+                .Some(p) => p
+                .None => ""
+            }
+            .None => ""
+        }
+        if path == "" {
+            return error_reply(422u16, "A repository path is required.", .Some("no_path"))
+        }
+        // No `stat` first: Git reports a missing folder itself, which is one
+        // syscall fewer and has no window between check and use.
+        let top = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), path.clone(), ["rev-parse", "--show-toplevel"], RunOptions { read_only: true, timeout_ms: 5000u64 })
+        if !top.ok && top.cause is .MissingFolder {
+            return error_reply(422u16, "That path does not exist.", .Some("no_path"))
+        }
+        let root = top.stdout.trim()
+        if !top.ok || root == "" {
+            return error_reply(422u16, "Not a Git repository.", .Some("not_repo"))
+        }
+        set_repo(cell, .Some(root.clone()))
+        save_repository(cfg.ctx.home.clone(), .Some(root))
+        return reply_status(cell, cfg)
+    }
+    if rid == R_CLOSE {
+        set_repo(cell, .None)
+        save_repository(cfg.ctx.home.clone(), .None)
+        return reply_status(cell, cfg)
+    }
+    if rid == R_STAGE {
+        let list = match paths_of(req) {
+            .Some(list) => list
+            .None => return error_reply(422u16, "A file path is required.", .Some("no_path"))
+        }
+        let repo = current_repo(cell)
+        let argv: Vec<str> = []
+        argv.push("add")
+        argv.push("-A")
+        argv.push("--")
+        for p in list {
+            argv.push(p.clone())
+        }
+        let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo, argv.clone(), RunOptions { timeout_ms: 30000u64 })
+        if !res.ok {
+            return fail_git(ensure_ok("Staging the file", ["add"], res))
+        }
+        return reply_status(cell, cfg)
+    }
+    if rid == R_UNSTAGE {
+        let list = match paths_of(req) {
+            .Some(list) => list
+            .None => return error_reply(422u16, "A file path is required.", .Some("no_path"))
+        }
+        let repo = current_repo(cell)
+        let args = unstage_args(cfg.ctx, repo.clone(), list, false)
+        let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo, args.clone(), RunOptions { timeout_ms: 30000u64 })
+        if !res.ok {
+            return fail_git(ensure_ok("Unstaging the file", ["restore"], res))
+        }
+        return reply_status(cell, cfg)
+    }
+    if rid == R_STAGE_ALL {
+        let repo = current_repo(cell)
+        let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo, ["add", "-A"], RunOptions { timeout_ms: 30000u64 })
+        if !res.ok {
+            return fail_git(ensure_ok("Staging the changes", ["add"], res))
+        }
+        return reply_status(cell, cfg)
+    }
+    if rid == R_UNSTAGE_ALL {
+        let repo = current_repo(cell)
+        let args = unstage_args(cfg.ctx, repo.clone(), ["."], true)
+        let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo, args.clone(), RunOptions { timeout_ms: 30000u64 })
+        if !res.ok {
+            return fail_git(ensure_ok("Unstaging the changes", ["restore"], res))
+        }
+        return reply_status(cell, cfg)
+    }
+    if rid == R_COMMIT {
+        let message = match field_of<MessageBody>(req) {
+            .Some(b) => match b.message {
+                .Some(m) => m.trim()
+                .None => ""
+            }
+            .None => ""
+        }
+        if message == "" {
+            return error_reply(422u16, "Commit message cannot be empty.", .Some("empty_message"))
+        }
+        let repo = current_repo(cell)
+        // The message rides in argv, passed verbatim: `-m` stores dash-leading
+        // and multi-line messages exactly as given.
+        let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo, ["commit", "-m", message], RunOptions { timeout_ms: 30000u64 })
+        if !res.ok && res.cause is .Git && nothing_staged_in("${res.stdout}\n${res.stderr}") {
+            return error_reply(422u16, "No changes are staged to commit.", .Some("nothing_staged"))
+        }
+        if !res.ok {
+            return fail_git(ensure_ok("Committing", ["commit"], res))
+        }
+        return reply_status(cell, cfg)
+    }
+    if rid == R_FETCH {
+        let current = std.sync.Shared.with_mutex<AppCore, StatusOutcome>(cell, |mut c: AppCore| -> StatusOutcome {
+            status_refresh(mut c.repo, cfg.ctx)
+        })
+        if current.status.remotes.len() == 0u64 {
+            return error_reply(409u16, "No remote repository is configured.", .Some("no_remote"))
+        }
+        let repo = current_repo(cell)
+        let remote = current.status.default_remote.clone()
+        let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo.clone(), ["fetch", "--prune", remote.clone()], RunOptions { timeout_ms: 180000u64 })
+        if !res.ok {
+            return fail_git(ensure_ok("Fetching", ["fetch"], res))
+        }
+        refresh_remote_head(cfg.ctx, repo, remote)
+        return reply_status(cell, cfg)
+    }
+    if rid == R_PULL {
+        let current = std.sync.Shared.with_mutex<AppCore, StatusOutcome>(cell, |mut c: AppCore| -> StatusOutcome {
+            status_refresh(mut c.repo, cfg.ctx)
+        })
+        if !current.status.pull.allowed {
+            let reason = match current.status.pull.reason {
+                .Some(r) => r
+                .None => "Pull is not allowed right now."
+            }
+            return error_reply(409u16, reason, .Some("pull_blocked"))
+        }
+        let repo = current_repo(cell)
+        let remote = current.status.default_remote.clone()
+        let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo.clone(), ["pull", "--ff-only"], RunOptions { timeout_ms: 180000u64 })
+        if !res.ok && res.cause is .Git {
+            let lower = res.stderr.lower()
+            if lower.contains("not possible to fast-forward") || lower.contains("non-fast-forward")
+                || lower.contains("rejected") || lower.contains("diverg") || lower.contains("fetch first") {
+                return fail_git(git_error("Pull rejected: your branch has diverged from the remote."))
+            }
+        }
+        if !res.ok {
+            return fail_git(ensure_ok("Pulling changes", ["pull"], res))
+        }
+        refresh_remote_head(cfg.ctx, repo, remote)
+        return reply_status(cell, cfg)
+    }
+    if rid == R_PUSH {
+        let current = std.sync.Shared.with_mutex<AppCore, StatusOutcome>(cell, |mut c: AppCore| -> StatusOutcome {
+            status_refresh(mut c.repo, cfg.ctx)
+        })
+        if !current.status.push.allowed {
+            let reason = match current.status.push.reason {
+                .Some(r) => r
+                .None => "Push is not allowed right now."
+            }
+            return error_reply(409u16, reason, .Some("push_blocked"))
+        }
+        let branch = match current.status.branch.head.clone() {
+            .Some(b) => b
+            .None => return error_reply(409u16, "No branch is checked out.", .Some("no_branch"))
+        }
+        let repo = current_repo(cell)
+        let remote = current.status.default_remote.clone()
+        let upstream = run_git(
+            cfg.ctx.git_bin.clone(),
+            cfg.ctx.base_env.clone(),
+            repo.clone(),
+            ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+            RunOptions { read_only: true, timeout_ms: 5000u64 },
+        )
+        let args: Vec<str> = if upstream.ok && upstream.stdout.trim() != "" {
+            ["push", remote.clone(), branch.clone()]
+        } else {
+            ["push", "-u", remote.clone(), branch.clone()]
+        }
+        let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo, args.clone(), RunOptions { timeout_ms: 180000u64 })
+        if !res.ok {
+            return fail_git(ensure_ok("Pushing commits", args, res))
+        }
+        return reply_status(cell, cfg)
+    }
+    if rid == R_CLONE {
+        let url = match field_of<CloneBody>(req) {
+            .Some(b) => match b.url {
+                .Some(u) => u.trim()
+                .None => ""
+            }
+            .None => ""
+        }
+        let destination = match field_of<CloneBody>(req) {
+            .Some(b) => match b.destination {
+                .Some(d) => d.trim()
+                .None => ""
+            }
+            .None => ""
+        }
+        if url == "" {
+            return error_reply(422u16, "A repository URL is required.", .Some("no_url"))
+        }
+        if destination == "" {
+            return error_reply(422u16, "A destination directory is required.", .Some("no_dest"))
+        }
+        if !url_shape(url) && !fs_exists(url) {
+            return error_reply(422u16, "Unsupported repository URL.", .Some("bad_url"))
+        }
+        if fs_exists(destination) {
+            return error_reply(422u16, "Destination directory already exists.", .Some("dest_exists"))
+        }
+        let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), "", ["clone", "--progress", "--", url.clone(), destination.clone()], RunOptions { timeout_ms: 300000u64 })
+        if !res.ok {
+            return fail_git(ensure_ok("Cloning the repository", ["clone"], res))
+        }
+        let top = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), destination.clone(), ["rev-parse", "--show-toplevel"], RunOptions { read_only: true, timeout_ms: 5000u64 })
+        let root = top.stdout.trim()
+        if !top.ok || root == "" {
+            return fail_git(git_error("Clone finished but the directory is not a Git repository."))
+        }
+        set_repo(cell, .Some(root.clone()))
+        save_repository(cfg.ctx.home.clone(), .Some(root))
+        return reply_status(cell, cfg)
+    }
+    if rid == R_PICKER {
+        let start_path = match field_of<StartPathBody>(req) {
+            .Some(b) => match b.start_path {
+                .Some(p) => p
+                .None => ""
+            }
+            .None => ""
+        }
+        let start = if start_path != "" {
+            start_path
+        } else {
+            let fallback = current_repo(cell)
+            if fallback != "" { fallback } else { cfg.ctx.home.clone() }
+        }
+        return json_reply(200u16, open_folder_picker(start))
+    }
+    if rid == R_FS_LIST {
+        let query = std.bytes.to_str(req.query()) ?? ""
+        let requested = match query_param(query, "path") {
+            .Some(p) => if p == "" { cfg.ctx.home.clone() } else { p }
+            .None => cfg.ctx.home.clone()
+        }
+        let listing: Option<Vec<std.sys.DirEntry>> = try {
+            std.Option.Some(std.sys.Fs.list(requested.clone())?)
+        } catch { e => {
+            let reply = listing_error(e)
+            return reply
+        } }
+        let entries: Vec<FsEntry> = []
+        let empty: Vec<std.sys.DirEntry> = Vec.new()
+        for entry in match listing {
+            .Some(dir) => dir
+            .None => empty
+        } {
+            if entry.kind is std.sys.FileKind.Dir {
+                let joined = if requested.ends_with("/") {
+                    "$requested${entry.name}"
+                } else {
+                    "$requested/${entry.name}"
+                }
+                entries.push(FsEntry { name: entry.name.clone(), path: joined, is_directory: true })
+            }
+        }
+        return json_reply(200u16, FsListing { path: requested, entries })
+    }
+    if rid == R_DIFF {
+        let query = std.bytes.to_str(req.query()) ?? ""
+        let path = match query_param(query, "path") {
+            .Some(p) => p
+            .None => ""
+        }
+        let staged = match query_param(query, "staged") {
+            .Some(v) => v == "1"
+            .None => false
+        }
+        if path == "" {
+            return error_reply(422u16, "A file path is required.", .Some("no_path"))
+        }
+        // The UI already knows the kind from its status; skip the extra status
+        // scan when it passes one. Other callers still get the lookup.
+        let kind: ChangeKind = match query_param(query, "kind") {
+            .Some(k) => match kind_from_text(k) {
+                .Some(parsed) => parsed
+                .None => lookup_kind(cell, cfg.ctx, path.clone(), staged)
+            }
+            .None => lookup_kind(cell, cfg.ctx, path.clone(), staged)
+        }
+        let repo = current_repo(cell)
+        match diff_of(cfg.ctx, repo, path, staged, kind) {
+            DiffReply.Done(result) => return json_reply(200u16, result)
+            DiffReply.Failed(err) => return fail_git(err)
+        }
+    }
+    text_reply(404u16, "404 Not Found")
+}
+
+/// Only this path's change is read, so a diff never scans the whole tree.
+priv fn lookup_kind(cell: std.sync.Shared<std.sync.Mutex<AppCore>>, ctx: view GitCtx, path: str, staged: bool) -> ChangeKind needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let repo = current_repo(cell)
+    let files = changes_of(ctx, repo, path.clone())
+    let want = if staged { FileSection.Staged } else { FileSection.Unstaged }
+    for file in files {
+        let same = match (file.section, want) {
+            (FileSection.Staged, FileSection.Staged) => true
+            (FileSection.Unstaged, FileSection.Unstaged) => true
+            _ => false
+        }
+        if same {
+            return file.kind
+        }
+    }
+    .Modified
+}
+
+/// A folder listing that failed: the answer its request gets.
+priv fn listing_error(e: std.sys.IoError) -> http.Response {
+    if e.kind is std.sys.IoKind.NotFound {
+        return error_reply(404u16, "Path does not exist.", .Some("no_path"))
+    }
+    error_reply(500u16, "Could not read the directory.", .Some("read_error"))
+}
+
+priv fn remove_tab(move tabs: Vec<str>, client: str) -> Vec<str> {
+    // One removal pass; the original deleted by id from a Set.
+    let out: Vec<str> = []
+    for t in tabs {
+        if t != client { out.push(t.clone()) }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The application layer
+// ---------------------------------------------------------------------------
+
+/// The application the server serves: one dispatch function over a table of
+/// routes. Handlers run inline in the reactor, so a blocking git call holds
+/// the accept loop — the same serialization the repository lock gave the
+/// original, at the whole-server level.
+pub layer GitClientApp(move core: AppCore, move cfg: ServerConfig): http.App needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
+    let cell: std.sync.Shared<std.sync.Mutex<AppCore>> = core_cell(core)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/api/health", R_HEALTH)?
+        b.add(http.Method.Post, "/api/hello", R_HELLO)?
+        b.add(http.Method.Post, "/api/bye", R_BYE)?
+        b.add(http.Method.Get, "/api/server", R_SERVER)?
+        b.add(http.Method.Post, "/api/shutdown", R_SHUTDOWN)?
+        b.add(http.Method.Get, "/api/status", R_STATUS)?
+        b.add(http.Method.Post, "/api/open", R_OPEN)?
+        b.add(http.Method.Post, "/api/close", R_CLOSE)?
+        b.add(http.Method.Post, "/api/stage", R_STAGE)?
+        b.add(http.Method.Post, "/api/unstage", R_UNSTAGE)?
+        b.add(http.Method.Post, "/api/stage-all", R_STAGE_ALL)?
+        b.add(http.Method.Post, "/api/unstage-all", R_UNSTAGE_ALL)?
+        b.add(http.Method.Post, "/api/commit", R_COMMIT)?
+        b.add(http.Method.Post, "/api/fetch", R_FETCH)?
+        b.add(http.Method.Post, "/api/pull", R_PULL)?
+        b.add(http.Method.Post, "/api/push", R_PUSH)?
+        b.add(http.Method.Post, "/api/clone", R_CLONE)?
+        b.add(http.Method.Post, "/api/picker", R_PICKER)?
+        b.add(http.Method.Get, "/api/fs/list", R_FS_LIST)?
+        b.add(http.Method.Get, "/api/diff", R_DIFF)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        handle_request(cell, cfg, mut req)
+    }
+}
+
+/// The dispatcher: Host, session, Origin and repository checks in one place,
+/// then the route's work.
+priv fn handle_request(cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
+    let method = req.head.method
+    let is_get = method is http.Method.Get || method is http.Method.Head
+    let path = std.bytes.to_str(req.path()) ?? ""
+    let rid = req.route_id()
+    if rid == http.NO_ROUTE || req.match_status != 200u16 {
+        if is_get && !path.starts_with("/api/") {
+            return page_reply(cell, cfg, mut req, path)
+        }
+        return text_reply(404u16, "404 Not Found")
+    }
+    let policy = HostPolicy { local_only: cfg.local_only, allowed_hosts: cfg.allowed_hosts.clone() }
+    if !cfg.dev_mode {
+        let host = match http.Request.header(req, "host") {
+            .Some(h) => host_hostname(h)
+            .None => ""
+        }
+        if !host_accepted(host, policy) {
+            return error_reply(403u16, "Git Client only answers at 127.0.0.1 and localhost.", .Some("bad_host"))
+        }
+    }
+    if route_needs_auth(rid) && !cfg.dev_mode {
+        let cookies = parse_cookies(http.Request.header(req, "cookie"))
+        let signed = match std.Map.get_cloned_str(cookies, COOKIE_NAME) {
+            .Some(value) => value == cfg.session
+            .None => false
+        }
+        if !signed {
+            return error_reply(401u16, "Authentication required.", .Some("unauthorized"))
+        }
+    }
+    if route_needs_origin(rid) && !cfg.dev_mode {
+        let origin = http.Request.header(req, "origin")
+        if !origin_accepted(origin, policy, core_port(cell), is_get) {
+            return error_reply(403u16, "Cross-origin request rejected.", .Some("bad_origin"))
+        }
+    }
+    if route_needs_repo(rid) {
+        let open = std.sync.Shared.with_mutex<AppCore, bool>(cell, |mut c: AppCore| -> bool { c.repo.repo_path is .Some(_) })
+        if !open {
+            return error_reply(409u16, "No repository is open.", .Some("no_repo"))
+        }
+    }
+    dispatch(rid, cell, cfg, mut req)
+}
+
+// ---------------------------------------------------------------------------
+// The instance lock, published for a later launch to find
+// ---------------------------------------------------------------------------
+
+/// Publish the bound port and the current token, as long as the lock is still
+/// ours. `Fs.write` renames into place atomically.
+pub fn publish_lock(lock_path: str, held_id: str, pid: u64, port: u64, move token: str) needs { std.sys.Fs } {
+    let existing = read_lock(lock_path)
+    match existing {
+        .Some(lock) => if lock.instance_id != held_id { return }
+        .None => ()
+    }
+    let file = LockFile { pid, port, instance_id: held_id.clone(), token }
+    let wrote = try {
+        std.sys.Fs.write(lock_path, std.bytes.of_str(std.json.encode(file)))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    let _ = wrote
+}
+
+/// The lock file's contents, or None when unreadable or malformed.
+pub fn read_lock(lock_path: str) -> Option<LockFile> needs { std.sys.Fs } {
+    let bytes: Option<Vec<u8>> = try {
+        std.Option.Some(std.sys.Fs.read(lock_path)?)
+    } catch { std.sys.IoError { .. } => std.Option.None }
+    match bytes {
+        .Some(raw) => {
+            let text = std.text.from_utf8_lossy(raw)
+            let parsed: Option<LockFile> = try {
+                std.Option.Some(std.json.decode<LockFile>(text)?)
+            } catch { std.json.Bad { .. } => std.Option.None }
+            parsed
+        }
+        .None => .None
+    }
+}
