@@ -231,14 +231,3 @@ pub struct ApiError {
     pub error: str
     @std.Json(omit_empty) pub code: Option<str>
 }
-
-// ---------------------------------------------------------------------------
-// Preferences
-// ---------------------------------------------------------------------------
-
-/// The file `~/.config/git-client/config.json` holds.
-@derive(std.Json, std.Eq, std.Show)
-pub struct Preferences {
-    pub schema_version: u64
-    @std.Json(omit_empty) pub last_repository_path: Option<str>
-}

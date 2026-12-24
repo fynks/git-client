@@ -143,26 +143,6 @@ priv struct LockFile {
     pub token: str
 }
 
-/// One string field of a decoded body, empty when absent or not a string.
-priv fn body_field(move body: Option<PathsBody>, want_old: bool) -> str {
-    match body {
-        .Some(b) => {
-            if want_old {
-                match b.old_path {
-                    .Some(v) => v
-                    .None => ""
-                }
-            } else {
-                match b.path {
-                    .Some(v) => v
-                    .None => ""
-                }
-            }
-        }
-        .None => ""
-    }
-}
-
 /// Both paths of a rename are needed; a plain change has one.
 priv fn paths_of(req: http.Request) -> Option<Vec<str>> {
     let body = field_of<PathsBody>(req)?
@@ -817,14 +797,62 @@ priv fn page_reply(cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view Ser
 
 /// One route's work; every check has already passed when this runs.
 priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
+    let hit1 = route_health(rid, cell, cfg, mut req)
+    if hit1 is .Some(out1) { return out1 }
+    let hit2 = route_hello_bye(rid, cell, cfg, mut req)
+    if hit2 is .Some(out2) { return out2 }
+    let hit3 = route_server(rid, cell, cfg, mut req)
+    if hit3 is .Some(out3) { return out3 }
+    let hit4 = route_shutdown(rid, cell, cfg, mut req)
+    if hit4 is .Some(out4) { return out4 }
+    let hit5 = route_status(rid, cell, cfg, mut req)
+    if hit5 is .Some(out5) { return out5 }
+    let hit6 = route_open(rid, cell, cfg, mut req)
+    if hit6 is .Some(out6) { return out6 }
+    let hit7 = route_close(rid, cell, cfg, mut req)
+    if hit7 is .Some(out7) { return out7 }
+    let hit8 = route_stage(rid, cell, cfg, mut req)
+    if hit8 is .Some(out8) { return out8 }
+    let hit9 = route_unstage(rid, cell, cfg, mut req)
+    if hit9 is .Some(out9) { return out9 }
+    let hit10 = route_stage_all(rid, cell, cfg, mut req)
+    if hit10 is .Some(out10) { return out10 }
+    let hit11 = route_unstage_all(rid, cell, cfg, mut req)
+    if hit11 is .Some(out11) { return out11 }
+    let hit12 = route_commit(rid, cell, cfg, mut req)
+    if hit12 is .Some(out12) { return out12 }
+    let hit13 = route_fetch(rid, cell, cfg, mut req)
+    if hit13 is .Some(out13) { return out13 }
+    let hit14 = route_pull(rid, cell, cfg, mut req)
+    if hit14 is .Some(out14) { return out14 }
+    let hit15 = route_push(rid, cell, cfg, mut req)
+    if hit15 is .Some(out15) { return out15 }
+    let hit16 = route_clone(rid, cell, cfg, mut req)
+    if hit16 is .Some(out16) { return out16 }
+    let hit17 = route_picker(rid, cell, cfg, mut req)
+    if hit17 is .Some(out17) { return out17 }
+    let hit18 = route_fs_list(rid, cell, cfg, mut req)
+    if hit18 is .Some(out18) { return out18 }
+    let hit19 = route_diff(rid, cell, cfg, mut req)
+    if hit19 is .Some(out19) { return out19 }
+    // The router matched a route id, so an unhandled one is a table bug.
+    text_reply(500u16, "route not dispatched")
+}
+
+
+priv fn route_health(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_HEALTH {
-        return json_reply(200u16, HealthReply {
+        return .Some(json_reply(200u16, HealthReply {
             ok: true,
             version: APP_VERSION,
             git: GitAvail { available: cfg.ctx.git_bin != "" },
             features: cfg.features.clone(),
-        })
+        }))
     }
+    .None
+}
+
+priv fn route_hello_bye(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_HELLO || rid == R_BYE {
         let client = match field_of<ClientBody>(req) {
             .Some(b) => match b.client {
@@ -843,14 +871,18 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
             }
             c.tabs.len()
         })
-        return json_reply(200u16, TabsReply { ok: true, tabs })
+        return .Some(json_reply(200u16, TabsReply { ok: true, tabs }))
     }
+    .None
+}
+
+priv fn route_server(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_SERVER {
         let now_ms = std.sys.Clock.now()
         let (repo_path, tabs) = std.sync.Shared.with_mutex<AppCore, (Option<str>, u64)>(cell, |mut c: AppCore| -> (Option<str>, u64) {
             (c.repo.repo_path.clone(), c.tabs.len())
         })
-        return json_reply(200u16, ServerInfo {
+        return .Some(json_reply(200u16, ServerInfo {
             ok: true,
             name: "Git Client",
             version: APP_VERSION,
@@ -867,11 +899,15 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
                 features: cfg.features.clone(),
             },
             limits: cfg.limits.clone(),
-        })
+        }))
     }
+    .None
+}
+
+priv fn route_shutdown(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_SHUTDOWN {
         if !contains_str(cfg.features, "shutdown") {
-            return error_reply(409u16, "This backend cannot be stopped from the page.", .None)
+            return .Some(error_reply(409u16, "This backend cannot be stopped from the page.", .None))
         }
         std.sync.Shared.with_mutex<AppCore, u8>(cell, |mut c: AppCore| -> u8 {
             c.stop = true
@@ -880,11 +916,20 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
         })
         // The reply goes out first: by then the socket is idle and the exit
         // path closes it.
-        return json_reply(200u16, StoppingReply { ok: true, stopping: true })
+        return .Some(json_reply(200u16, StoppingReply { ok: true, stopping: true }))
     }
+    .None
+}
+
+
+priv fn route_status(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_STATUS {
-        return reply_status(cell, cfg)
+        return .Some(reply_status(cell, cfg))
     }
+    .None
+}
+
+priv fn route_open(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_OPEN {
         let path = match field_of<OpenBody>(req) {
             .Some(b) => match b.path {
@@ -894,31 +939,40 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
             .None => ""
         }
         if path == "" {
-            return error_reply(422u16, "A repository path is required.", .Some("no_path"))
+            return .Some(error_reply(422u16, "A repository path is required.", .Some("no_path")))
         }
         // No `stat` first: Git reports a missing folder itself, which is one
         // syscall fewer and has no window between check and use.
         let top = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), path.clone(), ["rev-parse", "--show-toplevel"], RunOptions { read_only: true, timeout_ms: 5000u64 })
         if !top.ok && top.cause is .MissingFolder {
-            return error_reply(422u16, "That path does not exist.", .Some("no_path"))
+            return .Some(error_reply(422u16, "That path does not exist.", .Some("no_path")))
         }
         let root = top.stdout.trim()
         if !top.ok || root == "" {
-            return error_reply(422u16, "Not a Git repository.", .Some("not_repo"))
+            return .Some(error_reply(422u16, "Not a Git repository.", .Some("not_repo")))
         }
         set_repo(cell, .Some(root.clone()))
         save_repository(cfg.ctx.home.clone(), .Some(root))
-        return reply_status(cell, cfg)
+        return .Some(reply_status(cell, cfg))
     }
+    .None
+}
+
+priv fn route_close(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_CLOSE {
         set_repo(cell, .None)
         save_repository(cfg.ctx.home.clone(), .None)
-        return reply_status(cell, cfg)
+        return .Some(reply_status(cell, cfg))
     }
+    .None
+}
+
+
+priv fn route_stage(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_STAGE {
         let list = match paths_of(req) {
             .Some(list) => list
-            .None => return error_reply(422u16, "A file path is required.", .Some("no_path"))
+            .None => return .Some(error_reply(422u16, "A file path is required.", .Some("no_path")))
         }
         let repo = current_repo(cell)
         let argv: Vec<str> = []
@@ -930,40 +984,57 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
         }
         let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo, argv.clone(), RunOptions { timeout_ms: 30000u64 })
         if !res.ok {
-            return fail_git(ensure_ok("Staging the file", ["add"], res))
+            return .Some(fail_git(ensure_ok("Staging the file", ["add"], res)))
         }
-        return reply_status(cell, cfg)
+        return .Some(reply_status(cell, cfg))
     }
+    .None
+}
+
+priv fn route_unstage(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_UNSTAGE {
         let list = match paths_of(req) {
             .Some(list) => list
-            .None => return error_reply(422u16, "A file path is required.", .Some("no_path"))
+            .None => return .Some(error_reply(422u16, "A file path is required.", .Some("no_path")))
         }
         let repo = current_repo(cell)
         let args = unstage_args(cfg.ctx, repo.clone(), list, false)
         let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo, args.clone(), RunOptions { timeout_ms: 30000u64 })
         if !res.ok {
-            return fail_git(ensure_ok("Unstaging the file", ["restore"], res))
+            return .Some(fail_git(ensure_ok("Unstaging the file", ["restore"], res)))
         }
-        return reply_status(cell, cfg)
+        return .Some(reply_status(cell, cfg))
     }
+    .None
+}
+
+priv fn route_stage_all(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_STAGE_ALL {
         let repo = current_repo(cell)
         let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo, ["add", "-A"], RunOptions { timeout_ms: 30000u64 })
         if !res.ok {
-            return fail_git(ensure_ok("Staging the changes", ["add"], res))
+            return .Some(fail_git(ensure_ok("Staging the changes", ["add"], res)))
         }
-        return reply_status(cell, cfg)
+        return .Some(reply_status(cell, cfg))
     }
+    .None
+}
+
+priv fn route_unstage_all(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_UNSTAGE_ALL {
         let repo = current_repo(cell)
         let args = unstage_args(cfg.ctx, repo.clone(), ["."], true)
         let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo, args.clone(), RunOptions { timeout_ms: 30000u64 })
         if !res.ok {
-            return fail_git(ensure_ok("Unstaging the changes", ["restore"], res))
+            return .Some(fail_git(ensure_ok("Unstaging the changes", ["restore"], res)))
         }
-        return reply_status(cell, cfg)
+        return .Some(reply_status(cell, cfg))
     }
+    .None
+}
+
+
+priv fn route_commit(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_COMMIT {
         let message = match field_of<MessageBody>(req) {
             .Some(b) => match b.message {
@@ -973,36 +1044,44 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
             .None => ""
         }
         if message == "" {
-            return error_reply(422u16, "Commit message cannot be empty.", .Some("empty_message"))
+            return .Some(error_reply(422u16, "Commit message cannot be empty.", .Some("empty_message")))
         }
         let repo = current_repo(cell)
         // The message rides in argv, passed verbatim: `-m` stores dash-leading
         // and multi-line messages exactly as given.
         let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo, ["commit", "-m", message], RunOptions { timeout_ms: 30000u64 })
         if !res.ok && res.cause is .Git && nothing_staged_in("${res.stdout}\n${res.stderr}") {
-            return error_reply(422u16, "No changes are staged to commit.", .Some("nothing_staged"))
+            return .Some(error_reply(422u16, "No changes are staged to commit.", .Some("nothing_staged")))
         }
         if !res.ok {
-            return fail_git(ensure_ok("Committing", ["commit"], res))
+            return .Some(fail_git(ensure_ok("Committing", ["commit"], res)))
         }
-        return reply_status(cell, cfg)
+        return .Some(reply_status(cell, cfg))
     }
+    .None
+}
+
+priv fn route_fetch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_FETCH {
         let current = std.sync.Shared.with_mutex<AppCore, StatusOutcome>(cell, |mut c: AppCore| -> StatusOutcome {
             status_refresh(mut c.repo, cfg.ctx)
         })
         if current.status.remotes.len() == 0u64 {
-            return error_reply(409u16, "No remote repository is configured.", .Some("no_remote"))
+            return .Some(error_reply(409u16, "No remote repository is configured.", .Some("no_remote")))
         }
         let repo = current_repo(cell)
         let remote = current.status.default_remote.clone()
         let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo.clone(), ["fetch", "--prune", remote.clone()], RunOptions { timeout_ms: 180000u64 })
         if !res.ok {
-            return fail_git(ensure_ok("Fetching", ["fetch"], res))
+            return .Some(fail_git(ensure_ok("Fetching", ["fetch"], res)))
         }
         refresh_remote_head(cfg.ctx, repo, remote)
-        return reply_status(cell, cfg)
+        return .Some(reply_status(cell, cfg))
     }
+    .None
+}
+
+priv fn route_pull(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_PULL {
         let current = std.sync.Shared.with_mutex<AppCore, StatusOutcome>(cell, |mut c: AppCore| -> StatusOutcome {
             status_refresh(mut c.repo, cfg.ctx)
@@ -1012,7 +1091,7 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
                 .Some(r) => r
                 .None => "Pull is not allowed right now."
             }
-            return error_reply(409u16, reason, .Some("pull_blocked"))
+            return .Some(error_reply(409u16, reason, .Some("pull_blocked")))
         }
         let repo = current_repo(cell)
         let remote = current.status.default_remote.clone()
@@ -1021,15 +1100,19 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
             let lower = res.stderr.lower()
             if lower.contains("not possible to fast-forward") || lower.contains("non-fast-forward")
                 || lower.contains("rejected") || lower.contains("diverg") || lower.contains("fetch first") {
-                return fail_git(git_error("Pull rejected: your branch has diverged from the remote."))
+                return .Some(fail_git(git_error("Pull rejected: your branch has diverged from the remote.")))
             }
         }
         if !res.ok {
-            return fail_git(ensure_ok("Pulling changes", ["pull"], res))
+            return .Some(fail_git(ensure_ok("Pulling changes", ["pull"], res)))
         }
         refresh_remote_head(cfg.ctx, repo, remote)
-        return reply_status(cell, cfg)
+        return .Some(reply_status(cell, cfg))
     }
+    .None
+}
+
+priv fn route_push(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_PUSH {
         let current = std.sync.Shared.with_mutex<AppCore, StatusOutcome>(cell, |mut c: AppCore| -> StatusOutcome {
             status_refresh(mut c.repo, cfg.ctx)
@@ -1039,11 +1122,11 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
                 .Some(r) => r
                 .None => "Push is not allowed right now."
             }
-            return error_reply(409u16, reason, .Some("push_blocked"))
+            return .Some(error_reply(409u16, reason, .Some("push_blocked")))
         }
         let branch = match current.status.branch.head.clone() {
             .Some(b) => b
-            .None => return error_reply(409u16, "No branch is checked out.", .Some("no_branch"))
+            .None => return .Some(error_reply(409u16, "No branch is checked out.", .Some("no_branch")))
         }
         let repo = current_repo(cell)
         let remote = current.status.default_remote.clone()
@@ -1061,10 +1144,14 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
         }
         let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), repo, args.clone(), RunOptions { timeout_ms: 180000u64 })
         if !res.ok {
-            return fail_git(ensure_ok("Pushing commits", args, res))
+            return .Some(fail_git(ensure_ok("Pushing commits", args, res)))
         }
-        return reply_status(cell, cfg)
+        return .Some(reply_status(cell, cfg))
     }
+    .None
+}
+
+priv fn route_clone(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_CLONE {
         let url = match field_of<CloneBody>(req) {
             .Some(b) => match b.url {
@@ -1081,30 +1168,35 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
             .None => ""
         }
         if url == "" {
-            return error_reply(422u16, "A repository URL is required.", .Some("no_url"))
+            return .Some(error_reply(422u16, "A repository URL is required.", .Some("no_url")))
         }
         if destination == "" {
-            return error_reply(422u16, "A destination directory is required.", .Some("no_dest"))
+            return .Some(error_reply(422u16, "A destination directory is required.", .Some("no_dest")))
         }
         if !url_shape(url) && !fs_exists(url) {
-            return error_reply(422u16, "Unsupported repository URL.", .Some("bad_url"))
+            return .Some(error_reply(422u16, "Unsupported repository URL.", .Some("bad_url")))
         }
         if fs_exists(destination) {
-            return error_reply(422u16, "Destination directory already exists.", .Some("dest_exists"))
+            return .Some(error_reply(422u16, "Destination directory already exists.", .Some("dest_exists")))
         }
         let res = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), "", ["clone", "--progress", "--", url.clone(), destination.clone()], RunOptions { timeout_ms: 300000u64 })
         if !res.ok {
-            return fail_git(ensure_ok("Cloning the repository", ["clone"], res))
+            return .Some(fail_git(ensure_ok("Cloning the repository", ["clone"], res)))
         }
         let top = run_git(cfg.ctx.git_bin.clone(), cfg.ctx.base_env.clone(), destination.clone(), ["rev-parse", "--show-toplevel"], RunOptions { read_only: true, timeout_ms: 5000u64 })
         let root = top.stdout.trim()
         if !top.ok || root == "" {
-            return fail_git(git_error("Clone finished but the directory is not a Git repository."))
+            return .Some(fail_git(git_error("Clone finished but the directory is not a Git repository.")))
         }
         set_repo(cell, .Some(root.clone()))
         save_repository(cfg.ctx.home.clone(), .Some(root))
-        return reply_status(cell, cfg)
+        return .Some(reply_status(cell, cfg))
     }
+    .None
+}
+
+
+priv fn route_picker(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_PICKER {
         let start_path = match field_of<StartPathBody>(req) {
             .Some(b) => match b.start_path {
@@ -1119,8 +1211,12 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
             let fallback = current_repo(cell)
             if fallback != "" { fallback } else { cfg.ctx.home.clone() }
         }
-        return json_reply(200u16, open_folder_picker(start))
+        return .Some(json_reply(200u16, open_folder_picker(start)))
     }
+    .None
+}
+
+priv fn route_fs_list(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_FS_LIST {
         let query = std.bytes.to_str(req.query()) ?? ""
         let requested = match query_param(query, "path") {
@@ -1131,7 +1227,7 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
             std.Option.Some(std.sys.Fs.list(requested.clone())?)
         } catch { e => {
             let reply = listing_error(e)
-            return reply
+            return .Some(reply)
         } }
         let entries: Vec<FsEntry> = []
         let empty: Vec<std.sys.DirEntry> = Vec.new()
@@ -1148,8 +1244,12 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
                 entries.push(FsEntry { name: entry.name.clone(), path: joined, is_directory: true })
             }
         }
-        return json_reply(200u16, FsListing { path: requested, entries })
+        return .Some(json_reply(200u16, FsListing { path: requested, entries }))
     }
+    .None
+}
+
+priv fn route_diff(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: view ServerConfig, mut req: http.Request) -> Option<http.Response> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client } {
     if rid == R_DIFF {
         let query = std.bytes.to_str(req.query()) ?? ""
         let path = match query_param(query, "path") {
@@ -1161,7 +1261,7 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
             .None => false
         }
         if path == "" {
-            return error_reply(422u16, "A file path is required.", .Some("no_path"))
+            return .Some(error_reply(422u16, "A file path is required.", .Some("no_path")))
         }
         // The UI already knows the kind from its status; skip the extra status
         // scan when it passes one. Other callers still get the lookup.
@@ -1174,11 +1274,11 @@ priv fn dispatch(rid: u32, cell: std.sync.Shared<std.sync.Mutex<AppCore>>, cfg: 
         }
         let repo = current_repo(cell)
         match diff_of(cfg.ctx, repo, path, staged, kind) {
-            DiffReply.Done(result) => return json_reply(200u16, result)
-            DiffReply.Failed(err) => return fail_git(err)
+            DiffReply.Done(result) => return .Some(json_reply(200u16, result))
+            DiffReply.Failed(err) => return .Some(fail_git(err))
         }
     }
-    text_reply(404u16, "404 Not Found")
+    .None
 }
 
 /// Only this path's change is read, so a diff never scans the whole tree.

@@ -146,29 +146,7 @@ priv fn parse_record(
 ) -> bool {
     let first = if record.len > 0u64 { record.byte(0u64) } else { 0u8 }
     if first == 35u8 {
-        // "# branch.head name", "# branch.upstream name", "# branch.ab +a -b"
-        let body = if record.len >= 2u64 { record[2..].clone() } else { "" }
-        if body.starts_with("branch.head ") {
-            let name = body[12..].clone()
-            if name == "(initial)" {
-                parsed.branch.unborn = true
-            } else if name == "(detached)" {
-                parsed.branch.detached = true
-            } else {
-                parsed.branch.head = .Some(name)
-            }
-        } else if body.starts_with("branch.upstream ") {
-            parsed.branch.upstream = .Some(body[16..].clone())
-        } else if body.starts_with("branch.ab ") {
-            match number_after(body, 43u8) {
-                .Some(ahead) => parsed.branch.ahead = .Some(ahead)
-                .None => ()
-            }
-            match number_after(body, 45u8) {
-                .Some(behind) => parsed.branch.behind = .Some(behind)
-                .None => ()
-            }
-        }
+        parse_header_line(mut parsed, record)
         false
     } else if first == 63u8 {
         // "? path" — untracked.
@@ -177,89 +155,10 @@ priv fn parse_record(
         }
         false
     } else if first == 49u8 {
-        // "1 XY sub mH mI mW hH hW path"
-        let fields = record.split(" ")
-        let xy = match fields.get_cloned(1u64) {
-            .Some(v) => v
-            .None => ".."
-        }
-        let x = if xy.len > 0u64 { xy.byte(0u64) } else { 46u8 }
-        let y = if xy.len > 1u64 { xy.byte(1u64) } else { 46u8 }
-        let path = rest_of(record, 8u64)
-        if !unchanged(x) {
-            parsed = add_change(
-                move parsed,
-                path.clone(),
-                .Staged,
-                kind_of(x),
-                .None,
-                .Some(one_char(x)),
-                .None,
-                .None,
-            )
-        }
-        if !unchanged(y) {
-            parsed = add_change(
-                move parsed,
-                path,
-                .Unstaged,
-                kind_of(y),
-                .None,
-                .None,
-                .Some(one_char(y)),
-                .None,
-            )
-        }
+        parse_one_line(mut parsed, record)
         false
     } else if first == 50u8 {
-        // "2 XY sub mH mI mW hH hX score path origPath"
-        let fields = record.split(" ")
-        let xy = match fields.get_cloned(1u64) {
-            .Some(v) => v
-            .None => ".."
-        }
-        let score_raw = match fields.get_cloned(8u64) {
-            .Some(v) => v
-            .None => "R100"
-        }
-        let path = rest_of(record, 9u64)
-        let old_path = match tokens.get_cloned(i + 1u64) {
-            .Some(t) => if t == "" { path.clone() } else { t }
-            .None => path.clone()
-        }
-        let similarity: Option<u64> = if score_raw.len() > 1u64 {
-            parse_decimal(score_raw[1..].clone())
-        } else {
-            .None
-        }
-        let x = if xy.len > 0u64 { xy.byte(0u64) } else { 46u8 }
-        let y = if xy.len > 1u64 { xy.byte(1u64) } else { 46u8 }
-        if !unchanged(x) {
-            let kind: ChangeKind = if x == 67u8 { .Copied } else { .Renamed }
-            parsed = add_change(
-                move parsed,
-                path.clone(),
-                .Staged,
-                kind,
-                .Some(old_path.clone()),
-                .Some(one_char(x)),
-                .None,
-                similarity,
-            )
-        }
-        if !unchanged(y) {
-            parsed = add_change(
-                move parsed,
-                path,
-                .Unstaged,
-                kind_of(y),
-                .Some(old_path),
-                .None,
-                .Some(one_char(y)),
-                similarity,
-            )
-        }
-        true
+        parse_two_line(mut parsed, record, tokens, i)
     } else if first == 117u8 {
         // "u XY sub m1 m2 m3 mW h1 h2 h3 path" — unmerged.
         let fields = record.split(" ")
@@ -267,7 +166,7 @@ priv fn parse_record(
             .Some(v) => if v.len > 1u64 { v.byte(1u64) } else { 46u8 }
             .None => 46u8
         }
-        let path = rest_of(record, 10u64)
+        let path = rest_of(record.clone(), 10u64)
         parsed = add_change(
             move parsed,
             path,
@@ -282,6 +181,125 @@ priv fn parse_record(
     } else {
         false
     }
+}
+
+/// "# branch.head name", "# branch.upstream name", "# branch.ab +a -b".
+priv fn parse_header_line(mut parsed: ParsedStatus, record: str) {
+    let body = if record.len >= 2u64 { record[2..].clone() } else { "" }
+    if body.starts_with("branch.head ") {
+        let name = body[12..].clone()
+        if name == "(initial)" {
+            parsed.branch.unborn = true
+        } else if name == "(detached)" {
+            parsed.branch.detached = true
+        } else {
+            parsed.branch.head = .Some(name)
+        }
+    } else if body.starts_with("branch.upstream ") {
+        parsed.branch.upstream = .Some(body[16..].clone())
+    } else if body.starts_with("branch.ab ") {
+        match number_after(body, 43u8) {
+            .Some(ahead) => parsed.branch.ahead = .Some(ahead)
+            .None => ()
+        }
+        match number_after(body, 45u8) {
+            .Some(behind) => parsed.branch.behind = .Some(behind)
+            .None => ()
+        }
+    }
+}
+
+/// "1 XY sub mH mI mW hH hW path" — one entry, index and worktree halves.
+priv fn parse_one_line(mut parsed: ParsedStatus, record: str) {
+    let fields = record.split(" ")
+    let xy = match fields.get_cloned(1u64) {
+        .Some(v) => v
+        .None => ".."
+    }
+    let x = if xy.len > 0u64 { xy.byte(0u64) } else { 46u8 }
+    let y = if xy.len > 1u64 { xy.byte(1u64) } else { 46u8 }
+    let path = rest_of(record.clone(), 8u64)
+    if !unchanged(x) {
+        parsed = add_change(
+            move parsed,
+            path.clone(),
+            .Staged,
+            kind_of(x),
+            .None,
+            .Some(one_char(x)),
+            .None,
+            .None,
+        )
+    }
+    if !unchanged(y) {
+        parsed = add_change(
+            move parsed,
+            path,
+            .Unstaged,
+            kind_of(y),
+            .None,
+            .None,
+            .Some(one_char(y)),
+            .None,
+        )
+    }
+}
+
+/// "2 XY sub mH mI mW hH hX score path origPath" — a rename or copy; answers
+/// whether a path token was consumed.
+priv fn parse_two_line(
+    mut parsed: ParsedStatus,
+    record: str,
+    tokens: Vec<str>,
+    i: u64,
+) -> bool {
+    let fields = record.split(" ")
+    let xy = match fields.get_cloned(1u64) {
+        .Some(v) => v
+        .None => ".."
+    }
+    let score_raw = match fields.get_cloned(8u64) {
+        .Some(v) => v
+        .None => "R100"
+    }
+    let path = rest_of(record.clone(), 9u64)
+    let old_path = match tokens.get_cloned(i + 1u64) {
+        .Some(t) => if t == "" { path.clone() } else { t }
+        .None => path.clone()
+    }
+    let similarity: Option<u64> = if score_raw.len() > 1u64 {
+        parse_decimal(score_raw[1..].clone())
+    } else {
+        .None
+    }
+    let x = if xy.len > 0u64 { xy.byte(0u64) } else { 46u8 }
+    let y = if xy.len > 1u64 { xy.byte(1u64) } else { 46u8 }
+    if !unchanged(x) {
+        let kind: ChangeKind = if x == 67u8 { .Copied } else { .Renamed }
+        parsed = add_change(
+            move parsed,
+            path.clone(),
+            .Staged,
+            kind,
+            .Some(old_path.clone()),
+            .Some(one_char(x)),
+            .None,
+            similarity,
+        )
+    }
+    if !unchanged(y) {
+        parsed = add_change(
+            move parsed,
+            path,
+            .Unstaged,
+            kind_of(y),
+            .Some(old_path),
+            .None,
+            .Some(one_char(y)),
+            similarity,
+        )
+    }
+    true
 }
 
 priv fn one_char(b: u8) -> str {
@@ -485,14 +503,6 @@ priv fn reason_of(cause: Failure) -> Option<str> {
 pub struct StatusOutcome {
     pub status: RepoStatus
     pub closed: bool
-}
-
-/// The status a refresh returns. Runs against the shared state behind `cell`.
-pub fn status_of(
-    cell: view std.sync.Mutex<RepoState>,
-    ctx: view GitCtx,
-) -> StatusOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    cell.with { mut state => status_refresh(mut state, ctx) }
 }
 
 pub fn status_refresh(mut state: RepoState, ctx: view GitCtx) -> StatusOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
