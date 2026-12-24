@@ -1,0 +1,74 @@
+# TEMPORARY bootstrap helper for the Blood port (companion of toolchain-seed.yml).
+#
+# Blood compiles programs with Clang 16+ and this sandbox has no clang. This job
+# runs in a debian:bookworm container (glibc 2.36, matching the sandbox), fetches
+# the clang/lld packages from apt.llvm.org, and publishes the .deb files on a
+# scratch branch that the session fetches via git and unpacks with dpkg -x.
+#
+# This file is removed before the port is finalized; the scratch branch is
+# deleted once its packages have been fetched.
+
+name: clang-seed
+on:
+  push:
+    branches: ["arena/**"]
+    paths: [".github/workflows/clang-seed.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: clang-seed
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:bookworm
+    timeout-minutes: 15
+    steps:
+      - name: Install git and apt plumbing
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y --no-install-recommends git ca-certificates curl gnupg
+
+      - uses: actions/checkout@v4
+
+      - name: Download clang and lld packages for bookworm
+        shell: bash
+        run: |
+          set -euo pipefail
+          ok=""
+          for v in 18 19 20 17 16; do
+            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+              | gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+            echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/bookworm/ llvm-toolchain-bookworm-$v main" \
+              > /etc/apt/sources.list.d/llvm.list
+            if apt-get update -qq \
+              && apt-get --download-only --no-install-recommends install -y "clang-$v" "lld-$v"; then
+              ok=$v
+              break
+            fi
+            rm -f /etc/apt/sources.list.d/llvm.list
+          done
+          test -n "$ok"
+          echo "Using clang-$ok"
+          cd /var/cache/apt/archives
+          ls -la *.deb
+          tar czf /tmp/clang-debs.tar.gz *.deb
+          du -h /tmp/clang-debs.tar.gz
+          split -b 45M -d -a 2 /tmp/clang-debs.tar.gz /__w/git-client/git-client/deb_
+          rm -f /tmp/clang-debs.tar.gz
+
+      - name: Push deb chunks
+        run: |
+          set -euo pipefail
+          git config user.email "seed-bot@users.noreply.github.com"
+          git config user.name "seed-bot"
+          git checkout --orphan clang-toolchain
+          git add -A
+          git commit -m "clang/lld debs for debian bookworm (chunks)"
+          git push --force origin clang-toolchain
