@@ -1,0 +1,55 @@
+namespace gitclient
+
+test "hunk numbers parse both sides" {
+    let (old, new) = hunk_numbers("@@ -12,3 +14,4 @@ fn main")
+    assert old is .Some(12u64)
+    assert new is .Some(14u64)
+}
+
+test "hunk numbers survive a single-side hunk" {
+    let (old, _) = hunk_numbers("@@ -7 @@")
+    assert old is .Some(7u64)
+    let (_, new) = hunk_numbers("@@ -0,0 +1,5 @@ new file body")
+    assert new is .Some(1u64)
+}
+
+test "header lines are classified" {
+    assert is_header("diff --git a/x b/x")
+    assert is_header("index 1234..5678 100644")
+    assert is_header("new file mode 100644")
+    assert is_header("\\ No newline at end of file")
+    assert !is_header("+plain addition")
+    assert !is_header(" context line")
+}
+
+test "parse_diff assigns running line numbers" {
+    let diff = "diff --git a/one.txt b/one.txt\n@@ -1,2 +1,2 @@\n hello\n-brold\n+bnew\n"
+    let rows = parse_diff(diff)
+    assert rows.len() == 5u64
+    assert rows[0u64].kind is .Header
+    assert rows[1u64].kind is .Hunk
+    assert rows[2u64].kind is .Context
+    assert rows[2u64].old_no is .Some(1u64)
+    assert rows[2u64].new_no is .Some(1u64)
+    assert rows[3u64].kind is .Del
+    assert rows[3u64].old_no is .Some(2u64)
+    assert rows[4u64].kind is .Add
+    assert rows[4u64].new_no is .Some(2u64)
+}
+
+test "parse_diff keeps trailing text without a newline" {
+    let rows = parse_diff("@@ -1,1 +1,1 @@\n+last")
+    assert rows.len() == 2u64
+    assert rows[1u64].kind is .Add
+    assert rows[1u64].text == "+last"
+}
+
+test "parse_diff of empty input is empty" {
+    assert parse_diff("").len() == 0u64
+}
+
+test "crlf endings do not leak into row text" {
+    let rows = parse_diff("@@ -1,1 +1,1 @@\n-older\r\n+newer\r\n")
+    assert rows[1u64].text == "-older"
+    assert rows[2u64].text == "+newer"
+}

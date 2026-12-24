@@ -1,245 +1,106 @@
-// The program: flags, the single-instance lock, tab presence via the shared
-// core, the browser launch, and the server that answers until a signal or the
-// page asks it to stop.
+// The program: a native terminal UI over the system git. No server, no API, no
+// browser — the binary drives `git` directly and draws to the terminal with
+// pkg/tui. Flags: --help, --version, and an optional repository path (--dir or
+// positional). With no path it opens the current folder when it is a
+// repository, then the last repository from preferences.
 namespace gitclient
 
-const DEFAULT_LIMITS: ServerLimits = ServerLimits {
-    max_body_bytes: 1_048_576u64
-    max_headers: 100u64
-    headers_timeout_ms: 10_000u64
-    request_timeout_ms: 30_000u64
-    keep_alive_ms: 5_000u64
-}
+const APP_VERSION: str = "0.2.0"
 
-/// `GIT_CLIENT_MAX_BODY_BYTES` and friends; a missing or invalid value keeps
-/// the default.
-priv fn number_from_env(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
-    let raw = std.sys.Env.var(name)
-    match raw {
-        .Some(text) => {
-            let parsed: Option<u64> = try {
-                std.Option.Some(std.num.parse_u64(text)?)
-            } catch {
-                std.Malformed { .. } => std.Option.None
-                std.Overflow { .. } => std.Option.None
-            }
-            match parsed {
-                .Some(n) => if n > 0u64 { n } else { fallback }
-                .None => fallback
-            }
-        }
-        .None => fallback
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        std.os.Libc,
+        std.os.ExitCleanup,
+        terminal.HostSys,
+        terminal.TermWakeCtlSys,
+        terminal.TermWakeSys,
+    } {
+        run_tui()
     }
 }
 
-priv fn env_limit(mut limits: ServerLimits) -> ServerLimits needs { std.sys.Env } {
-    limits.max_body_bytes = number_from_env("GIT_CLIENT_MAX_BODY_BYTES", limits.max_body_bytes)
-    limits.max_headers = number_from_env("GIT_CLIENT_MAX_HEADERS", limits.max_headers)
-    limits.headers_timeout_ms = number_from_env("GIT_CLIENT_HEADERS_TIMEOUT_MS", limits.headers_timeout_ms)
-    limits.request_timeout_ms = number_from_env("GIT_CLIENT_REQUEST_TIMEOUT_MS", limits.request_timeout_ms)
-    limits.keep_alive_ms = number_from_env("GIT_CLIENT_KEEP_ALIVE_MS", limits.keep_alive_ms)
-    limits
-}
-
-/// Another instance owns the lock: wait briefly for its port.
-priv fn wait_for_port(lock_path: str) -> Option<LockFile> needs { std.sys.Fs, std.sys.Clock } {
-    loop (i: u64 = 0) {
-        if i >= 20u64 { break }
-        let lock = read_lock(lock_path)
-        match lock {
-            .Some(found) => if found.port > 0u64 { return .Some(found) }
-            .None => ()
-        }
-        std.sys.Clock.sleep(std.time.Duration { ns: 150_000_000i64 })
-        continue(i + 1u64)
-    }
-    read_lock(lock_path)
-}
-
-/// The owner is alive if its process exists and its port answers health.
-priv fn owner_alive(lock: LockFile) -> bool needs { std.sys.Fs, http.Client } {
-    let proc_exists = fs_exists("/proc/${lock.pid}")
-    if !proc_exists { return false }
-    if lock.port == 0u64 { return true }
-    let req = http.ClientRequest.get("http://127.0.0.1:${lock.port}/api/health")
-        .with_timeout(http.ClientTimeout { total_ms: 800u64 })
-    let res: Option<http.ClientResponse> = try {
-        std.Option.Some<http.ClientResponse>(http.Client.execute(req)?)
+priv fn say(move line: str) needs { std.os.Libc } {
+    try {
+        std.os.eprint("$line\n")?
     } catch {
-        http.ClientError.Request { .. } => std.Option.None
-        http.ClientError.Response { .. } => std.Option.None
-    }
-    match res {
-        .Some(r) => r.status >= 200u16 && r.status < 300u16
-        .None => false
+        std.os.Errno { .. } => ()
     }
 }
 
-/// Create the lock file exclusively; answers false when it exists.
-priv fn try_create_lock(lock_path: str, payload: str) -> bool needs { std.sys.Fs } {
-    let opened: Option<std.os.Fd> = try {
-        std.Option.Some(std.sys.Fs.open(lock_path, std.sys.OpenHow.CreateNew)?)
-    } catch { std.sys.IoError { .. } => std.Option.None }
-    match opened {
-        .Some(fd) => write_and_close(fd, payload)
-        .None => false
-    }
+priv fn print_help() needs { std.os.Libc } {
+    say("Git Client (native TUI) $APP_VERSION")
+    say("")
+    say("Usage: gitclient [PATH|--dir PATH] [options]")
+    say("")
+    say("Opens PATH as a repository; with no PATH it opens the current folder")
+    say("when it is a Git repository, then the last one from preferences.")
+    say("")
+    say("Options:")
+    say("  -d, --dir PATH   Open the repository at PATH")
+    say("  -h, --help       Show this help")
+    say("  -V, --version    Print the version")
 }
 
-priv fn write_and_close(move fd: std.os.Fd, payload: str) -> bool needs { std.sys.Fs } {
-    let wrote: bool = try {
-        std.sys.Fs.write_all(fd, std.bytes.of_str(payload))?
-        true
-    } catch { std.sys.IoError { .. } => false }
-    std.sys.Fs.close_quiet(fd)
-    wrote
-}
-
-/// The lock exists: true when an owner is alive (give up), false when a stale
-/// one was removed (retry).
-priv fn existing_lock_outcome(lock_path: str) -> bool needs { std.sys.Fs, http.Client } {
-    let owner = read_lock(lock_path)
-    match owner {
-        .Some(found) => if owner_alive(found) { return true }
-        .None => ()
-    }
-    // Stale or unreadable: remove it and retry; another process may have just
-    // created one, in which case the removal fails and we give up.
-    let removed: bool = try {
-        std.sys.Fs.remove(lock_path)?
-        true
-    } catch { std.sys.IoError { .. } => false }
-    !removed
-}
-
-/// Acquire the single-instance lock; created exclusively, so two launches can
-/// never both win, and owned by this process alone.
-priv fn acquire_lock(lock_path: str, lock: LockFile) -> bool needs { std.sys.Fs, http.Client } {
-    let dir_end = rfind_opt(lock_path, "/")
-    match dir_end {
-        .Some(at) => {
-            let made = try {
-                std.sys.Fs.make_dir_all(lock_path[0..at].clone())?
-                true
-            } catch { std.sys.IoError { .. } => false }
-            if !made { return false }
-        }
-        .None => ()
-    }
-    loop (attempt: u64 = 0) {
-        if attempt >= 8u64 { return false }
-        if try_create_lock(lock_path, std.json.encode(lock)) { return true }
-        if existing_lock_outcome(lock_path) { return false }
-        continue(attempt + 1u64)
-    }
-    false
-}
-
-priv fn remove_lock(lock_path: str, held_id: str) needs { std.sys.Fs } {
-    let existing = read_lock(lock_path)
-    match existing {
-        .Some(lock) => if lock.instance_id == held_id {
-            let _ = try {
-                std.sys.Fs.remove(lock_path)?
-                true
-            } catch { std.sys.IoError { .. } => false }
-        }
-        .None => ()
-    }
-}
-
-const LAUNCH_HANDLERS: Vec<(str, Vec<str>)> = [
-    ("xdg-open", []),
-    ("kde-open", []),
-    ("kioclient", ["exec"]),
-]
-
-/// True when the handler exits 0 or is still running after 1.5 s; an immediate
-/// failure (no display) means the next one is tried.
-priv fn start_handler(move bin: str, move args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let cmd = std.sys.Command {
-        program: bin,
-        args,
-        cwd: "",
-        env: .None,
-        stdout: .Null,
-        stderr: .Null,
-        timeout_ns: 1_500_000_000u64,
-    }
-    let out = try {
-        std.sys.run_bytes(cmd, 65_536u64)?
-    } catch { std.sys.IoError { .. } => return false }
-    if out.timed_out { return true }
-    match out.status {
-        .Code { code } => code == 0u8
-        _ => false
-    }
-}
-
-priv fn open_browser(url: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    for handler in LAUNCH_HANDLERS {
-        let bin = find_in_path(handler.0.clone())
-        match bin {
-            .Some(path) => {
-                let argv: Vec<str> = []
-                for a in handler.1 {
-                    argv.push(a.clone())
-                }
-                argv.push(url.clone())
-                if start_handler(path, argv) { return }
-            }
-            .None => ()
-        }
-    }
-}
-
-priv fn launch_url(port: u64, token: str) -> str {
-    if token == "" {
-        "http://127.0.0.1:$port/"
-    } else {
-        "http://127.0.0.1:$port/?token=$token"
-    }
-}
-
-/// `--healthcheck`: one JSON answer, and an exit code for a launcher script.
-priv fn healthcheck() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let available = match find_git_bin() {
-        .Some(bin) => {
-            let res = run_git(bin, env_base(), "", ["--version"], RunOptions { read_only: true, timeout_ms: 5000u64 })
-            res.ok
-        }
-        .None => false
-    }
-    let reply = HealthReply {
-        ok: available,
-        version: APP_VERSION,
-        git: GitAvail { available },
-        features: Vec.new(),
-    }
-    let text = std.json.encode_pretty(reply)
-    let wrote: bool = try {
-        std.sys.Stdio.write_out(std.bytes.of_str("$text\n"))?
-        true
-    } catch { std.sys.IoError { .. } => false }
-    let _ = wrote
-    if available { 0u8 } else { 1u8 }
-}
-
-/// The process environment the children inherit, as `KEY=VALUE` lines.
-pub fn env_base() -> Vec<str> needs { std.sys.Env } {
-    let out: Vec<str> = []
-    let vars = std.sys.Env.vars()
-    for pair in vars {
-        out.push("${pair.0}=${pair.1}")
-    }
-    out
-}
-
-priv fn argv_contains(raw_args: [std.bytes.Bytes], flag: str) -> bool {
+priv fn arg_of(raw_args: [std.bytes.Bytes], flag_a: str, flag_b: str) -> Option<str> {
+    let take_next = false
     for a in raw_args {
         let text: Option<str> = try {
             std.Option.Some(std.bytes.to_str(a)?)
-        } catch { std.Malformed { .. } => std.Option.None }
+        } catch {
+            std.Malformed { .. } => std.Option.None
+        }
+        match text {
+            .Some(t) => {
+                if take_next {
+                    return .Some(t)
+                }
+                if t == flag_a || t == flag_b {
+                    take_next = true
+                } else if take_next {
+                    return .None
+                }
+            }
+            .None => ()
+        }
+    }
+    .None
+}
+
+priv fn positional_path(raw_args: [std.bytes.Bytes]) -> Option<str> {
+    let skip = false
+    for a in raw_args {
+        let text: Option<str> = try {
+            std.Option.Some(std.bytes.to_str(a)?)
+        } catch {
+            std.Malformed { .. } => std.Option.None
+        }
+        match text {
+            .Some(t) => {
+                if skip {
+                    skip = false
+                    continue
+                }
+                if t == "--dir" || t == "-d" {
+                    skip = true
+                    continue
+                }
+                if t.starts_with("-") { continue }
+                return .Some(t)
+            }
+            .None => ()
+        }
+    }
+    .None
+}
+
+priv fn has_flag(raw_args: [std.bytes.Bytes], flag: str) -> bool {
+    for a in raw_args {
+        let text: Option<str> = try {
+            std.Option.Some(std.bytes.to_str(a)?)
+        } catch {
+            std.Malformed { .. } => std.Option.None
+        }
         match text {
             .Some(t) => if t == flag { return true }
             .None => ()
@@ -248,112 +109,22 @@ priv fn argv_contains(raw_args: [std.bytes.Bytes], flag: str) -> bool {
     false
 }
 
-priv fn flag_args(raw_args: [std.bytes.Bytes]) -> Vec<str> {
-    let out: Vec<str> = []
-    for a in raw_args {
-        let text: Option<str> = try {
-            std.Option.Some(std.bytes.to_str(a)?)
-        } catch { std.Malformed { .. } => std.Option.None }
-        match text {
-            .Some(t) => out.push(t)
-            .None => ()
-        }
-    }
-    out
-}
-
-pub fn main() -> u8 {
-    provide {
-        std.sys.SystemFs,
-        std.sys.SystemEnv,
-        std.sys.SystemStdio,
-        std.sys.SystemProcess,
-        std.sys.Clock.Live,
-        std.sys.Random.Live,
-        std.sys.Signals.Live,
-        std.sys.Net.Live,
-        std.sys.Poll.Live,
-        std.sys.TlsRoots.Live,
-        std.sys.Dns.Live,
-        http.LiteralLookup,
-        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true, ..http.ClientFetchConfig.default() }),
-    } {
-        run()
-    }
-}
-
-priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Net, std.sys.Poll, http.Client } {
+priv fn run_tui() -> u8 needs {
+    std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random,
+    terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    std.os.Libc, std.os.ExitCleanup
+} {
     let raw_args = std.os.args_bytes()
-    if argv_contains(raw_args, "--version") || argv_contains(raw_args, "-v") {
-        let wrote_version: bool = try {
-            std.sys.Stdio.write_out(std.bytes.of_str("$APP_VERSION\n"))?
-            true
-        } catch { std.sys.IoError { .. } => false }
-        let _ = wrote_version
+    if has_flag(raw_args, "--help") || has_flag(raw_args, "-h") {
+        print_help()
         return 0u8
     }
-    if argv_contains(raw_args, "--healthcheck") {
-        return healthcheck()
+    if has_flag(raw_args, "--version") || has_flag(raw_args, "-V") {
+        say("gitclient $APP_VERSION")
+        return 0u8
     }
-    let args = flag_args(raw_args)
-    let no_open = contains_str(args, "--no-open")
-    let open_only = contains_str(args, "--open-only")
-    let dev_mode = contains_str(args, "--dev") || contains_str(args, "--no-auth")
-        || std.sys.Env.var("GIT_CLIENT_DEV") == .Some("1")
-
-    let token = generate_token() ?? ""
-    let session = generate_token() ?? ""
-    if token == "" || session == "" {
-        std.sys.Stdio.eprintln("Fatal: the OS gave no random bytes.")
-        return 1u8
-    }
-    let instance_id = if token.len() >= 12u64 { token[0..12].clone() } else { token.clone() }
 
     let home = std.sys.Env.var("HOME") ?? ""
-    let lock_dir = match std.sys.Env.var("XDG_RUNTIME_DIR") {
-        .Some(d) => d
-        .None => match std.sys.Env.var("XDG_CACHE_HOME") {
-            .Some(d) => d
-            .None => "$home/.cache"
-        }
-    }
-    let lock_path = "$lock_dir/git-client.lock"
-    let blank = LockFile { pid: std.sys.Process.pid().to_u64(), port: 0u64, instance_id: instance_id.clone(), token: "" }
-    if !acquire_lock(lock_path.clone(), blank) {
-        if no_open { return 0u8 }
-        let owner = wait_for_port(lock_path.clone())
-        match owner {
-            .Some(found) => {
-                if found.port > 0u64 {
-                    // With its token: the browser may have no valid cookie any
-                    // more.
-                    open_browser(launch_url(found.port, found.token.clone()))
-                    return 0u8
-                }
-            }
-            .None => ()
-        }
-        std.sys.Stdio.eprintln("Another Git Client instance is starting; try again shortly.")
-        return 1u8
-    }
-
-    if dev_mode {
-        std.sys.Stdio.eprintln("WARNING: dev mode is on — authentication and origin checks are disabled.")
-    }
-    let host = std.sys.Env.var("GIT_CLIENT_HOST") ?? "127.0.0.1"
-    let want_port = number_from_env("GIT_CLIENT_PORT", 0u64)
-    let local_only = is_local_host_name(host.clone())
-    let trusted = parse_host_list(std.sys.Env.var("GIT_CLIENT_TRUSTED_HOSTS"))
-    let embedded: Option<str> = if ui_assets_len() > 0u64 { .Some(EMBEDDED_ROOT) } else { .None }
-    let env_dir = std.sys.Env.var("GIT_CLIENT_UI_DIR")
-    let ui_root: Option<str> = match env_dir {
-        .Some(dir) => std.Option.Some(dir)
-        .None => embedded
-    }
-    let vite_url = std.sys.Env.var("GIT_CLIENT_VITE_URL")
-    let features: Vec<str> = ["tab-presence", "shutdown", "server-info"]
-    let limits_in = DEFAULT_LIMITS
-    let limits = env_limit(mut limits_in)
     let user = username_from_env(std.sys.Env.var("USER"), std.sys.Env.var("LOGNAME"), home.clone())
     let ctx = GitCtx {
         git_bin: match find_git_bin() {
@@ -364,130 +135,82 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
         home: home.clone(),
         user,
     }
-    let prefs = read_preferences(home.clone())
-    let repo_path: Option<str> = match prefs {
-        .Some(path) => std.Option.Some(path)
-        .None => std.Option.None
-    }
-    let started_ms = std.sys.Clock.now()
-
-    // The listener is bound first, so the port the page and the lock carry is
-    // the one actually bound.
-    let addr = if host == "0.0.0.0" || host == "::" || host == "[::]" {
-        std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.UNSPECIFIED, port: want_port.to_u16() }
-    } else {
-        std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: want_port.to_u16() }
-    }
-    let opened: std.Result<std.os.Fd, std.sys.IoError> = try {
-        std.Result.Ok(std.sys.Net.listen(addr, std.sys.ListenOptions {})?)
-    } catch { e => std.Result.Err(e) }
-    let listener = match opened {
-        .Ok { value: fd } => fd
-        .Err { error: e } => {
-            std.sys.Stdio.eprintln("Fatal: $e")
-            return 1u8
-        }
-    }
-    let bound = try {
-        std.sys.Net.local_port(listener)?
-    } catch { std.sys.IoError { .. } => 0u16 }
-    publish_lock(lock_path.clone(), instance_id.clone(), std.sys.Process.pid().to_u64(), bound.to_u64(), token.clone())
-
-    let lock_path_local = lock_path.clone()
-    let held_id_local = instance_id.clone()
-    let core = AppCore {
-        pid: std.sys.Process.pid().to_u64(),
-        repo: repo_state(repo_path),
-        token,
-        port: bound.to_u64(),
-        tabs: Vec.new(),
-        stop: false,
-        stop_reason: "",
-    }
-    let config = ServerConfig {
-        ctx,
-        session,
-        dev_mode,
-        local_only,
-        allowed_hosts: trusted,
-        ui_root,
-        vite_url,
-        features,
-        limits,
-        assets: ui_assets(),
-        lock_path,
-        held_id: instance_id,
-        started_ms,
-    }
-    let watchers: std.Result<std.sys.SignalWatcher, std.sys.IoError> = try {
-        std.Result.Ok(std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?)
-    } catch { e => std.Result.Err(e) }
-    let signals = match watchers {
-        .Ok { value: watcher } => watcher
-        .Err { error: e } => {
-            std.sys.Net.close(move listener) ?? ()
-            std.sys.Stdio.eprintln("Fatal: $e")
-            return 1u8
-        }
-    }
-    defer { std.sys.Signals.close(move signals) ?? () }
-
-    let url = launch_url(core.port, core.token.clone())
-    std.sys.Stdio.eprintln("Git Client is running at $url")
-    if open_only || !no_open {
-        open_browser(url)
+    if ctx.git_bin == "" {
+        say("Fatal: the git binary was not found on PATH.")
+        return 1u8
     }
 
-    let options = http.ServeOptions {
-        addr: http.LOOPBACK,
-        config: http.Config { idle_ms: config.limits.keep_alive_ms },
-        tick_ms: .Some(250u64),
+    // Precedence: --dir / positional path, then the current folder, then the
+    // last repository from preferences. Anything that does not resolve lands
+    // on the welcome screen (except an explicit path, which errors out).
+    let requested: Option<str> = match arg_of(raw_args, "--dir", "-d") {
+        .Some(p) => .Some(p)
+        .None => positional_path(raw_args)
     }
-    let core_for_cell = core.clone()
-    let cell = core_cell(core_for_cell)
-    let outcome = provide { GitClientApp(move core, move config) } {
-        serve_until_signal(move listener, signals, options, cell)
-    }
-    match outcome {
-        .Ok { value: reason } => {
-            if reason != "" {
-                std.sys.Stdio.eprintln("Git Client is exiting: $reason.")
+    let initial: Option<str> = .None
+    match requested {
+        .Some(p) => {
+            match resolve_open(ctx, p) {
+                .Ok(root) => {
+                    let next: Option<str> = .Some(root)
+                    initial = next
+                }
+                .Blocked(why) => {
+                    say("Fatal: $why")
+                    return 2u8
+                }
+                .Failed(err) => {
+                    say("Fatal: ${err.message}")
+                    return 2u8
+                }
             }
         }
-        .Err { error: e } => std.sys.Stdio.eprintln("Fatal: $e")
+        .None => {
+            let cwd: Option<str> = match resolve_open(ctx, ".") {
+                .Ok(root) => {
+                    let up: Option<str> = .Some(root)
+                    up
+                }
+                _ => .None
+            }
+            let chosen: Option<str> = match cwd {
+                .Some(root) => .Some(root)
+                .None => {
+                    match read_preferences(home.clone()) {
+                        .Some(prev) => {
+                            let opened = resolve_open(ctx, prev)
+                            match opened {
+                                .Ok(root) => {
+                                    let next: Option<str> = .Some(root)
+                                    initial = next
+                                }
+                                _ => ()
+                            }
+                        }
+                        .None => ()
+                    }
+                    .None
+                }
+            }
+            match chosen {
+                .Some(root) => {
+                    let pick: Option<str> = .Some(root)
+                    initial = pick
+                }
+                .None => ()
+            }
+        }
     }
-    remove_lock(lock_path_local, held_id_local)
-    0u8
+
+    tui_main(ctx, initial)
 }
 
-/// Serve until a signal arrives or the page asks to stop; answers why it
-/// stopped.
-priv fn serve_until_signal(
-    move listener: std.os.Fd,
-    signals: std.sys.SignalWatcher,
-    options: http.ServeOptions,
-    move cell: std.sync.Shared<std.sync.Mutex<AppCore>>,
-) -> std.Result<str, std.sys.IoError> needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } {
-    let served: std.Result<str, std.sys.IoError> = try {
-        http.serve_on_signals(
-            listener,
-            signals,
-            options,
-            |_ms: u64| -> http.TickAction {
-                let stop = std.sync.Shared.with_mutex<AppCore, bool>(cell, |mut c: AppCore| -> bool { c.stop })
-                if stop { http.TickAction.Stop } else { http.TickAction.Continue }
-            },
-        )?
-        let reason = std.sync.Shared.with_mutex<AppCore, str>(cell, |mut c: AppCore| -> str { c.stop_reason.clone() })
-        let ok: std.Result<str, std.sys.IoError> = std.Result.Ok(reason)
-        ok
-    } catch {
-        std.sys.IoError { kind, path } => std.Result.Err(std.sys.IoError { kind, path })
-        http.RouteConflict.Duplicate { .. } => std.Result.Err(std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "routes" })
-        http.RouteConflict.AmbiguousParam { .. } => std.Result.Err(std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "routes" })
-        _ => std.Result.Err(std.sys.IoError { kind: std.sys.IoKind.Invalid, path: "routes" })
+/// The raw process environment, passed to git through `env_for` filtering.
+pub fn env_base() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let vars = std.sys.Env.vars()
+    for pair in vars {
+        out.push("${pair.0}=${pair.1}")
     }
-    std.sys.Net.close(move listener) ?? ()
-    std.sync.Shared.release_mutex<AppCore>(move cell)
-    served
+    out
 }

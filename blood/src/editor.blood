@@ -1,0 +1,122 @@
+// Opening things in "the default text editor" through the system, the way the
+// desktop would: $VISUAL / $EDITOR first, then the xdg-mime default for
+// text/plain (Kate/KWrite on Plasma), then xdg-open. Launches are detached, so
+// the TUI keeps running while a GUI editor window is open. Terminal editors
+// cannot take over the tty from here (spawned children get no stdin), so only
+// GUI editors are usable on this path.
+namespace gitclient
+
+/// The binary a desktop file names, the way `.desktop -> bin` usually maps:
+/// `org.kde.kate.desktop` -> `kate`, `code.desktop` -> `code`.
+pub fn desktop_binary(move desktop: str) -> str {
+    let s = desktop.trim()
+    if s == "" { return "" }
+    let s = if s.ends_with(".desktop") { s[0..(s.len() - 8u64)].clone() } else { s }
+    match rfind_opt(s, ".") {
+        .Some(i) => s[(i + 1u64)..].clone()
+        .None => s
+    }
+}
+
+/// The command head of a `$VISUAL`/`$EDITOR` value: everything before the first
+/// space (`code -w` -> `code`).
+pub fn editor_head(move value: str) -> str {
+    let s = value.trim()
+    match find_opt(s, " ") {
+        .Some(i) => s[0..i].clone()
+        .None => s
+    }
+}
+
+priv fn run_capture(program: str, args: Vec<str>, timeout_ms: u64) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.Command {
+        program: program.clone()
+        args: args.clone()
+        cwd: ""
+        stdout: .Capture
+        stderr: .Null
+        timeout_ns: timeout_ms * 1_000_000u64
+    }
+    let out: std.sys.BytesOutput = try {
+        std.sys.run_bytes(cmd, 1_048_576u64)?
+    } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    if out.status is .Code { code: 0u8 } {
+        .Some(std.bytes.to_str(out.stdout) ?? "")
+    } else {
+        .None
+    }
+}
+
+/// Whether a command name resolves on PATH (`sh -c 'command -v'`).
+pub fn command_exists(bin: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    if bin == "" { return false }
+    let res = run_capture("/bin/sh", ["-c", "command -v \"$$1\" >/dev/null 2>&1", "sh", bin.clone()], 3000u64)
+    match res {
+        .Some(_) => true
+        .None => false
+    }
+}
+
+/// The default editor, checked in the order a user would override it:
+/// $VISUAL, $EDITOR, the xdg-mime text/plain handler, then xdg-open.
+pub fn default_editor() -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    match std.sys.Env.var("VISUAL") {
+        .Some(v) => {
+            let head = editor_head(v)
+            if head != "" && command_exists(head) { return .Some(head) }
+        }
+        .None => ()
+    }
+    match std.sys.Env.var("EDITOR") {
+        .Some(e) => {
+            let head = editor_head(e)
+            if head != "" && command_exists(head) { return .Some(head) }
+        }
+        .None => ()
+    }
+    let desktop = match run_capture("xdg-mime", ["query", "default", "text/plain"], 4000u64) {
+        .Some(text) => desktop_binary(text)
+        .None => ""
+    }
+    if desktop != "" && command_exists(desktop) { return .Some(desktop) }
+    if command_exists("xdg-open") { return .Some("xdg-open") }
+    .None
+}
+
+/// Launch `bin path` detached from this process: a new session, its own stdio,
+/// so the TUI keeps running and the editor outlives nothing we wait on.
+pub fn launch_detached(bin: str, path: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    if bin == "" { return false }
+    let script = "setsid \"$$1\" \"$$2\" </dev/null >/dev/null 2>&1 &\nexit 0"
+    let cmd = std.sys.Command {
+        program: "/bin/sh"
+        args: ["-c", script, "sh", bin.clone(), path.clone()]
+        cwd: ""
+        stdout: .Inherit
+        stderr: .Inherit
+        timeout_ns: 5_000_000_000u64
+    }
+    let out: std.sys.BytesOutput = try {
+        std.sys.run_bytes(cmd, 4096u64)?
+    } catch {
+        std.sys.IoError { .. } => return false
+    }
+    out.status is .Code { code: 0u8 }
+}
+
+/// Open `path` (a folder or file) with the system default editor. Returns a
+/// note for the toast, or a failure reason.
+pub fn open_in_editor(path: str) -> OpOutcome needs { std.sys.Env, std.sys.Process } {
+    match default_editor() {
+        .Some(bin) => {
+            if launch_detached(bin.clone(), path) {
+                .Ok("Opening in $bin")
+            } else {
+                .Failed(git_error("Could not launch $bin."))
+            }
+        }
+        .None => .Blocked("No editor found: set $$VISUAL or install xdg-mime.")
+    }
+}

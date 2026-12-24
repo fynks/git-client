@@ -299,3 +299,8 @@ pub fn ensure_ok(label: str, args: Vec<str>, result: GitResult) -> GitError {
         .Git => GitError { message: classify_git_error(args, result.stderr, result.code), code: "git_error" }
     }
 }
+
+/// `str.rfind` as an Option, shared by the parsers in this package.
+pub fn rfind_opt(s: str, needle: str) -> Option<u64> {
+    try { .Some(s.rfind(needle)?) } catch { std.NotFound { .. } => .None }
+}

@@ -1,0 +1,268 @@
+// The git operations the TUI drives, extracted from the retired HTTP routes:
+// same argv shapes, gates and error classification, but each one returns an
+// `OpOutcome` instead of a response. Callers refresh status after every run.
+namespace gitclient
+
+pub enum OpOutcome {
+    /// The operation ran; the string is a short success note for the toast.
+    Ok(str)
+    /// A gate (push/pull policy, no remote, no branch) blocked the operation.
+    Blocked(str)
+    Failed(GitError)
+}
+
+priv fn fs_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// `git://`, `ssh://`, `git@host:path`, a path ending in `.git`, or a path that
+/// exists on disk.
+pub fn url_shape(url: str) -> bool {
+    if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("ssh://")
+        || url.starts_with("git://") || url.starts_with("git@") || url.starts_with("file://") {
+        return true
+    }
+    if url.ends_with(".git") { return true }
+    match find_opt(url, "@") {
+        .Some(at) => {
+            if at == 0u64 { return false }
+            let rest = url[(at + 1u64)..].clone()
+            match find_opt(rest, ":") {
+                .Some(colon) => colon > 0u64 && !(find_opt(rest[0..colon], "/") is .Some(_))
+                .None => false
+            }
+        }
+        .None => false
+    }
+}
+
+priv fn nothing_staged_in(move text: str) -> bool {
+    let lower = text.lower()
+    lower.contains("nothing to commit")
+        || lower.contains("nothing added to commit")
+        || lower.contains("no changes added to commit")
+        || lower.contains("nothing staged")
+}
+
+/// Stage the given paths (`git add -A -- ...`).
+pub fn stage_paths(ctx: view GitCtx, repo: str, paths: Vec<str>) -> OpOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let argv: Vec<str> = ["add", "-A", "--"].to_vec()
+    for p in paths {
+        argv.push(p.clone())
+    }
+    let res = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), repo, argv.clone(), RunOptions { timeout_ms: 30000u64 })
+    if !res.ok { return .Failed(ensure_ok("Staging the file", ["add"], res)) }
+    .Ok("Staged ${paths.len()} path(s)")
+}
+
+pub fn stage_all(ctx: view GitCtx, repo: str) -> OpOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let res = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), repo, ["add", "-A"], RunOptions { timeout_ms: 30000u64 })
+    if !res.ok { return .Failed(ensure_ok("Staging the changes", ["add"], res)) }
+    .Ok("Staged all changes")
+}
+
+/// Before the first commit there is no HEAD to restore from, so unstaging
+/// falls back to `git rm --cached` (see the TS server for the same dance).
+pub fn unstage_args(ctx: view GitCtx, repo: str, list: Vec<str>, recursive: bool) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let head = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo,
+        ["rev-parse", "--verify", "--quiet", "HEAD"],
+        RunOptions { read_only: true, timeout_ms: 5000u64 },
+    )
+    let argv: Vec<str> = []
+    if head.ok {
+        argv.push("restore")
+        argv.push("--staged")
+        argv.push("--")
+    } else {
+        argv.push("rm")
+        argv.push("--cached")
+        argv.push("--force")
+        argv.push("--quiet")
+        if recursive {
+            argv.push("-r")
+        }
+        argv.push("--")
+    }
+    for path in list {
+        argv.push(path.clone())
+    }
+    argv
+}
+
+pub fn unstage_paths(ctx: view GitCtx, repo: str, paths: Vec<str>) -> OpOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let args = unstage_args(ctx, repo.clone(), paths, false)
+    let res = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), repo, args.clone(), RunOptions { timeout_ms: 30000u64 })
+    if !res.ok { return .Failed(ensure_ok("Unstaging the file", ["restore"], res)) }
+    .Ok("Unstaged ${paths.len()} path(s)")
+}
+
+pub fn unstage_all(ctx: view GitCtx, repo: str) -> OpOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let args = unstage_args(ctx, repo.clone(), ["."], true)
+    let res = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), repo, args.clone(), RunOptions { timeout_ms: 30000u64 })
+    if !res.ok { return .Failed(ensure_ok("Unstaging the changes", ["restore"], res)) }
+    .Ok("Unstaged all changes")
+}
+
+pub fn commit(ctx: view GitCtx, repo: str, move message: str) -> OpOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let trimmed = message.trim()
+    if trimmed == "" {
+        return .Blocked("Commit message cannot be empty.")
+    }
+    // The message rides in argv, passed verbatim: `-m` stores dash-leading and
+    // multi-line messages exactly as given.
+    let res = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), repo, ["commit", "-m", trimmed.clone()], RunOptions { timeout_ms: 30000u64 })
+    if !res.ok && res.cause is .Git && nothing_staged_in("${res.stdout}\n${res.stderr}") {
+        return .Blocked("No changes are staged to commit.")
+    }
+    if !res.ok {
+        return .Failed(ensure_ok("Committing", ["commit"], res))
+    }
+    let short = if trimmed.len() > 40u64 { "${trimmed[0..40]}…" } else { trimmed.clone() }
+    .Ok("Committed: $short")
+}
+
+/// Resolve the remote's default branch; best effort, and it never guesses.
+pub fn refresh_remote_head(ctx: view GitCtx, repo: str, remote: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let set_head = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo.clone(),
+        ["remote", "set-head", remote.clone(), "--auto"],
+        RunOptions { timeout_ms: 10000u64 },
+    )
+    if set_head.ok { return }
+    // An empty remote advertises no refs and has no default branch yet: the
+    // first push establishes it, so the current branch becomes the default.
+    let listed = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo.clone(),
+        ["ls-remote", remote.clone()],
+        RunOptions { timeout_ms: 10000u64, max_bytes: 65_536u64 },
+    )
+    if !listed.ok || listed.stdout.trim() != "" { return }
+    let head = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo.clone(),
+        ["symbolic-ref", "--short", "HEAD"],
+        RunOptions { read_only: true, timeout_ms: 5000u64 },
+    )
+    let branch = head.stdout.trim()
+    if !head.ok || branch == "" { return }
+    let _ = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo,
+        ["symbolic-ref", "refs/remotes/$remote/HEAD", "refs/remotes/$remote/$branch"],
+        RunOptions { timeout_ms: 5000u64 },
+    )
+}
+
+pub fn fetch(ctx: view GitCtx, repo: str, default_remote: str, has_remotes: bool) -> OpOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if !has_remotes {
+        return .Blocked("No remote repository is configured.")
+    }
+    let res = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), repo.clone(), ["fetch", "--prune", default_remote.clone()], RunOptions { timeout_ms: 180000u64 })
+    if !res.ok {
+        return .Failed(ensure_ok("Fetching", ["fetch"], res))
+    }
+    refresh_remote_head(ctx, repo, default_remote)
+    .Ok("Fetched from $default_remote")
+}
+
+pub fn pull(ctx: view GitCtx, repo: str, pull_allowed: bool, move reason: str) -> OpOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if !pull_allowed {
+        let why = if reason == "" { "Pull is not allowed right now." } else { reason }
+        return .Blocked(why)
+    }
+    let res = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), repo, ["pull", "--ff-only"], RunOptions { timeout_ms: 180000u64 })
+    if !res.ok && res.cause is .Git {
+        let lower = res.stderr.lower()
+        if lower.contains("not possible to fast-forward") || lower.contains("non-fast-forward")
+            || lower.contains("rejected") || lower.contains("diverg") || lower.contains("fetch first") {
+            return .Failed(git_error("Pull rejected: your branch has diverged from the remote."))
+        }
+    }
+    if !res.ok {
+        return .Failed(ensure_ok("Pulling changes", ["pull"], res))
+    }
+    .Ok("Pulled with fast-forward")
+}
+
+pub fn push(ctx: view GitCtx, repo: str, branch: str, push_allowed: bool, move reason: str, default_remote: str) -> OpOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if !push_allowed {
+        let why = if reason == "" { "Push is not allowed right now." } else { reason }
+        return .Blocked(why)
+    }
+    if branch == "" {
+        return .Blocked("No branch is checked out.")
+    }
+    let upstream = run_git(
+        ctx.git_bin.clone(),
+        ctx.base_env.clone(),
+        repo.clone(),
+        ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+        RunOptions { read_only: true, timeout_ms: 5000u64 },
+    )
+    let args: Vec<str> = if upstream.ok && upstream.stdout.trim() != "" {
+        ["push", default_remote.clone(), branch.clone()]
+    } else {
+        ["push", "-u", default_remote.clone(), branch.clone()]
+    }
+    let res = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), repo, args.clone(), RunOptions { timeout_ms: 180000u64 })
+    if !res.ok {
+        return .Failed(ensure_ok("Pushing commits", args, res))
+    }
+    .Ok("Pushed $branch to $default_remote")
+}
+
+/// Validate + clone into `destination` (relative to `parent` when relative).
+pub fn clone_repo(ctx: view GitCtx, move url: str, move destination: str, parent: str) -> OpOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let url = url.trim()
+    let dest = destination.trim()
+    if url == "" { return .Blocked("A repository URL is required.") }
+    if dest == "" { return .Blocked("A destination directory is required.") }
+    if !url_shape(url) && !fs_exists(url) {
+        return .Blocked("Unsupported repository URL.")
+    }
+    let target = if dest.starts_with("/") { dest } else { "$parent/$dest" }
+    if fs_exists(target) {
+        return .Blocked("Destination directory already exists.")
+    }
+    let res = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), "", ["clone", "--progress", "--", url.clone(), target.clone()], RunOptions { timeout_ms: 300000u64 })
+    if !res.ok {
+        return .Failed(ensure_ok("Cloning the repository", ["clone"], res))
+    }
+    let top = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), target, ["rev-parse", "--show-toplevel"], RunOptions { read_only: true, timeout_ms: 5000u64 })
+    let root = top.stdout.trim()
+    if !top.ok || root == "" {
+        return .Failed(git_error("Clone finished but the directory is not a Git repository."))
+    }
+    .Ok(root)
+}
+
+/// Resolve a folder to a work-tree root for opening. `MissingFolder` and
+/// non-repo paths get distinct messages, like the TS open route.
+pub fn resolve_open(ctx: view GitCtx, move path: str) -> OpOutcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let path = path.trim()
+    if path == "" {
+        return .Blocked("A repository path is required.")
+    }
+    // No `stat` first: Git reports a missing folder itself, which is one
+    // syscall fewer and has no window between check and use.
+    let top = run_git(ctx.git_bin.clone(), ctx.base_env.clone(), path.clone(), ["rev-parse", "--show-toplevel"], RunOptions { read_only: true, timeout_ms: 5000u64 })
+    if !top.ok && top.cause is .MissingFolder {
+        return .Blocked("That path does not exist.")
+    }
+    let root = top.stdout.trim()
+    if !top.ok || root == "" {
+        return .Blocked("Not a Git repository.")
+    }
+    .Ok(root)
+}

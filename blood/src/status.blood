@@ -621,14 +621,3 @@ priv fn remote_output(ctx: view GitCtx, root: str) -> str needs { std.sys.Proces
     if res.ok { res.stdout } else { "" }
 }
 
-/// The changes of one path, without scanning the whole tree.
-pub fn changes_of(ctx: view GitCtx, move repo_path: str, move path: str) -> Vec<FileChange> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let result = run_git(
-        ctx.git_bin.clone(),
-        ctx.base_env.clone(),
-        repo_path,
-        ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--", path],
-        RunOptions { read_only: true, timeout_ms: 15000u64, max_bytes: 1_048_576u64 },
-    )
-    if result.ok { parse_status(result.stdout).files } else { Vec.new() }
-}

@@ -1,0 +1,282 @@
+// TUI tests: pure model checks plus headless TestApp frames (no terminal, no
+// git on the hot path except the explicit repo-backed flow test).
+namespace gitclient
+
+fn toast_text_of(t: Option<Toast>) -> str {
+    match t {
+        .Some(x) => x.text.clone()
+        .None => ""
+    }
+}
+
+fn fake_change(move id: str, move path: str, kind: ChangeKind, section: FileSection) -> FileChange {
+    FileChange {
+        id
+        path
+        old_path: .None
+        kind
+        section
+        index_status: .None
+        worktree_status: .None
+        similarity: .None
+    }
+}
+
+fn fake_status(move files: Vec<FileChange>) -> RepoStatus {
+    RepoStatus {
+        open: true
+        repo_path: .Some("/tmp/fake-repo")
+        is_git_repo: true
+        git_available: true
+        error: .None
+        branch: BranchInfo { head: .Some("main"), unborn: false, detached: false, upstream: .None, ahead: .None, behind: .None }
+        files
+        staged_count: 0u64
+        unstaged_count: 0u64
+        remotes: ["origin"]
+        default_remote: "origin"
+        remote_default_branch: .None
+        push: PushInfo { allowed: true, reason: .None, remote: .None, default_branch: .None }
+        pull: PullInfo { allowed: true, reason: .None }
+        home: .None
+        user: .None
+    }
+}
+
+fn fake_state(move files: Vec<FileChange>) -> AppState {
+    let ctx = GitCtx { git_bin: "", base_env: [], home: "/tmp", user: "tester" }
+    let st = AppState {
+        ctx
+        repo: repo_state(.Some("/tmp/fake-repo"))
+        status: fake_status(files)
+        cursor: 0u64
+        diff: .None
+        diff_rows: Vec.new()
+        diff_for: ""
+        diff_loading: false
+        editing_commit: false
+        help_open: false
+        msg_input: tui.TextInputState.multiline()
+        clone_open: false
+        clone_url: tui.TextInputState.single_line()
+        clone_dest: tui.TextInputState.single_line()
+        open_input: tui.TextInputState.single_line()
+        toast: .None
+        busy: ""
+        welcome_err: ""
+    }
+    st.status.staged_count = 0u64
+    st
+}
+
+test "badges match the TS mapping" {
+    assert badge_for(.Modified) == "M"
+    assert badge_for(.Added) == "A"
+    assert badge_for(.Deleted) == "D"
+    assert badge_for(.Renamed) == "R"
+    assert badge_for(.Copied) == "C"
+    assert badge_for(.Untracked) == "?"
+    assert badge_for(.Unmerged) == "U"
+    assert badge_for(.TypeChange) == "T"
+}
+
+test "badge colors follow the TS classes" {
+    assert badge_color(.Added) == badge_color(.Copied)
+    assert badge_color(.Deleted) == badge_color(.Unmerged)
+    assert badge_color(.Modified) == tui.Color.ansi(6u8)
+    assert badge_color(.Added) != badge_color(.Deleted)
+}
+
+test "split_path separates dir and name" {
+    let (dir, name) = split_path("src/ui/App.tsx")
+    assert dir == "src/ui/"
+    assert name == "App.tsx"
+    let (d2, n2) = split_path("README.md")
+    assert d2 == ""
+    assert n2 == "README.md"
+}
+
+test "branch labels for all three states" {
+    assert branch_label(BranchInfo { head: .Some("main"), unborn: false, detached: false, upstream: .None, ahead: .None, behind: .None }) == "main"
+    assert branch_label(BranchInfo { head: .None, unborn: true, detached: false, upstream: .None, ahead: .None, behind: .None }) == "unborn"
+    assert branch_label(BranchInfo { head: .None, unborn: false, detached: true, upstream: .None, ahead: .None, behind: .None }) == "detached HEAD"
+}
+
+test "ahead/behind label only counts nonzero" {
+    let base = BranchInfo { head: .Some("main"), unborn: false, detached: false, upstream: .None, ahead: .None, behind: .None }
+    assert ab_label(base) == ""
+    let ab = BranchInfo { head: .Some("main"), unborn: false, detached: false, upstream: .None, ahead: .Some(2u64), behind: .None }
+    assert ab_label(ab) == "↑2"
+    let both = BranchInfo { head: .Some("main"), unborn: false, detached: false, upstream: .None, ahead: .Some(1u64), behind: .Some(3u64) }
+    assert ab_label(both) == "↑1 ↓3"
+}
+
+test "line numbers align in a column" {
+    assert pad_num(1u64) == "  1"
+    assert pad_num(42u64) == " 42"
+    assert pad_num(777u64) == "777"
+}
+
+test "commit gate blocks empty staged set and empty message" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+    let st = fake_state([])
+    st.status.staged_count = 0u64
+    assert !commit_ready(st)
+    run_commit(mut st)
+    assert toast_text_of(st.toast).contains("Stage at least one change")
+
+    let files: Vec<FileChange> = [fake_change("staged:one.txt", "one.txt", .Added, .Staged)]
+    let st2 = fake_state(files)
+    st2.status.staged_count = 1u64
+    st2.msg_input.set_text("   ")
+    assert !commit_ready(st2)
+    run_commit(mut st2)
+    assert toast_text_of(st2.toast).contains("Enter a commit message")
+    }
+}
+
+test "quit flows through update and keys" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+    let st = fake_state([])
+    assert update_ui(mut st, .Quit) is tui.Action.Quit
+    let st2 = fake_state([])
+    assert handle_key(mut st2, terminal.Event.Key { code: 113u32, mods: 0u8, kind: terminal.KEY_PRESS, key: 113u32, us_key: Option<u32>.None }) is tui.Action.Quit
+    }
+}
+
+test "global keys map to refresh and dialogs without git" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+    let st = fake_state([])
+    assert handle_key(mut st, terminal.Event.Key { code: 111u32, mods: 0u8, kind: terminal.KEY_PRESS, key: 111u32, us_key: Option<u32>.None }) is tui.Action.Redraw
+    assert handle_key(mut st, terminal.Event.Key { code: 99u32, mods: 0u8, kind: terminal.KEY_PRESS, key: 99u32, us_key: Option<u32>.None }) is tui.Action.Redraw
+    assert st.editing_commit
+    }
+}
+
+test "escape closes the commit editor and dialogs" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+    let st = fake_state([])
+    st.editing_commit = true
+    assert handle_key(mut st, terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0u8, kind: terminal.KEY_PRESS, key: 0u32, us_key: Option<u32>.None }) is tui.Action.Redraw
+    assert !st.editing_commit
+    st.clone_open = true
+    assert handle_key(mut st, terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0u8, kind: terminal.KEY_PRESS, key: 0u32, us_key: Option<u32>.None }) is tui.Action.Redraw
+    assert !st.clone_open
+    }
+}
+
+test "select_file ignores out-of-range indices" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+    let st = fake_state([])
+    select_file(mut st, 3u64)
+    assert st.cursor == 0u64
+    }
+}
+
+test "headless frame renders header, sections, rows and footer" {
+    let files: Vec<FileChange> = [
+        fake_change("staged:one.txt", "one.txt", .Added, .Staged)
+        fake_change("unstaged:src/app.ts", "src/app.ts", .Modified, .Unstaged)
+    ]
+    let st = fake_state(files)
+    st.status.staged_count = 1u64
+    st.status.unstaged_count = 1u64
+    let app = tui.TestApp.new<UiMsg>(100, 30)
+    app.draw { mut v => draw_app(mut st, mut v) }
+    let text = app.text()
+    assert text.contains("Git Client")
+    assert text.contains("fake-repo")
+    assert text.contains("⎇ main")
+    assert text.contains("Staged 1")
+    assert text.contains("Unstaged 1")
+    assert text.contains("one.txt")
+    assert text.contains("app.ts")
+    assert text.contains("src/")
+    assert text.contains("Commit message")
+    assert text.contains("1 file staged")
+    assert text.contains("committing to main")
+}
+
+test "welcome frame offers open and clone" {
+    // exercises draw_app's no-repository branch (input widths fixed)
+    provide { std.sys.SystemFs } {
+    let st0 = fake_state([])
+    st0.status.open = false
+    st0.status.repo_path = .None
+    st0.status.is_git_repo = false
+    let st = st0
+    let app = tui.TestApp.new<UiMsg>(80, 24)
+    app.draw { mut v => draw_app(mut st, mut v) }
+    let text = app.text()
+    assert text.contains("Git Client")
+    assert text.contains("Repository path")
+    assert text.contains("Open")
+    assert text.contains("Clone")
+    }
+}
+
+test "section lists split by section with absolute indices" {
+    let files: Vec<FileChange> = [
+        fake_change("staged:a", "a", .Added, .Staged)
+        fake_change("unstaged:b", "b", .Modified, .Unstaged)
+        fake_change("staged:c", "c", .Deleted, .Staged)
+    ]
+    let st = fake_state(files)
+    let (staged, unstaged) = section_ixs(st)
+    assert staged.len() == 2u64
+    assert unstaged.len() == 1u64
+    assert staged.get_cloned(0u64) is .Some(0u64)
+    assert staged.get_cloned(1u64) is .Some(2u64)
+    assert unstaged.get_cloned(0u64) is .Some(1u64)
+}
+
+test "commit flow against a real repository" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let base = "/tmp/gc-tui-commit-${std.sys.Process.pid()}"
+        let repo = "$base/repo"
+        let cleaned: bool = try { std.sys.Fs.remove_tree(base)?
+            true } catch { std.sys.IoError { .. } => false }
+        let _ = cleaned
+        std.sys.Fs.make_dir_all(repo)?
+        let ctx = GitCtx {
+            git_bin: match find_git_bin() {
+                .Some(bin) => bin
+                .None => ""
+            },
+            base_env: env_base(),
+            home: base.clone(),
+            user: "tester",
+        }
+        assert ctx.git_bin != ""
+        let init = run_git(ctx.git_bin, [], repo, ["init", "-q"], RunOptions { timeout_ms: 15000u64 })
+        assert init.ok
+        let who = run_git(ctx.git_bin, [], repo, ["config", "user.email", "tui@test.co"], RunOptions { timeout_ms: 5000u64 })
+        assert who.ok
+        let who2 = run_git(ctx.git_bin, [], repo, ["config", "user.name", "TUI Test"], RunOptions { timeout_ms: 5000u64 })
+        assert who2.ok
+        std.sys.Fs.write("$repo/staged.txt", std.bytes.of_str("line one\n"))?
+
+        let st = new_state(ctx.clone(), .Some(repo.clone()))
+        assert st.status.open
+        assert st.status.staged_count == 0u64
+
+        let stage = update_ui(mut st, .StageAll)
+        assert stage is tui.Action.Redraw
+        assert st.status.staged_count == 1u64
+        assert st.msg_input.text() == ""
+
+        // Empty message is blocked without touching git.
+        update_ui(mut st, .CommitNow)
+        assert st.status.staged_count == 1u64
+
+        st.msg_input.set_text("tui commit test\n\nbody line")
+        update_ui(mut st, .CommitNow)
+        assert st.status.staged_count == 0u64
+        let log = run_git(ctx.git_bin, [], repo, ["log", "--oneline"], RunOptions { read_only: true, timeout_ms: 5000u64 })
+        assert log.ok
+        assert log.stdout.contains("tui commit test")
+        let cleaned2: bool = try { std.sys.Fs.remove_tree(base.clone())?
+            true } catch { std.sys.IoError { .. } => false }
+        let _ = cleaned2
+    }
+}

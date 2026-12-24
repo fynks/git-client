@@ -1,0 +1,16 @@
+namespace gitclient
+
+test "desktop_binary maps reverse-DNS and plain names" {
+    assert desktop_binary("org.kde.kate.desktop") == "kate"
+    assert desktop_binary("code.desktop") == "code"
+    assert desktop_binary("org.gnome.gedit.desktop") == "gedit"
+    assert desktop_binary("nvim.desktop") == "nvim"
+    assert desktop_binary("  ") == ""
+}
+
+test "editor_head keeps only the command" {
+    assert editor_head("code -w") == "code"
+    assert editor_head("  kate  ") == "kate"
+    assert editor_head("vim") == "vim"
+    assert editor_head("") == ""
+}

@@ -1,0 +1,132 @@
+// Unified diff text -> typed, colored rows for the diff viewer. Pure parsing
+// only: no git access, no clock, so tests run without a repository.
+namespace gitclient
+
+pub enum LineKind {
+    Add
+    Del
+    Context
+    Hunk
+    Header
+}
+
+pub struct DiffLine {
+    pub kind: LineKind
+    pub old_no: Option<u64>
+    pub new_no: Option<u64>
+    pub text: str
+}
+
+/// The header lines git writes around file sections; mirrors the TS viewer's
+/// HEADER_RE list.
+priv fn is_header(s: str) -> bool {
+    s.starts_with("diff --git")
+        || s.starts_with("---")
+        || s.starts_with("+++")
+        || s.starts_with("index ")
+        || s.starts_with("new file")
+        || s.starts_with("deleted file")
+        || s.starts_with("similarity")
+        || s.starts_with("dissimilarity")
+        || s.starts_with("rename")
+        || s.starts_with("copy")
+        || s.starts_with("old mode")
+        || s.starts_with("new mode")
+        || s.starts_with("Binary")
+        || s.starts_with("\\ No newline")
+}
+
+/// First decimal number at `from`; `None` when the run is empty or a digit is
+/// missing where one must be. Returns the value and the index past its last digit.
+priv fn digits_at(s: str, from: u64) -> Option<(u64, u64)> {
+    let end = from
+    while end < s.len && s.byte(end) >= 48u8 && s.byte(end) <= 57u8 {
+        end += 1u64
+    }
+    if end == from { return .None }
+    match parse_decimal(s[from..end]) {
+        .Some(v) => .Some((v, end))
+        .None => .None
+    }
+}
+
+/// `@@ -a,b +c,d @@` -> old and new start lines. Lenient: a hunk whose numbers
+/// do not parse still renders, just without line numbers.
+priv fn hunk_numbers(s: str) -> (Option<u64>, Option<u64>) {
+    let dash = match find_opt(s, "-") {
+        .Some(i) => i
+        .None => return (.None, .None)
+    }
+    let old: Option<u64> = match digits_at(s, dash + 1u64) {
+        .Some((v, _)) => .Some(v)
+        .None => .None
+    }
+    let plus = match find_opt(s, "+") {
+        .Some(i) => i
+        .None => return (old, .None)
+    }
+    let new: Option<u64> = match digits_at(s, plus + 1u64) {
+        .Some((v, _)) => .Some(v)
+        .None => .None
+    }
+    (old, new)
+}
+
+/// Next line of `s` from `from`: the text up to (not including) the newline,
+/// with the offset just past it. `\r\n` endings keep the `\r` off the text.
+priv fn next_line(s: str, from: u64) -> (str, u64) {
+    if from >= s.len { return ("", s.len) }
+    let nl = find_opt(s[from..], "\n")
+    match nl {
+        .Some(rel) => {
+            let at = from + rel
+            let end = if at > from && s.byte(at - 1u64) == 13u8 { at - 1u64 } else { at }
+            (s[from..end].clone(), at + 1u64)
+        }
+        .None => (s[from..].clone(), s.len)
+    }
+}
+
+/// Parse a unified diff body the way the TS `DiffViewer.parseDiff` does: hunk
+/// markers, header lines, then +/-/context with running line numbers.
+pub fn parse_diff(diff: str) -> Vec<DiffLine> {
+    let rows: Vec<DiffLine> = Vec.new()
+    let old_no: u64 = 0u64
+    let new_no: u64 = 0u64
+    let at: u64 = 0u64
+    while at < diff.len {
+        let (line, next) = next_line(diff, at)
+        at = next
+        if line.starts_with("@@") {
+            let (old, new) = hunk_numbers(line)
+            match old {
+                .Some(v) => old_no = v
+                .None => ()
+            }
+            match new {
+                .Some(v) => new_no = v
+                .None => ()
+            }
+            rows.push(DiffLine { kind: .Hunk, old_no: .None, new_no: .None, text: line })
+            continue
+        }
+        if is_header(line) {
+            rows.push(DiffLine { kind: .Header, old_no: .None, new_no: .None, text: line })
+            continue
+        }
+        if line.starts_with("+") {
+            rows.push(DiffLine { kind: .Add, old_no: .None, new_no: .Some(new_no), text: line })
+            new_no += 1u64
+            continue
+        }
+        if line.starts_with("-") {
+            rows.push(DiffLine { kind: .Del, old_no: .Some(old_no), new_no: .None, text: line })
+            old_no += 1u64
+            continue
+        }
+        rows.push(DiffLine { kind: .Context, old_no: .Some(old_no), new_no: .Some(new_no), text: line })
+        old_no += 1u64
+        new_no += 1u64
+    }
+    rows
+}
