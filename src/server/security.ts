@@ -1,10 +1,19 @@
 // Localhost security: the launcher token, the session cookie, the Host names
 // this server answers to, the origins a mutation may come from, and the CSP.
 // Every rule comes from configuration; none is derived from the request.
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 
 export const COOKIE_NAME = "git_client_session";
 export const generateToken = (): string => randomBytes(32).toString("hex");
+
+/** Compare two secrets without leaking their prefix through timing.
+ *  Byte length is checked after encoding: equal string lengths can still
+ *  encode to different numbers of bytes. */
+export function safeEqual(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
 
 export const buildCookie = (
   token: string,

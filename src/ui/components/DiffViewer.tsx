@@ -1,48 +1,7 @@
+import { useMemo } from "preact/hooks";
 import type { DiffResult, FileChange } from "../../shared/types";
+import { parseDiff } from "../parseDiff";
 import { CheckCircleIcon, CopyPathIcon } from "./Icons";
-
-interface DiffRow {
-  type: "add" | "del" | "context" | "hunk" | "header";
-  oldNo: number | null;
-  newNo: number | null;
-  text: string;
-}
-
-const HEADER_RE =
-  /^(diff --git|---|\+\+\+|index |new file|deleted file|similarity|dissimilarity|rename|copy|old mode|new mode|Binary|\\ No newline)/;
-
-function parseDiff(diff: string): DiffRow[] {
-  const rows: DiffRow[] = [];
-  let oldNo = 0;
-  let newNo = 0;
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("@@")) {
-      const m = line.match(/@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-      if (m) {
-        oldNo = parseInt(m[1], 10);
-        newNo = parseInt(m[2], 10);
-      }
-      rows.push({ type: "hunk", oldNo: null, newNo: null, text: line });
-      continue;
-    }
-    if (HEADER_RE.test(line)) {
-      rows.push({ type: "header", oldNo: null, newNo: null, text: line });
-      continue;
-    }
-    if (line.startsWith("+")) {
-      rows.push({ type: "add", oldNo: null, newNo, text: line });
-      newNo++;
-    } else if (line.startsWith("-")) {
-      rows.push({ type: "del", oldNo, newNo: null, text: line });
-      oldNo++;
-    } else {
-      rows.push({ type: "context", oldNo, newNo, text: line });
-      oldNo++;
-      newNo++;
-    }
-  }
-  return rows;
-}
 
 interface DiffViewerProps {
   diff: DiffResult | null;
@@ -60,6 +19,9 @@ export function DiffViewer({
   fileCount = 0,
   onCopyPath,
 }: DiffViewerProps) {
+  // Only re-parse when the diff itself changes; unrelated UI state does not.
+  const rows = useMemo(() => (diff ? parseDiff(diff.diff) : []), [diff]);
+
   if (loading) {
     return (
       <div className="diff-viewer">
@@ -164,7 +126,7 @@ export function DiffViewer({
           )}
           {diff.diff.trim() ? (
             <div className="diff-body">
-              {parseDiff(diff.diff).map((row, i) => (
+              {rows.map((row, i) => (
                 <div key={i} className={`diff-row ${row.type}`}>
                   <span className="gutter">
                     <span className="ln-old">{row.oldNo ?? ""}</span>

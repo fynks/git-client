@@ -6,7 +6,7 @@ ScriptC, and this is the only comparison document in the repository: both
 executables, the same machine, the same method, the same day.
 
 Both were rebuilt from source for this measurement. Everything except the server
-layer is identical between them — the same React UI, the same Git commands, the
+layer is identical between them — the same Preact UI, the same Git commands, the
 same endpoints, the same security rules — so what follows is the cost of the
 runtime, not of a different program.
 

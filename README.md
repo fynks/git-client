@@ -82,10 +82,10 @@ The program never reads or writes your global Git configuration and never touche
 
 | Command                 | What it does                                                                         |
 | ----------------------- | ------------------------------------------------------------------------------------ |
-| `bun run dev`           | Run the server from source in Node.js, with Vite for the UI. Nothing is compiled     |
+| `bun run dev`           | Run the server from source with Bun, with Vite for the UI. Nothing is compiled       |
 | `bun run check`         | Type check, and ask ScriptC whether everything can be compiled                       |
-| `bun run test`          | The unit rules and the executable driven over real HTTP: 31 cases, under a second    |
-| `bun run test:browser`  | Click through the UI in Chromium: 6 cases, end to end                                |
+| `bun run test`          | The unit rules and the executable driven over real HTTP: 36 cases, under a second    |
+| `bun run test:browser`  | Click through the UI in Chromium: 7 cases, end to end                                |
 | `bun run coverage`      | Show how much of the code ScriptC compiles statically                                |
 | `bun run build`         | Build the UI, then the executable                                                    |
 | `bun run build:server`  | Only the executable; `patch:runtime` is part of it                                   |
@@ -100,7 +100,7 @@ Bun runs the build scripts and the tests; it is never the runtime of the server.
 
 ## How it is built
 
-`src/server` is seven files: `http.ts` (node:http, replies as a discriminated union), `app.ts` (one dispatch function over a table of routes, and the handlers), `repo.ts` (porcelain parsing, status, diffs, preferences), `git.ts` (child processes, error messages, the per-repository queue), `security.ts` (token, cookie, Host and Origin rules, CSP), `ui.ts` (the embedded UI, the file server, the folder dialog) and `index.ts` (flags, the single-instance lock, presence, the browser launch). `src/ui` is the React front end; `src/shared` holds the types both use. ScriptC cannot compile Bun or Hono, so what those provided was replaced:
+`src/server` is seven files: `http.ts` (node:http, replies as a discriminated union), `app.ts` (one dispatch function over a table of routes, and the handlers), `repo.ts` (porcelain parsing, status, diffs, preferences), `git.ts` (child processes, error messages, the per-repository queue), `security.ts` (token, cookie, Host and Origin rules, CSP), `ui.ts` (the embedded UI, the file server, the folder dialog) and `index.ts` (flags, the single-instance lock, presence, the browser launch). `src/ui` is the Preact front end; `src/shared` holds the types both use. ScriptC cannot compile Bun or Hono, so what those provided was replaced:
 
 | Replaced             | With                                                              | Why                                        |
 | -------------------- | ----------------------------------------------------------------- | ------------------------------------------ |
@@ -110,7 +110,7 @@ Bun runs the build scripts and the tests; it is never the runtime of the server.
 | `Bun.file`           | `node:fs`                                                         | Bun API                                    |
 | `--asset ./dist`     | `scripts/embed-ui.ts` turns the built UI into a TypeScript module | ScriptC cannot embed files                 |
 
-The executable contains the UI. It is built with `--node-islands=off --strip --optimization release`, so the build fails rather than running any part in an embedded Node.js.
+The executable contains the UI. It is built with `--node-islands=off --strip --optimization release`, so the build fails rather than running any part in an embedded Node.js. `bun run check` passes `--fail-on=type-claims` to ScriptC as well: untrusted JSON (preferences and the lock file) is validated field by field instead of cast, so 100% of statements compile statically with zero unverified type claims.
 
 One thing is a patch rather than a replacement: ScriptC 0.6.0 answers only the first of several requests that arrive on one connection. `scripts/runtime-patch.ts` fixes the runtime pack before every build, verifying the source hash before and the object hash after; `native/README.md` explains the patch, how to verify it and how to remove it when a later ScriptC release contains the fix.
 

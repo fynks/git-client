@@ -26,7 +26,7 @@ export default defineConfig({
   build: {
     outDir: fileURLToPath(new URL("./dist", import.meta.url)),
     emptyOutDir: true,
-    target: "es2022",
+    // Vite 8 defaults to `baseline-widely-available`, newer than a pinned ES year.
     assetsInlineLimit: 0,
   },
   server: {

@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ChangeKind } from "../shared/types.ts";
+import type { ChangeKind, RepoStatus } from "../shared/types.ts";
 import {
   GitError,
   ensureOk,
@@ -40,6 +40,7 @@ import {
   hostAccepted,
   originAccepted,
   parseCookies,
+  safeEqual,
 } from "./security.ts";
 import { openFolderPicker, serveUi } from "./ui.ts";
 
@@ -117,13 +118,19 @@ const field = (body: Record<string, unknown>, name: string): string => {
   return typeof value === "string" ? value : "";
 };
 
-/** Wait for operations on the previous repository, then switch. */
-async function switchRepo(ctx: Ctx, next: string | null): Promise<void> {
+/** Wait for operations on the previous repository, then switch. When the
+ *  caller already resolved the work-tree root, pass it so status does not
+ *  spend another `git rev-parse` on it. */
+async function switchRepo(
+  ctx: Ctx,
+  next: string | null,
+  toplevel: string | null = null,
+): Promise<void> {
   const previous = ctx.state.repoPath;
   if (previous && previous !== next)
     await withRepoLock(previous, async () => {});
   ctx.state.repoPath = next;
-  ctx.state.toplevel = null;
+  ctx.state.toplevel = toplevel;
   ctx.state.meta = null;
   saveRepository(next);
 }
@@ -138,6 +145,23 @@ async function mutate(
   fn: () => Promise<void>,
 ): Promise<Reply> {
   await withRepoLock(repo, fn);
+  return status(ctx);
+}
+
+/** Check a guard and run a remote mutation under one lock and one status scan.
+ *  The guard sees the same repository state the operation acts on, and no
+ *  extra `git status` is spent before the lock is acquired. */
+async function mutateRemote(
+  ctx: Ctx,
+  repo: string,
+  fn: (current: RepoStatus) => Promise<void>,
+): Promise<Reply> {
+  await withRepoLock(repo, async () => {
+    const current = await statusOf(ctx.state, saveRepository);
+    if (!current.open)
+      throw new HttpError(409, "No repository is open.", "no_repo");
+    await fn(current);
+  });
   return status(ctx);
 }
 
@@ -396,7 +420,7 @@ export function createApp(ctx: Ctx): Handler {
         throw new HttpError(422, "That path does not exist.", "no_path");
       if (!top.ok || !top.stdout.trim())
         throw new HttpError(422, "Not a Git repository.", "not_repo");
-      await switchRepo(ctx, top.stdout.trim());
+      await switchRepo(ctx, top.stdout.trim(), top.stdout.trim());
       return status(ctx);
     }),
 
@@ -483,47 +507,44 @@ export function createApp(ctx: Ctx): Handler {
       });
     }),
 
-    "POST /api/fetch": post(true, async (call) => {
-      const current = await statusOf(ctx.state, saveRepository);
-      if (current.remotes.length === 0)
-        throw new HttpError(
-          409,
-          "No remote repository is configured.",
-          "no_remote",
-        );
-      return mutate(ctx, call.repo, () =>
-        fetchRemote(call.repo, current.defaultRemote),
-      );
-    }),
+    "POST /api/fetch": post(true, async (call) =>
+      mutateRemote(ctx, call.repo, async (current) => {
+        if (current.remotes.length === 0)
+          throw new HttpError(
+            409,
+            "No remote repository is configured.",
+            "no_remote",
+          );
+        await fetchRemote(call.repo, current.defaultRemote);
+      }),
+    ),
 
-    "POST /api/pull": post(true, async (call) => {
-      const current = await statusOf(ctx.state, saveRepository);
-      if (!current.pull.allowed)
-        throw new HttpError(
-          409,
-          current.pull.reason ?? "Pull is not allowed right now.",
-          "pull_blocked",
-        );
-      return mutate(ctx, call.repo, () =>
-        pullRemote(call.repo, current.defaultRemote),
-      );
-    }),
+    "POST /api/pull": post(true, async (call) =>
+      mutateRemote(ctx, call.repo, async (current) => {
+        if (!current.pull.allowed)
+          throw new HttpError(
+            409,
+            current.pull.reason ?? "Pull is not allowed right now.",
+            "pull_blocked",
+          );
+        await pullRemote(call.repo, current.defaultRemote);
+      }),
+    ),
 
-    "POST /api/push": post(true, async (call) => {
-      const current = await statusOf(ctx.state, saveRepository);
-      if (!current.push.allowed)
-        throw new HttpError(
-          409,
-          current.push.reason ?? "Push is not allowed right now.",
-          "push_blocked",
-        );
-      const branch = current.branch.head;
-      if (!branch)
-        throw new HttpError(409, "No branch is checked out.", "no_branch");
-      return mutate(ctx, call.repo, () =>
-        pushBranch(call.repo, current.defaultRemote, branch),
-      );
-    }),
+    "POST /api/push": post(true, async (call) =>
+      mutateRemote(ctx, call.repo, async (current) => {
+        if (!current.push.allowed)
+          throw new HttpError(
+            409,
+            current.push.reason ?? "Push is not allowed right now.",
+            "push_blocked",
+          );
+        const branch = current.branch.head;
+        if (!branch)
+          throw new HttpError(409, "No branch is checked out.", "no_branch");
+        await pushBranch(call.repo, current.defaultRemote, branch);
+      }),
+    ),
 
     "POST /api/clone": post(false, async (call) => {
       const body = await call.req.json();
@@ -545,10 +566,10 @@ export function createApp(ctx: Ctx): Handler {
           "Destination directory already exists.",
           "dest_exists",
         );
-      await switchRepo(
-        ctx,
-        await withRepoLock(destination, () => cloneRepo(url, destination)),
+      const root = await withRepoLock(destination, () =>
+        cloneRepo(url, destination),
       );
+      await switchRepo(ctx, root, root);
       return status(ctx);
     }),
 
@@ -618,7 +639,7 @@ export function createApp(ctx: Ctx): Handler {
     if (ctx.devMode) return served({ "set-cookie": buildCookie(ctx.session) });
     // Before the cookie: a token that was presented is spent even when the
     // browser is already signed in, and the cookie's lifetime starts over.
-    if (req.url.searchParams.get("token") === ctx.token) {
+    if (safeEqual(req.url.searchParams.get("token") ?? "", ctx.token)) {
       // Rotated, so the URL cannot be replayed from browser history, and the
       // token never appears in a redirect or a body.
       ctx.token = generateToken();
@@ -626,7 +647,10 @@ export function createApp(ctx: Ctx): Handler {
       return served({ "set-cookie": buildCookie(ctx.session) });
     }
     if (
-      parseCookies(req.header("cookie") ?? null)[COOKIE_NAME] === ctx.session
+      safeEqual(
+        parseCookies(req.header("cookie") ?? null)[COOKIE_NAME] ?? "",
+        ctx.session,
+      )
     ) {
       return served({});
     }
@@ -661,8 +685,10 @@ export function createApp(ctx: Ctx): Handler {
         );
       if (found?.auth && !ctx.devMode) {
         if (
-          parseCookies(req.header("cookie") ?? null)[COOKIE_NAME] !==
-          ctx.session
+          !safeEqual(
+            parseCookies(req.header("cookie") ?? null)[COOKIE_NAME] ?? "",
+            ctx.session,
+          )
         )
           return errorReply("Authentication required.", 401, "unauthorized");
       }

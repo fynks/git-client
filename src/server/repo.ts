@@ -419,16 +419,20 @@ const configDir = (): string => {
     : join(homedir(), ".config", "git-client");
 };
 
+/** Read one own property of untrusted parsed JSON without assuming its type. */
+export function jsonField(data: unknown, name: string): unknown {
+  return typeof data === "object" && data !== null && Object.hasOwn(data, name)
+    ? Object.getOwnPropertyDescriptor(data, name)?.value
+    : undefined;
+}
+
 export function readPreferences(): { lastRepositoryPath?: string } {
   try {
-    const data = JSON.parse(
-      readFileSync(join(configDir(), "config.json"), "utf8"),
-    ) as {
-      lastRepositoryPath?: unknown;
-    };
-    return typeof data.lastRepositoryPath === "string"
-      ? { lastRepositoryPath: data.lastRepositoryPath }
-      : {};
+    const path = jsonField(
+      JSON.parse(readFileSync(join(configDir(), "config.json"), "utf8")),
+      "lastRepositoryPath",
+    );
+    return typeof path === "string" ? { lastRepositoryPath: path } : {};
   } catch {
     return {};
   }

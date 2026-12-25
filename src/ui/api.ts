@@ -1,18 +1,28 @@
 // Thin client for the backend API.
-import type { DiffResult, FsEntry, RepoStatus } from "../shared/types";
+import type {
+  ApiError,
+  DiffResult,
+  FsEntry,
+  RepoStatus,
+} from "../shared/types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const hasBody = init?.body !== undefined;
   const res = await fetch(path, {
     ...init,
-    headers: {
-      "content-type": "application/json",
-      ...(init?.headers ?? {}),
-    },
+    ...(hasBody
+      ? {
+          headers: {
+            "content-type": "application/json",
+            ...(init?.headers ?? {}),
+          },
+        }
+      : {}),
   });
   if (!res.ok) {
     let message = `Request failed (${res.status}).`;
     try {
-      const body = await res.json();
+      const body = (await res.json()) as ApiError;
       if (body?.error) message = body.error;
     } catch {
       /* ignore */
@@ -150,9 +160,6 @@ export async function push(): Promise<RepoStatus> {
   return request<RepoStatus>("/api/push", { method: "POST" });
 }
 
-export interface CloneResult extends RepoStatus {
-  needsBrowserPicker?: boolean;
-}
 export async function clone(
   url: string,
   destination: string,

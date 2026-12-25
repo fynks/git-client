@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { APP_VERSION, createApp, type Ctx, type Presence } from "./app.ts";
 import { isGitAvailable } from "./git.ts";
 import { listen } from "./http.ts";
-import { createRepoState, readPreferences } from "./repo.ts";
+import { createRepoState, jsonField, readPreferences } from "./repo.ts";
 import { generateToken, isLocalHostName, parseHostList } from "./security.ts";
 import { embeddedUiRoot } from "./ui.ts";
 
@@ -74,19 +74,26 @@ const readLockText = (): string | null => {
   }
 };
 
+/** Validate the lock's fields before trusting their types. */
+function parseLock(data: unknown): Lock | null {
+  const pid = jsonField(data, "pid");
+  const port = jsonField(data, "port");
+  if (typeof pid !== "number" || typeof port !== "number") return null;
+  const instanceId = jsonField(data, "instanceId");
+  const token = jsonField(data, "token");
+  return {
+    pid,
+    port,
+    instanceId: typeof instanceId === "string" ? instanceId : "",
+    token: typeof token === "string" ? token : "",
+  };
+}
+
 function readLock(): Lock | null {
   const raw = readLockText();
   if (raw === null) return null;
   try {
-    const data = JSON.parse(raw) as Partial<Lock>;
-    if (typeof data.pid !== "number" || typeof data.port !== "number")
-      return null;
-    return {
-      pid: data.pid,
-      port: data.port,
-      instanceId: data.instanceId ?? "",
-      token: data.token ?? "",
-    };
+    return parseLock(JSON.parse(raw));
   } catch {
     return null; // a corrupt lock is stale by definition
   }
