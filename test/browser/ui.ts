@@ -103,21 +103,18 @@ suite("UI in Chromium", () => {
         rel: link.rel,
       })),
     );
-    assert.deepEqual(
-      upstream,
-      [
-        {
-          href: "https://github.com/example/demo",
-          target: "_blank",
-          rel: "noopener noreferrer",
-        },
-        {
-          href: "https://github.com/example/demo",
-          target: "_blank",
-          rel: "noopener noreferrer",
-        },
-      ],
-    );
+    assert.deepEqual(upstream, [
+      {
+        href: "https://github.com/example/demo",
+        target: "_blank",
+        rel: "noopener noreferrer",
+      },
+      {
+        href: "https://github.com/example/demo",
+        target: "_blank",
+        rel: "noopener noreferrer",
+      },
+    ]);
   });
 
   test("a diff and a binary file both render", async () => {

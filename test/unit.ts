@@ -73,10 +73,16 @@ test("remotes become browser URLs when they have a web address", () => {
     ["https://github.com/owner/repo.git", "https://github.com/owner/repo"],
     ["http://host/owner/repo/", "http://host/owner/repo"],
     ["git@github.com:owner/repo.git", "https://github.com/owner/repo"],
-    ["git@gitlab.example:group/sub/repo.git", "https://gitlab.example/group/sub/repo"],
+    [
+      "git@gitlab.example:group/sub/repo.git",
+      "https://gitlab.example/group/sub/repo",
+    ],
     ["ssh://git@github.com/owner/repo.git", "https://github.com/owner/repo"],
     ["git://github.com/owner/repo.git", "https://github.com/owner/repo"],
-    ["https://token@github.com/owner/repo.git", "https://github.com/owner/repo"],
+    [
+      "https://token@github.com/owner/repo.git",
+      "https://github.com/owner/repo",
+    ],
     ["/tmp/local/repo.git", undefined],
     ["../relative/repo", undefined],
     ["file:///tmp/repo", undefined],

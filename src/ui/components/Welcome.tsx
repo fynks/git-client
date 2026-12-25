@@ -61,7 +61,10 @@ export function Welcome({
           </div>
         </div>
 
-        <aside className="welcome-ledger" aria-label="What this workbench handles">
+        <aside
+          className="welcome-ledger"
+          aria-label="What this workbench handles"
+        >
           <p className="ledger-label">The working loop</p>
           <ul className="capabilities">
             {loop.map((item, index) => (

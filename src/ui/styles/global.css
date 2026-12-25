@@ -31,8 +31,7 @@
   --font-display:
     "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "DejaVu Serif",
     serif;
-  --font-sans:
-    "Cantarell", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Cantarell", "Avenir Next", "Segoe UI", system-ui, sans-serif;
   --font-mono:
     "Hack", "JetBrains Mono", "DejaVu Sans Mono", "SFMono-Regular", monospace;
 
