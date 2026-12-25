@@ -127,12 +127,7 @@ suite("UI in Chromium", () => {
     await click("Stage all changes");
     await see("2 files staged");
     await click("Unstage all changes");
-    await page.waitForFunction(
-      () =>
-        (globalThis as any).document.querySelector(
-          'button[aria-label="Unstage all changes"]',
-        )?.disabled === true,
-    );
+    await see("0 files staged");
     assert.deepEqual(repo.porcelain().sort(), [" M README.md", "?? extra.txt"]);
   });
 
