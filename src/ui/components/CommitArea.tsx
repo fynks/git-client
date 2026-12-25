@@ -47,10 +47,14 @@ export function CommitArea({
 
   return (
     <div className="commit-area">
+      <label className="commit-label" htmlFor="commit-message">
+        Commit message
+      </label>
       <textarea
+        id="commit-message"
         ref={ref}
         className="commit-message"
-        placeholder="Commit message — describe what changed"
+        placeholder="Commit message: what changed and why"
         rows={3}
         value={message}
         disabled={busy}

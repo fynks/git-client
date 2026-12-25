@@ -3,7 +3,12 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { classifyGitError } from "../src/server/git.ts";
-import { jsonField, parseStatus, usernameFromEnv } from "../src/server/repo.ts";
+import {
+  jsonField,
+  parseStatus,
+  usernameFromEnv,
+  webUrlForRemote,
+} from "../src/server/repo.ts";
 import {
   hostAccepted,
   originAccepted,
@@ -61,6 +66,24 @@ test("an unknown failure keeps git's own reason, never its progress", () => {
     classifyGitError([], "", 128),
     "Git operation failed (git): unknown error",
   );
+});
+
+test("remotes become browser URLs when they have a web address", () => {
+  const cases: [string, string | undefined][] = [
+    ["https://github.com/owner/repo.git", "https://github.com/owner/repo"],
+    ["http://host/owner/repo/", "http://host/owner/repo"],
+    ["git@github.com:owner/repo.git", "https://github.com/owner/repo"],
+    ["git@gitlab.example:group/sub/repo.git", "https://gitlab.example/group/sub/repo"],
+    ["ssh://git@github.com/owner/repo.git", "https://github.com/owner/repo"],
+    ["git://github.com/owner/repo.git", "https://github.com/owner/repo"],
+    ["https://token@github.com/owner/repo.git", "https://github.com/owner/repo"],
+    ["/tmp/local/repo.git", undefined],
+    ["../relative/repo", undefined],
+    ["file:///tmp/repo", undefined],
+    ["", undefined],
+  ];
+  for (const [remote, expected] of cases)
+    assert.equal(webUrlForRemote(remote), expected, remote);
 });
 
 // ---------------------------------------------------------------------------

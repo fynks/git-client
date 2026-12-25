@@ -23,6 +23,7 @@ import {
   CloudDownload,
   Copy,
   Diff,
+  ExternalLink,
   Folder,
   FolderOpen,
   GitBranch,
@@ -109,3 +110,6 @@ export const SyncAltIcon = wrap(ArrowDownUp);
 export const ServerIcon = wrap(Server);
 /** Stop the server on purpose, from the dashboard. */
 export const PowerIcon = wrap(Power);
+
+/** Open the repository's upstream page in a new tab. */
+export const ExternalLinkIcon = wrap(ExternalLink);

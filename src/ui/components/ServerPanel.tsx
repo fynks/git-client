@@ -4,7 +4,7 @@ import { getServerInfo, shutdownServer, type ServerInfo } from "../api";
 import { Modal } from "./Modal";
 import { CopyPathIcon, PowerIcon, ServerIcon } from "./Icons";
 
-/** "5 s", "1.5 s", "250 ms" — a quiet way to show a millisecond budget. */
+/** "5 s", "1.5 s", "250 ms", a quiet way to show a millisecond budget. */
 function duration(ms: number): string {
   if (ms >= 1000) return `${Number((ms / 1000).toFixed(ms % 1000 ? 1 : 0))} s`;
   return `${ms} ms`;

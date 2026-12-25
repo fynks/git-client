@@ -1,5 +1,5 @@
 import { useEffect } from "preact/hooks";
-import { AlertIcon, CheckCircleIcon } from "./Icons";
+import { AlertIcon, CheckCircleIcon, CloseIcon } from "./Icons";
 
 export interface ToastData {
   kind: "success" | "error";
@@ -26,8 +26,6 @@ export function Toast({
       className={`toast toast-${toast.kind}`}
       role="status"
       aria-live="polite"
-      title="Click to dismiss"
-      onClick={onDismiss}
     >
       {toast.kind === "success" ? (
         <CheckCircleIcon width={16} height={16} />
@@ -35,6 +33,15 @@ export function Toast({
         <AlertIcon width={16} height={16} />
       )}
       <span>{toast.message}</span>
+      <button
+        type="button"
+        className="toast-close"
+        aria-label="Dismiss notification"
+        title="Dismiss"
+        onClick={onDismiss}
+      >
+        <CloseIcon width={14} height={14} />
+      </button>
     </div>
   );
 }

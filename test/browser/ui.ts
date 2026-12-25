@@ -57,6 +57,7 @@ suite("UI in Chromium", () => {
       .write("README.md", "# Example\n")
       .write("logo.png", Buffer.from([1, 0, 2, 0]))
       .commit("Initial");
+    repo.git("remote", "add", "origin", "https://github.com/example/demo.git");
     repo
       .write("README.md", "# Example\nchanged\n")
       .write("logo.png", Buffer.from([9, 0, 9, 0, 9]))
@@ -93,6 +94,30 @@ suite("UI in Chromium", () => {
     await see("notes.txt");
     // The tab title is always "Git Client", never the open repository's name.
     assert.equal(await page.title(), "Git Client");
+    const upstream = await page.evaluate(() =>
+      Array.from(
+        (globalThis as any).document.querySelectorAll("a.brand, a.repo-link"),
+      ).map((link: any) => ({
+        href: link.href,
+        target: link.target,
+        rel: link.rel,
+      })),
+    );
+    assert.deepEqual(
+      upstream,
+      [
+        {
+          href: "https://github.com/example/demo",
+          target: "_blank",
+          rel: "noopener noreferrer",
+        },
+        {
+          href: "https://github.com/example/demo",
+          target: "_blank",
+          rel: "noopener noreferrer",
+        },
+      ],
+    );
   });
 
   test("a diff and a binary file both render", async () => {

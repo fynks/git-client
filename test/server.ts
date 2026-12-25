@@ -376,6 +376,17 @@ describe("remotes", () => {
     assert.equal((await server.api("POST", "/api/fetch")).http, 200);
   });
 
+  test("status exposes a browser URL for the default remote", async () => {
+    await using server = await Server.start();
+    const local = Repo.init(join(tempDir().path, "web"))
+      .write("a.txt", "a\n")
+      .commit("First");
+    local.git("remote", "add", "origin", "git@github.com:owner/project.git");
+    await server.open(local);
+    const status = await server.status();
+    assert.equal(status.remoteUrl, "https://github.com/owner/project");
+  });
+
   test("push stays off the default branch, and off without a remote", async () => {
     await using server = await Server.start();
     const root = tempDir().path;

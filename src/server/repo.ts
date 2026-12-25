@@ -154,6 +154,8 @@ export interface RepoMeta {
   root: string;
   remotes: string[];
   defaultRemote: string;
+  /** Browser-facing URL of the default remote, when it has a web address. */
+  remoteUrl: string | null;
   /** The remote's default branch, or null while it is unknown. */
   remoteDefaultBranch: string | null;
 }
@@ -253,9 +255,56 @@ const REASONS: Record<string, string> = {
   "missing-folder": "The folder no longer exists.",
 };
 
+/** Turn a Git remote into a page a browser can open. SSH and git:// remotes
+ *  become https URLs; local filesystem remotes have no web address. */
+export function webUrlForRemote(remote: string): string | undefined {
+  const raw = remote.trim();
+  if (!raw) return undefined;
+
+  let host: string;
+  let pathname: string;
+  let scheme = "https:";
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      return undefined;
+    }
+    if (url.protocol === "file:") return undefined;
+    if (url.protocol === "http:" || url.protocol === "https:") {
+      host = url.host;
+      pathname = url.pathname;
+      scheme = url.protocol;
+    } else if (url.protocol === "ssh:" || url.protocol === "git:") {
+      host = url.hostname;
+      pathname = url.pathname;
+    } else {
+      return undefined;
+    }
+  } else {
+    // SCP-like syntax: git@github.com:owner/repo.git
+    const match = /^(?:[^@/\s]+@)?([^:/\s]+):(.+)$/.exec(raw);
+    if (!match) return undefined;
+    const hostPart = match[1] ?? "";
+    const pathPart = match[2] ?? "";
+    // A single letter before the colon is a Windows drive, not a host.
+    if (/^[a-z]$/i.test(hostPart)) return undefined;
+    host = hostPart;
+    pathname = `/${pathPart.replace(/^\/+/, "")}`;
+  }
+
+  pathname = pathname
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
+  if (!pathname) return undefined;
+  return `${scheme}//${host}${pathname}`;
+}
+
 /** The remote list, and the remote's default branch, from a `git remote` output
  *  already in hand. Never touches the network: an unknown default stays unknown
- *  and push is disabled until a fetch resolves it — it is never guessed. */
+ *  and push is disabled until a fetch resolves it, it is never guessed. */
 async function readRemotes(
   root: string,
   preferred: string,
@@ -267,22 +316,27 @@ async function readRemotes(
     .filter(Boolean);
   const found = remotes.includes(preferred) ? preferred : (remotes[0] ?? "");
   let remoteDefaultBranch: string | null = null;
+  let remoteUrl: string | null = null;
   if (found) {
-    const head = await runGit(
-      root,
-      ["symbolic-ref", "--short", `refs/remotes/${found}/HEAD`],
-      {
+    const [head, url] = await Promise.all([
+      runGit(root, ["symbolic-ref", "--short", `refs/remotes/${found}/HEAD`], {
         readOnly: true,
         timeoutMs: 5000,
-      },
-    );
+      }),
+      runGit(root, ["remote", "get-url", found], {
+        readOnly: true,
+        timeoutMs: 5000,
+      }),
+    ]);
     if (head.ok && head.stdout.trim())
       remoteDefaultBranch = head.stdout.trim().replace(/^[^/]+\//, "");
+    if (url.ok) remoteUrl = webUrlForRemote(url.stdout) ?? null;
   }
   return {
     root,
     remotes,
     defaultRemote: found || preferred,
+    remoteUrl,
     remoteDefaultBranch,
   };
 }
@@ -385,6 +439,7 @@ export async function statusOf(
     unstagedCount: parsed.unstagedCount,
     remotes: remotes.remotes,
     defaultRemote: remotes.defaultRemote,
+    remoteUrl: remotes.remoteUrl ?? undefined,
     remoteDefaultBranch: remotes.remoteDefaultBranch ?? undefined,
     push,
     pull,

@@ -24,8 +24,8 @@ export function Modal({
   const id = idRef.current;
   const elRef = useRef<HTMLDivElement>(null);
 
-  // Capture the invoking element during render — before the dialog's own
-  // autofocus moves focus — so closing can hand focus back to it.
+  // Capture the invoking element during render, before the dialog's own
+  // autofocus moves focus, so closing can hand focus back to it.
   const restoreRef = useRef<HTMLElement | null | undefined>(undefined);
   if (restoreRef.current === undefined && typeof document !== "undefined") {
     restoreRef.current = document.activeElement as HTMLElement | null;

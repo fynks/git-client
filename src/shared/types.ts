@@ -65,6 +65,8 @@ export interface RepoStatus {
   unstagedCount: number;
   remotes: string[];
   defaultRemote: string;
+  /** Browser URL of the default remote, when it can be opened as a web page. */
+  remoteUrl?: string;
   remoteDefaultBranch?: string;
   push: PushInfo;
   pull: PullInfo;

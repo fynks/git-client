@@ -364,6 +364,7 @@ export function App() {
     <div className="app">
       <Toolbar
         repoName={repoName}
+        remoteUrl={status?.remoteUrl ?? null}
         branch={
           status?.branch ?? { head: null, unborn: false, detached: false }
         }

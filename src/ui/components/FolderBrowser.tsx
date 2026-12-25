@@ -19,9 +19,11 @@ export function FolderBrowser({
   const [entries, setEntries] = useState<FsEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [manual, setManual] = useState("");
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
+    setLoading(true);
     listFs(path)
       .then((res) => {
         if (cancelled) return;
@@ -32,6 +34,9 @@ export function FolderBrowser({
         if (cancelled) return;
         setError(e.message);
         setEntries([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
@@ -64,24 +69,34 @@ export function FolderBrowser({
               <span>..</span>
             </button>
           </li>
-          {entries.map((e) => (
-            <li key={e.path}>
-              <button
-                className="fb-row"
-                onClick={() => setPath(e.path)}
-                aria-label={`Open ${e.name}`}
-              >
-                <FolderIcon className="fb-icon" width={15} height={15} />
-                <span>{e.name}</span>
-              </button>
+          {loading && (
+            <li className="fb-empty" role="status">
+              Reading folder…
             </li>
-          ))}
-          {entries.length === 0 && !error && (
+          )}
+          {!loading &&
+            entries.map((e) => (
+              <li key={e.path}>
+                <button
+                  className="fb-row"
+                  onClick={() => setPath(e.path)}
+                  aria-label={`Open ${e.name}`}
+                >
+                  <FolderIcon className="fb-icon" width={15} height={15} />
+                  <span>{e.name}</span>
+                </button>
+              </li>
+            ))}
+          {!loading && entries.length === 0 && !error && (
             <li className="fb-empty">No subfolders.</li>
           )}
         </ul>
         <div className="fb-manual">
+          <label className="fb-manual-label" htmlFor="manual-path">
+            Or enter a path
+          </label>
           <input
+            id="manual-path"
             type="text"
             placeholder="Paste a path… (Enter to select)"
             value={manual}

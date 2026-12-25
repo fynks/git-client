@@ -15,8 +15,14 @@ export default defineConfig({
   plugins: [preact()],
   root: fileURLToPath(new URL("./src/ui", import.meta.url)),
   resolve: {
-    // Matches preact, preact/hooks, preact/jsx-runtime and lucide-preact.
+    // Dev JSX imports preact/jsx-dev-runtime, which exists only as a package
+    // export, not as a directory in node_modules.
     alias: [
+      {
+        find: /^preact\/jsx-dev-runtime$/,
+        replacement: `${dependencies}preact/jsx-runtime/dist/jsxRuntime.mjs`,
+      },
+      // Matches preact, preact/hooks, preact/jsx-runtime and lucide-preact.
       {
         find: /^(preact|lucide-preact)(\/.+)?$/,
         replacement: `${dependencies}$1$2`,
