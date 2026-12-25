@@ -29,27 +29,22 @@ service — no unpacking, no desktop-entry fiddling:
 sudo pacman -U git-client-0.1.0-1-x86_64.pkg.tar.zst   # from the release page
 ```
 
-Check the download first with `sha256sum -c SHA256SUMS` (the release page
-lists the file). To remove it: `sudo pacman -Rns git-client`.
+To remove it: `sudo pacman -Rns git-client`.
 
-Or build the same package from source tarball yourself:
+Or build the same package from the release executable yourself:
 
 ```sh
-cd packaging/arch && makepkg -si   # fetches the latest release tarball
+cd packaging/arch && makepkg -si   # fetches the latest release executable
 ```
 
 ## Install by hand (any distro)
 
-Unpack the release tarball and copy one file:
+Download the release executable and copy it to a folder on your `PATH`:
 
 ```sh
-tar -xzf git-client-0.1.0-linux-x64.tar.gz
-cd git-client-0.1.0-linux-x64
-
-# Optional but recommended: check the download
-sha256sum -c ../SHA256SUMS --ignore-missing
-
-install -Dm755 git-client ~/.local/bin/git-client
+curl -fLo git-client-linux-x64 \
+  https://github.com/fynks/git-client/releases/latest/download/git-client-linux-x64
+install -Dm755 git-client-linux-x64 ~/.local/bin/git-client
 ```
 
 Put `~/.local/bin` on your `PATH` if it is not already (it is on EndeavourOS
