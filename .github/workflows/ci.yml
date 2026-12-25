@@ -36,8 +36,11 @@ jobs:
       - name: Restore patched ScriptC runtime
         uses: actions/cache@v6
         with:
-          path: node_modules/@scriptc/runtime-linux-x64-gnu
-          key: scriptc-runtime-${{ hashFiles('bun.lock', 'scripts/runtime-patch.ts') }}
+          path: |
+            node_modules/@scriptc/runtime-linux-x64-gnu
+            .cache/scriptc-runtime
+          key: scriptc-runtime-v2-${{ hashFiles('bun.lock', 'scripts/runtime-patch.ts') }}
+          restore-keys: scriptc-runtime-${{ hashFiles('bun.lock', 'scripts/runtime-patch.ts') }}
 
       - name: Type check and ScriptC coverage
         run: bun run check

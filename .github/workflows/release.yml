@@ -41,11 +41,17 @@ jobs:
       - name: Restore patched ScriptC runtime
         uses: actions/cache@v6
         with:
-          path: node_modules/@scriptc/runtime-linux-x64-gnu
-          key: scriptc-runtime-${{ hashFiles('bun.lock', 'scripts/runtime-patch.ts') }}
+          path: |
+            node_modules/@scriptc/runtime-linux-x64-gnu
+            .cache/scriptc-runtime
+          key: scriptc-runtime-v2-${{ hashFiles('bun.lock', 'scripts/runtime-patch.ts') }}
+          restore-keys: scriptc-runtime-${{ hashFiles('bun.lock', 'scripts/runtime-patch.ts') }}
 
       - name: Type check, and ask ScriptC whether everything can be compiled
         run: bun run check
+
+      - name: Formatting
+        run: bun run fmt:check
 
       - name: Build the UI and the executable
         run: bun run build
@@ -96,6 +102,8 @@ jobs:
 
       - name: Compute next release tag (YYYY-MM-DD-VX, X increments per day)
         id: tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           DATE=$(date +%Y-%m-%d)
           N=1
@@ -116,7 +124,7 @@ jobs:
         run: |
           BINARY=$(stat -c %s /tmp/assets/git-client-linux-x64)
           KB=$((BINARY / 1024))
-          LIBS=$(ldd release/git-client | awk '{print $1}' | paste -sd ', ' -)
+          LIBS=$(ldd release/git-client | awk '/=>/ && $1 !~ /ld-linux/ {print $1}' | paste -sd ',' - | sed 's/,/, /g')
           {
             echo "## git-client ${TAG}"
             echo
