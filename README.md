@@ -2,19 +2,19 @@
 
 A local Git GUI for the desktop: review changes, stage and commit, fetch, pull and push, all in the browser, with Git doing the work.
 
-## Blood terminal client
+## Blood desktop client
 
-The same workbench is also available as a native terminal program written in [Blood](https://github.com/anomalyco/blood) 0.0.28. It lives in [`blood/`](blood/) and does not replace the browser client below. The TypeScript server and Preact UI stay, because they are the packaged desktop build this repository already ships. The Blood program is a second front end: one process, no browser, no local HTTP server.
+The same workbench is also available as a native program written in [Blood](https://github.com/anomalyco/blood) 0.0.28. It lives in [`blood/`](blood/) and does not replace the browser client below. The TypeScript server and Preact UI stay, because they are the packaged desktop build this repository already ships.
 
-![Blood terminal client showing staged and unstaged changes beside a diff](blood/screenshot.png)
+The default front end is a desktop window built with Blood's `pkg/ui`. The terminal client remains available with `--tui`. The window uses the dark theme only.
 
-### Why a terminal UI
+![Blood desktop client showing staged and unstaged changes beside a diff](blood/gui-workbench.png)
 
-Blood 0.0.28 has a native window toolkit (`pkg/ui`) and a terminal toolkit (`pkg/tui`). This port uses `pkg/tui`. A Git workbench is mostly lists, a diff, a commit box and a handful of commands, which the terminal toolkit already draws, including a command palette, dialogs, a status bar and a headless `TestApp` for tests. The native toolkit needs a display and a window host, which this program does not otherwise need, and CI can build and test the terminal client without one. No web view and no extra FFI layer are used.
+![Blood desktop client welcome screen](blood/gui-welcome.png)
 
 ### Build and run the Blood client
 
-You need Blood 0.0.28, Clang 16 or newer, and Git.
+You need Blood 0.0.28, Clang 19 or newer, Git, and the Linux window libraries: XCB, xkbcommon, Wayland, FreeType, HarfBuzz, Fontconfig, and wgpu-native v29.
 
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh
@@ -23,15 +23,21 @@ export PATH="$HOME/.blood/bin:$PATH"
 cd blood
 blood test
 blood build --release -o bin/git-client
-./bin/git-client              # reopen the last repository, if there is one
+./bin/git-client              # desktop window; reopen the last repository if there is one
 ./bin/git-client /path/to/repo
+./bin/git-client --tui        # terminal client
 ```
 
 | Option          | Effect                                 |
 | --------------- | -------------------------------------- |
+| `--tui`         | Open the terminal client               |
 | `--version`     | Print the version                      |
 | `--healthcheck` | Check that Git is available, then exit |
-| `--help`        | Print usage and keys                   |
+| `--help`        | Print usage                            |
+
+On Linux, **Open** asks `kdialog`, then `zenity`. If neither is installed, the window shows its own folder browser. Blood's `ui.desktop` file dialogs cover macOS and Windows only.
+
+The window runs on X11, and on Wayland through the same Blood window host. If no window can be opened, the program says so and exits; `--tui` still works.
 
 The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json`, or `~/.config/git-client/config.json`.
 
@@ -49,7 +55,8 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 | `a`                | Amend the last commit                             |
 | `b`                | Switch or create a branch                         |
 | `h` / `z`          | Show history or the stash                         |
-| `Ctrl+P`           | Command palette                                   |
+| `Ctrl+Shift+P`     | Command palette in the desktop window             |
+| `Ctrl+P`           | Command palette in the terminal client            |
 | `?`                | Shortcut list                                     |
 | `q`                | Quit                                              |
 

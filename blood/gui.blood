@@ -1,0 +1,819 @@
+/// Native desktop workbench, modelled on VS Code's Source Control view.
+/// Dark theme only. The terminal client stays available with `--tui`.
+namespace git_client
+
+pub enum GuiMsg {
+    Nop
+    Refresh
+    OpenRepo
+    ClonePrompt
+    Fetch
+    Pull
+    Push
+    StageAll
+    UnstageAll
+    Commit
+    ToggleAmend
+    ToggleDiffMode
+    ToggleHistory
+    ToggleStash
+    Palette
+    OpenBranches
+    Help
+    CloseDialog
+    Select { index: u64 }
+    StageOne { index: u64 }
+    UnstageOne { index: u64 }
+    DiscardAsk { index: u64 }
+    ConfirmYes
+    ConfirmNo
+    CommitEdited { text: str }
+    PaletteEdited { text: str }
+    BranchEdited { text: str }
+    CloneUrlEdited { text: str }
+    CloneDestEdited { text: str }
+    OpenPathEdited { text: str }
+    FolderUp
+    FolderEnter { index: u64 }
+    FolderSelect
+    BranchPick { index: u64 }
+    BranchCreate
+    StashPush
+    StashPop
+    DoClone
+    PalettePick { index: u64 }
+    Quit
+}
+
+@derive(Copy, Eq)
+pub enum GuiDialog {
+    None
+    Open
+    Clone
+    Branches
+    ConfirmDiscard
+    Help
+    Palette
+}
+
+pub struct GuiApp {
+    pub state: RepoState
+    pub status: RepoStatus
+    pub selected: u64
+    pub diff: DiffResult
+    pub diff_rows: Vec<DiffRow>
+    pub busy: str
+    pub toast: str
+    pub toast_error: bool
+    pub dialog: GuiDialog
+    pub show_history: bool
+    pub show_stash: bool
+    pub side_by_side: bool
+    pub amend: bool
+    pub history: Vec<HistoryEntry>
+    pub graph: Vec<str>
+    pub stashes: Vec<StashEntry>
+    pub branches: Vec<BranchEntry>
+    pub folders: Vec<FsEntry>
+    pub folder_path: str
+    pub commit: str
+    pub palette: str
+    pub branch_name: str
+    pub clone_url: str
+    pub clone_dest: str
+    pub open_path: str
+    pub discard_index: u64
+}
+
+fn blank_gui_diff() -> DiffResult {
+    DiffResult {
+        path: "",
+        staged: false,
+        kind: .Modified,
+        is_binary: false,
+        truncated: false,
+        too_large: false,
+        added: 0,
+        removed: 0,
+        diff: "",
+        truncated_note: "",
+    }
+}
+
+pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let last = read_last_repository()
+    let state = create_repo_state(last)
+    let status = status_of(mut state)
+    let app = GuiApp {
+        state: state,
+        status: status,
+        selected: 0,
+        diff: blank_gui_diff(),
+        diff_rows: [],
+        busy: "",
+        toast: "",
+        toast_error: false,
+        dialog: .None,
+        show_history: false,
+        show_stash: false,
+        side_by_side: false,
+        amend: false,
+        history: [],
+        graph: [],
+        stashes: [],
+        branches: [],
+        folders: [],
+        folder_path: "",
+        commit: "",
+        palette: "",
+        branch_name: "",
+        clone_url: "",
+        clone_dest: "",
+        open_path: "",
+        discard_index: 0,
+    }
+    if app.status.open { load_gui_diff_boot(app) } else { app }
+}
+
+fn load_gui_diff_boot(move app: GuiApp) -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let next = app
+    load_gui_diff(mut next)
+    next
+}
+
+fn gui_note(mut app: GuiApp, error: bool, message: str) {
+    app.toast = message.clone()
+    app.toast_error = error
+}
+
+fn load_gui_diff(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    app.diff_rows.clear()
+    if !app.status.open || app.status.files.len() == 0 {
+        app.diff = blank_gui_diff()
+        return
+    }
+    if app.selected >= app.status.files.len() { app.selected = app.status.files.len() - 1 }
+    let file = app.status.files[app.selected].clone()
+    match try diff_of(app.status.repo_path, file.path, file.section is .Staged, file.kind) {
+        .Ok(d) => {
+            app.diff = d
+            app.diff_rows = parse_diff(app.diff.diff)
+        },
+        .Err(e) => {
+            app.diff = blank_gui_diff()
+            gui_note(mut app, true, e.message)
+        },
+    }
+}
+
+fn reload_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    app.status = status_of(mut app.state)
+    if app.status.open {
+        if app.show_history {
+            app.history = list_history(app.status.repo_path)
+            app.graph = list_graph(app.status.repo_path)
+        }
+        if app.show_stash { app.stashes = list_stashes(app.status.repo_path) }
+        load_gui_diff(mut app)
+    } else {
+        app.diff = blank_gui_diff()
+        app.diff_rows.clear()
+    }
+}
+
+/// A short `--graph` history, cheap enough to load with the history pane.
+pub fn list_graph(repo: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let logged = run_git(repo, ["log", "--graph", "--oneline", "--decorate", "-n", "40"], .{
+        read_only: true,
+        timeout_ms: 15000,
+        max_bytes: 256 * 1024,
+    })
+    let out: Vec<str> = []
+    if !logged.ok { return out }
+    for line in logged.stdout.split("\n") {
+        if line.len() > 0 { out.push(line.clone()) }
+    }
+    out
+}
+
+/// Ask the desktop for a folder. KDE first, then GTK. An empty result means
+/// the caller should use the in-app folder browser.
+pub fn native_folder(start: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let kde = run_git_dialog("kdialog", ["--getexistingdirectory", start.clone()])
+    if kde.len() > 0 { return kde }
+    let gtk = run_git_dialog("zenity", ["--file-selection", "--directory", "--filename", "$start/"])
+    gtk
+}
+
+fn run_git_dialog(program: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(bin) = std.sys.which(program, .BinaryOnly) else { return "" }
+    let cmd = std.sys.Command {
+        program: bin,
+        args: args.clone(),
+        cwd: "",
+        env: .None,
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 120000000000,
+        raw_win_args: .None,
+    }
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return "",
+        std.sys.Nonzero { output } => output,
+    }
+    out.stdout.trim().clone()
+}
+
+fn gui_commands() -> Vec<tui.CommandSpec> {
+    [
+        tui.CommandSpec { id: 1, title: "Refresh", hint: "Reload status", shortcut: "Ctrl+R", group: "View" },
+        tui.CommandSpec { id: 2, title: "Open repository", hint: "Choose a folder", shortcut: "Ctrl+O", group: "Repository" },
+        tui.CommandSpec { id: 3, title: "Fetch", hint: "Update remote-tracking refs", shortcut: "", group: "Remote" },
+        tui.CommandSpec { id: 4, title: "Pull", hint: "Fast-forward only", shortcut: "", group: "Remote" },
+        tui.CommandSpec { id: 5, title: "Push", hint: "Default branch only", shortcut: "", group: "Remote" },
+        tui.CommandSpec { id: 6, title: "Stage all", hint: "Stage every change", shortcut: "", group: "Changes" },
+        tui.CommandSpec { id: 7, title: "Unstage all", hint: "Unstage every change", shortcut: "", group: "Changes" },
+        tui.CommandSpec { id: 8, title: "Commit", hint: "Commit staged changes", shortcut: "Ctrl+Enter", group: "Changes" },
+        tui.CommandSpec { id: 9, title: "Toggle amend", hint: "Amend the last commit", shortcut: "", group: "Changes" },
+        tui.CommandSpec { id: 10, title: "Branches", hint: "Switch or create a branch", shortcut: "", group: "Repository" },
+        tui.CommandSpec { id: 11, title: "History", hint: "Show recent commits", shortcut: "", group: "View" },
+        tui.CommandSpec { id: 12, title: "Stash", hint: "Show the stash", shortcut: "", group: "View" },
+        tui.CommandSpec { id: 13, title: "Side-by-side diff", hint: "Toggle the diff layout", shortcut: "", group: "View" },
+        tui.CommandSpec { id: 14, title: "Help", hint: "Keyboard shortcuts", shortcut: "?", group: "View" },
+    ]
+}
+
+fn palette_hits(query: str) -> Vec<u64> {
+    let hits: Vec<u64> = []
+    tui.filter_commands(gui_commands(), query, mut hits)
+    hits
+}
+
+pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match move msg {
+        .Nop => {},
+        .Quit => cmds.quit(),
+        .Refresh => reload_gui(mut app),
+        .ToggleDiffMode => app.side_by_side = !app.side_by_side,
+        .ToggleAmend => app.amend = !app.amend,
+        .Help => app.dialog = .Help,
+        .Palette => {
+            app.dialog = .Palette
+            app.palette = ""
+        },
+        .OpenBranches => {
+            app.dialog = .Branches
+            if app.status.open { app.branches = list_branches(app.status.repo_path) }
+        },
+        .CloseDialog => app.dialog = .None,
+        .CommitEdited { text } => app.commit = text,
+        .PaletteEdited { text } => app.palette = text,
+        .BranchEdited { text } => app.branch_name = text,
+        .CloneUrlEdited { text } => app.clone_url = text,
+        .CloneDestEdited { text } => app.clone_dest = text,
+        .OpenPathEdited { text } => app.open_path = text,
+        .OpenRepo => {
+            let start = if app.status.repo_path.len() > 0 { app.status.repo_path.clone() } else { app.status.home.clone() }
+            let picked = native_folder(start.clone())
+            if picked.len() > 0 {
+                match try open_repo(mut app.state, picked) {
+                    .Ok(st) => {
+                        app.status = st
+                        app.selected = 0
+                        load_gui_diff(mut app)
+                        gui_note(mut app, false, "Repository opened.")
+                    },
+                    .Err(e) => gui_note(mut app, true, e.message),
+                }
+            } else {
+                app.dialog = .Open
+                app.folder_path = start
+                app.open_path = app.folder_path.clone()
+                app.folders = list_folders(app.folder_path) ?? []
+            }
+        },
+        .ClonePrompt => {
+            app.dialog = .Clone
+            app.clone_dest = if app.status.repo_path.len() > 0 { dirname(app.status.repo_path) } else { app.status.home.clone() }
+        },
+        .FolderUp => {
+            app.folder_path = dirname(app.folder_path)
+            app.folders = list_folders(app.folder_path) ?? []
+        },
+        .FolderEnter { index } => {
+            if index < app.folders.len() {
+                app.folder_path = app.folders[index].path.clone()
+                app.folders = list_folders(app.folder_path) ?? []
+            }
+        },
+        .FolderSelect => {
+            let typed = app.open_path.trim().clone()
+            let chosen = if typed.len() == 0 { app.folder_path.clone() } else { typed }
+            match try open_repo(mut app.state, chosen) {
+                .Ok(st) => {
+                    app.status = st
+                    app.dialog = .None
+                    app.selected = 0
+                    load_gui_diff(mut app)
+                    gui_note(mut app, false, "Repository opened.")
+                },
+                .Err(e) => gui_note(mut app, true, e.message),
+            }
+        },
+        .Select { index } => {
+            app.selected = index
+            load_gui_diff(mut app)
+        },
+        .StageOne { index } => {
+            if index < app.status.files.len() {
+                let file = app.status.files[index].clone()
+                match try stage_file(app.status.repo_path, file.path, file.old_path) {
+                    .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Staged ${file.path}") },
+                    .Err(e) => gui_note(mut app, true, e.message),
+                }
+            }
+        },
+        .UnstageOne { index } => {
+            if index < app.status.files.len() {
+                let file = app.status.files[index].clone()
+                match try unstage_file(app.status.repo_path, file.path, file.old_path) {
+                    .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Unstaged ${file.path}") },
+                    .Err(e) => gui_note(mut app, true, e.message),
+                }
+            }
+        },
+        .StageAll => {
+            match try stage_all(app.status.repo_path) {
+                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Staged all changes.") },
+                .Err(e) => gui_note(mut app, true, e.message),
+            }
+        },
+        .UnstageAll => {
+            match try unstage_all(app.status.repo_path) {
+                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Unstaged all changes.") },
+                .Err(e) => gui_note(mut app, true, e.message),
+            }
+        },
+        .Commit => {
+            match try commit_message(app.status.repo_path, app.commit, app.amend) {
+                .Ok(_) => {
+                    app.commit = ""
+                    app.amend = false
+                    reload_gui(mut app)
+                    gui_note(mut app, false, "Committed.")
+                },
+                .Err(e) => gui_note(mut app, true, e.message),
+            }
+        },
+        .DiscardAsk { index } => {
+            app.discard_index = index
+            app.dialog = .ConfirmDiscard
+        },
+        .ConfirmYes => {
+            if app.discard_index < app.status.files.len() {
+                let file = app.status.files[app.discard_index].clone()
+                match try discard_file(app.status.repo_path, file) {
+                    .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Discarded.") },
+                    .Err(e) => gui_note(mut app, true, e.message),
+                }
+            }
+            app.dialog = .None
+        },
+        .ConfirmNo => app.dialog = .None,
+        .Fetch => {
+            match try fetch_remote(mut app.state) {
+                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Fetched.") },
+                .Err(e) => gui_note(mut app, true, e.message),
+            }
+        },
+        .Pull => {
+            match try pull_remote(mut app.state, app.status) {
+                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Pulled.") },
+                .Err(e) => gui_note(mut app, true, e.message),
+            }
+        },
+        .Push => {
+            match try push_branch(mut app.state, app.status) {
+                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Pushed.") },
+                .Err(e) => gui_note(mut app, true, e.message),
+            }
+        },
+        .ToggleHistory => {
+            app.show_history = !app.show_history
+            if app.show_history && app.status.open {
+                app.history = list_history(app.status.repo_path)
+                app.graph = list_graph(app.status.repo_path)
+            }
+        },
+        .ToggleStash => {
+            app.show_stash = !app.show_stash
+            if app.show_stash && app.status.open { app.stashes = list_stashes(app.status.repo_path) }
+        },
+        .StashPush => {
+            match try stash_push(app.status.repo_path) {
+                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Stashed.") },
+                .Err(e) => gui_note(mut app, true, e.message),
+            }
+        },
+        .StashPop => {
+            match try stash_pop(app.status.repo_path) {
+                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Stash applied.") },
+                .Err(e) => gui_note(mut app, true, e.message),
+            }
+        },
+        .BranchPick { index } => {
+            if index < app.branches.len() {
+                match try switch_branch(app.status.repo_path, app.branches[index].name) {
+                    .Ok(_) => { app.dialog = .None; reload_gui(mut app); gui_note(mut app, false, "Switched branch.") },
+                    .Err(e) => gui_note(mut app, true, e.message),
+                }
+            }
+        },
+        .BranchCreate => {
+            match try create_branch(app.status.repo_path, app.branch_name) {
+                .Ok(_) => { app.dialog = .None; reload_gui(mut app); gui_note(mut app, false, "Branch created.") },
+                .Err(e) => gui_note(mut app, true, e.message),
+            }
+        },
+        .DoClone => {
+            match try clone_repo(mut app.state, app.clone_url, app.clone_dest) {
+                .Ok(st) => {
+                    app.status = st
+                    app.dialog = .None
+                    app.selected = 0
+                    load_gui_diff(mut app)
+                    gui_note(mut app, false, "Repository cloned.")
+                },
+                .Err(e) => gui_note(mut app, true, e.message),
+            }
+        },
+        .PalettePick { index } => {
+            let hits = palette_hits(app.palette)
+            if index < hits.len() {
+                let cmds_list = gui_commands()
+                let hit = hits[index]
+                if hit < cmds_list.len() {
+                    app.dialog = .None
+                    let id = cmds_list[hit].id
+                    if id == 1 { reload_gui(mut app) }
+                    else if id == 2 { gui_update(mut app, .OpenRepo, mut cmds) }
+                    else if id == 3 { gui_update(mut app, .Fetch, mut cmds) }
+                    else if id == 4 { gui_update(mut app, .Pull, mut cmds) }
+                    else if id == 5 { gui_update(mut app, .Push, mut cmds) }
+                    else if id == 6 { gui_update(mut app, .StageAll, mut cmds) }
+                    else if id == 7 { gui_update(mut app, .UnstageAll, mut cmds) }
+                    else if id == 8 { gui_update(mut app, .Commit, mut cmds) }
+                    else if id == 9 { app.amend = !app.amend }
+                    else if id == 10 {
+                        app.dialog = .Branches
+                        if app.status.open { app.branches = list_branches(app.status.repo_path) }
+                    }
+                    else if id == 11 { gui_update(mut app, .ToggleHistory, mut cmds) }
+                    else if id == 12 { gui_update(mut app, .ToggleStash, mut cmds) }
+                    else if id == 13 { app.side_by_side = !app.side_by_side }
+                    else if id == 14 { app.dialog = .Help }
+                }
+            }
+        },
+    }
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> ui.Color {
+    ui.Color.srgb(r, g, b, 1.0)
+}
+
+fn fill(mut v: ui.View<GuiMsg>, bg: ui.Color, fg: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(bg), color: .Some(fg), pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 4.0, specified: true }, ..ui.Style.plain() })
+}
+
+fn text_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(fg), ..ui.Style.plain() })
+}
+
+fn kind_color(kind: ChangeKind) -> ui.Color {
+    match kind {
+        .Added | .Copied | .Untracked => rgb(78, 194, 119),
+        .Deleted => rgb(240, 109, 109),
+        .Renamed => rgb(181, 141, 240),
+        .Unmerged => rgb(224, 164, 91),
+        .Modified | .Typechange => rgb(76, 141, 255),
+    }
+}
+
+fn draw_file_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
+    let file = app.status.files[index].clone()
+    let key = "file-$index"
+    let selected = app.selected == index
+    let bg = if selected { rgb(38, 48, 68) } else { rgb(27, 30, 36) }
+    let row_style = v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(rgb(42, 48, 60)),
+        pad: ui.Insets { left: 8.0, top: 4.0, right: 6.0, bottom: 4.0, specified: true },
+        radius: 4.0,
+        ..ui.Style.plain()
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: row_style }) { mut v =>
+        v.text("k-$index", kind_letter(file.kind), text_style(mut v, kind_color(file.kind)))
+        v.text("p-$index", file.path, text_style(mut v, rgb(232, 234, 237)))
+        let hovered = v.is_hovered(ui.key(key)) || selected
+        if hovered {
+            if file.section is .Staged {
+                v.button("u-$index", "Unstage", .UnstageOne { index: index })
+            } else {
+                v.button("s-$index", "Stage", .StageOne { index: index })
+                v.button("d-$index", "Discard", .DiscardAsk { index: index })
+            }
+        }
+    }
+    v.on_click(.Select { index: index })
+}
+
+fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let panel = fill(mut v, rgb(27, 30, 36), rgb(232, 234, 237))
+    v.col("sidebar", ui.Box { w: .Fixed { pt: 320.0 }, h: .Fill, gap: 6.0, style: panel }) { mut v =>
+        v.row("staged-head", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            v.label_styled("Staged Changes", text_style(mut v, rgb(232, 234, 237)))
+            v.label_styled("${app.status.staged_count}", text_style(mut v, rgb(160, 166, 176)))
+            v.button("unstage-all", "Unstage all", .UnstageAll)
+        }
+        v.scroll("staged-list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let any = false
+            for i in 0..app.status.files.len() {
+                if app.status.files[i].section is .Staged {
+                    any = true
+                    draw_file_row(app, mut v, i)
+                }
+            }
+            if !any { v.label_styled("No staged changes.", text_style(mut v, rgb(160, 166, 176))) }
+        }
+        v.row("changes-head", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            v.label_styled("Changes", text_style(mut v, rgb(232, 234, 237)))
+            v.label_styled("${app.status.unstaged_count}", text_style(mut v, rgb(160, 166, 176)))
+            v.button("stage-all", "Stage all", .StageAll)
+        }
+        v.scroll("changes-list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let any = false
+            for i in 0..app.status.files.len() {
+                if app.status.files[i].section is .Unstaged {
+                    any = true
+                    draw_file_row(app, mut v, i)
+                }
+            }
+            if !any { v.label_styled("Working tree clean.", text_style(mut v, rgb(160, 166, 176))) }
+        }
+        v.label_styled("Commit message", text_style(mut v, rgb(160, 166, 176)))
+        v.field("commit", "Commit message", app.commit, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 72.0 } }, { move text => GuiMsg.CommitEdited { text: text } })
+        v.row("commit-row", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            let label = if app.amend { "Amend" } else { "Commit" }
+            v.button("commit", label, .Commit)
+            v.button("amend", if app.amend { "Amend on" } else { "Amend" }, .ToggleAmend)
+        }
+    }
+}
+
+fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let panel = fill(mut v, rgb(20, 22, 26), rgb(232, 234, 237))
+    v.col("diff", ui.Box { w: .Fill, h: .Fill, gap: 6.0, style: panel }) { mut v =>
+        if !app.status.open {
+            v.label_styled("Open a repository to review changes.", text_style(mut v, rgb(160, 166, 176)))
+            return
+        }
+        if app.status.files.len() == 0 {
+            v.label_styled("Working tree is clean", text_style(mut v, rgb(232, 234, 237)))
+            v.label_styled("There are no staged or unstaged changes.", text_style(mut v, rgb(160, 166, 176)))
+            return
+        }
+        if app.selected >= app.status.files.len() {
+            v.label_styled("Select a file to view its changes.", text_style(mut v, rgb(160, 166, 176)))
+            return
+        }
+        let file = app.status.files[app.selected].clone()
+        v.label_styled(file.path, text_style(mut v, rgb(232, 234, 237)))
+        v.row("diff-meta", ui.Box { gap: 10.0 }) { mut v =>
+            v.label_styled(kind_name(file.kind), text_style(mut v, kind_color(file.kind)))
+            v.label_styled(if file.section is .Staged { "Staged" } else { "Unstaged" }, text_style(mut v, rgb(160, 166, 176)))
+            v.label_styled("+${app.diff.added}", text_style(mut v, rgb(78, 194, 119)))
+            v.label_styled("-${app.diff.removed}", text_style(mut v, rgb(240, 109, 109)))
+            v.button("diff-mode", if app.side_by_side { "Inline" } else { "Side by side" }, .ToggleDiffMode)
+        }
+        if app.diff.is_binary {
+            v.label_styled("Binary file changed; diff preview is not available.", text_style(mut v, rgb(160, 166, 176)))
+            return
+        }
+        if app.diff.truncated || app.diff.too_large {
+            v.label_styled(app.diff.truncated_note, text_style(mut v, rgb(224, 164, 91)))
+        }
+        v.scroll("diff-body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let shown: u64 = 0
+            if app.side_by_side {
+                for row in app.diff_rows {
+                    if shown >= 300 { break }
+                    if row.kind is .Del || row.kind is .Add || row.kind is .Context {
+                        v.row_ix(shown, ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                            let left = if row.kind is .Add { "" } else { row.text.clone() }
+                            let right = if row.kind is .Del { "" } else { row.text.clone() }
+                            let left_c = if row.kind is .Del { rgb(240, 109, 109) } else { rgb(200, 204, 210) }
+                            let right_c = if row.kind is .Add { rgb(78, 194, 119) } else { rgb(200, 204, 210) }
+                            v.text_box("L-$shown", left, .Fill, .Hug, text_style(mut v, left_c))
+                            v.text_box("R-$shown", right, .Fill, .Hug, text_style(mut v, right_c))
+                        }
+                        shown += 1
+                    }
+                }
+            } else {
+                for row in app.diff_rows {
+                    if shown >= 400 { break }
+                    let color = match row.kind {
+                        .Add => rgb(78, 194, 119),
+                        .Del => rgb(240, 109, 109),
+                        .Hunk => rgb(76, 141, 255),
+                        .Header => rgb(140, 146, 156),
+                        .Context => rgb(210, 214, 220),
+                    }
+                    v.text("d-$shown", row.text, text_style(mut v, color))
+                    shown += 1
+                }
+            }
+            if app.diff_rows.len() == 0 && !app.diff.truncated && !app.diff.too_large {
+                v.label_styled("No textual changes to display.", text_style(mut v, rgb(160, 166, 176)))
+            }
+        }
+    }
+}
+
+pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let root = fill(mut v, rgb(20, 22, 26), rgb(232, 234, 237))
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        // On Linux, Blood maps Ctrl to `cmd` and the Super key to `ctrl`.
+        v.key(.Char { ch: 'p' }, ui.Mods { cmd: true, shift: true, opt: false, ctrl: false }, .Palette)
+        v.key(.Char { ch: 'r' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Refresh)
+        v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .OpenRepo)
+        v.key(.Enter, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Commit)
+        v.key(.Char { ch: '/' }, ui.Mods { cmd: false, shift: true, opt: false, ctrl: false }, .Help)
+        v.key(.Escape, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .CloseDialog)
+
+        let bar = fill(mut v, rgb(27, 30, 36), rgb(232, 234, 237))
+        v.row("toolbar", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 8.0, style: bar }) { mut v =>
+            v.label_styled("Git Client", text_style(mut v, rgb(232, 234, 237)))
+            if app.status.open {
+                v.label_styled(basename(app.status.repo_path), text_style(mut v, rgb(232, 234, 237)))
+                v.button("branch", branch_label(app.status.branch), .OpenBranches)
+                if app.status.branch.has_ahead { v.label_styled("${app.status.branch.ahead} ahead", text_style(mut v, rgb(160, 166, 176))) }
+                if app.status.branch.has_behind { v.label_styled("${app.status.branch.behind} behind", text_style(mut v, rgb(160, 166, 176))) }
+            }
+            v.button("open", "Open", .OpenRepo)
+            v.button("clone", "Clone", .ClonePrompt)
+            v.button("refresh", "Refresh", .Refresh)
+            v.button("fetch", "Fetch", .Fetch)
+            v.button("pull", "Pull", .Pull)
+            v.button("push", "Push", .Push)
+            v.button("branches", "Branch", .OpenBranches)
+            v.button("history", "History", .ToggleHistory)
+            v.button("stash", "Stash", .ToggleStash)
+        }
+
+        if app.status.error.len() > 0 {
+            v.label_styled(app.status.error, text_style(mut v, rgb(240, 109, 109)))
+        }
+        if app.busy.len() > 0 {
+            v.label_styled(app.busy, text_style(mut v, rgb(224, 164, 91)))
+        }
+
+        if app.status.open {
+            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                draw_sidebar(app, mut v)
+                draw_diff_panel(app, mut v)
+                if app.show_history {
+                    v.col("history", ui.Box { w: .Fixed { pt: 280.0 }, h: .Fill, gap: 4.0, style: fill(mut v, rgb(27, 30, 36), rgb(232, 234, 237)) }) { mut v =>
+                        v.label_styled("History", text_style(mut v, rgb(232, 234, 237)))
+                        v.scroll("history-body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            if app.graph.len() > 0 {
+                                for i in 0..app.graph.len() {
+                                    v.text("g-$i", app.graph[i], text_style(mut v, rgb(200, 204, 210)))
+                                }
+                            } else if app.history.len() == 0 {
+                                v.label_styled("No commits yet.", text_style(mut v, rgb(160, 166, 176)))
+                            } else {
+                                for i in 0..app.history.len() {
+                                    v.text("h-$i", "${app.history[i].short} ${app.history[i].subject}", text_style(mut v, rgb(210, 214, 220)))
+                                }
+                            }
+                        }
+                    }
+                }
+                if app.show_stash {
+                    v.col("stash", ui.Box { w: .Fixed { pt: 240.0 }, h: .Fill, gap: 6.0, style: fill(mut v, rgb(27, 30, 36), rgb(232, 234, 237)) }) { mut v =>
+                        v.label_styled("Stash", text_style(mut v, rgb(232, 234, 237)))
+                        v.row("stash-actions", ui.Box { gap: 6.0 }) { mut v =>
+                            v.button("stash-push", "Stash", .StashPush)
+                            v.button("stash-pop", "Pop", .StashPop)
+                        }
+                        if app.stashes.len() == 0 { v.label_styled("No stashes.", text_style(mut v, rgb(160, 166, 176))) }
+                        for i in 0..app.stashes.len() {
+                            v.text("st-$i", app.stashes[i].subject, text_style(mut v, rgb(200, 204, 210)))
+                        }
+                    }
+                }
+            }
+        } else if app.status.error.len() == 0 {
+            v.col("welcome", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: fill(mut v, rgb(20, 22, 26), rgb(232, 234, 237)) }) { mut v =>
+                v.label_styled("Your repository, kept close.", text_style(mut v, rgb(232, 234, 237)))
+                v.label_styled("Open a repository to review changes, craft commits, and sync with your remote.", text_style(mut v, rgb(160, 166, 176)))
+                v.row("welcome-actions", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button("welcome-open", "Open Repository", .OpenRepo)
+                    v.button("welcome-clone", "Clone Repository", .ClonePrompt)
+                }
+            }
+        }
+
+        if app.toast.len() > 0 {
+            let color = if app.toast_error { rgb(240, 109, 109) } else { rgb(78, 194, 119) }
+            v.label_styled(app.toast, text_style(mut v, color))
+        }
+
+        let status_bg = fill(mut v, rgb(32, 36, 44), rgb(200, 204, 210))
+        v.row("status", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 12.0, style: status_bg }) { mut v =>
+            if app.status.open {
+                v.label_styled(branch_label(app.status.branch), text_style(mut v, rgb(200, 204, 210)))
+                v.label_styled("${app.status.staged_count} staged", text_style(mut v, rgb(160, 166, 176)))
+                v.label_styled("${app.status.unstaged_count} changed", text_style(mut v, rgb(160, 166, 176)))
+            } else {
+                v.label_styled("No repository", text_style(mut v, rgb(160, 166, 176)))
+            }
+            v.label_styled("Ctrl+Shift+P commands", text_style(mut v, rgb(160, 166, 176)))
+        }
+
+        if app.dialog is .Help {
+            ui.kit.dialog(mut v, "help", true, "Keyboard shortcuts", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+                v.label("Ctrl+Shift+P commands    Ctrl+R refresh    Ctrl+O open")
+                v.label("Ctrl+Enter commit    ? help    Esc closes a dialog")
+                v.button("help-close", "Close", .CloseDialog)
+            }
+        }
+        if app.dialog is .ConfirmDiscard {
+            ui.kit.dialog(mut v, "discard", true, "Discard changes", ui.tokens.Theme.Dark, .ConfirmNo) { mut v =>
+                v.label("Throw away the selected change? This cannot be undone.")
+                v.row("discard-actions", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button("discard-no", "Cancel", .ConfirmNo)
+                    v.button("discard-yes", "Discard", .ConfirmYes)
+                }
+            }
+        }
+        if app.dialog is .Open {
+            ui.kit.dialog(mut v, "open", true, "Choose a folder", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+                v.label_styled(app.folder_path, text_style(mut v, rgb(160, 166, 176)))
+                v.button("up", "Up", .FolderUp)
+                v.scroll("folders", ui.Box { w: .Fill, h: .Fixed { pt: 220.0 } }) { mut v =>
+                    for i in 0..app.folders.len() {
+                        v.button("dir-$i", app.folders[i].name, .FolderEnter { index: i })
+                    }
+                }
+                v.field("open-path", "Path", app.open_path, ui.FieldSpec {}, { move text => GuiMsg.OpenPathEdited { text: text } })
+                v.row("open-actions", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button("open-cancel", "Cancel", .CloseDialog)
+                    v.button("open-ok", "Select", .FolderSelect)
+                }
+            }
+        }
+        if app.dialog is .Clone {
+            ui.kit.dialog(mut v, "clone", true, "Clone repository", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+                v.field("clone-url", "Repository URL", app.clone_url, ui.FieldSpec {}, { move text => GuiMsg.CloneUrlEdited { text: text } })
+                v.field("clone-dest", "Destination", app.clone_dest, ui.FieldSpec {}, { move text => GuiMsg.CloneDestEdited { text: text } })
+                v.row("clone-actions", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button("clone-cancel", "Cancel", .CloseDialog)
+                    v.button("clone-ok", "Clone", .DoClone)
+                }
+            }
+        }
+        if app.dialog is .Palette {
+            ui.kit.dialog(mut v, "palette", true, "Commands", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+                v.field("palette-q", "Type a command", app.palette, ui.FieldSpec {}, { move text => GuiMsg.PaletteEdited { text: text } })
+                let hits = palette_hits(app.palette)
+                let cmds_list = gui_commands()
+                let n = if hits.len() < 8 { hits.len() } else { 8 }
+                for i in 0..n {
+                    let hit = hits[i]
+                    if hit < cmds_list.len() {
+                        v.button("cmd-$i", cmds_list[hit].title, .PalettePick { index: i })
+                    }
+                }
+                v.button("branch-open", "Branches", .OpenBranches)
+            }
+        }
+        if app.dialog is .Branches {
+            ui.kit.dialog(mut v, "branches", true, "Branches", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+                for i in 0..app.branches.len() {
+                    let mark = if app.branches[i].current { "* " } else { "" }
+                    v.button("br-$i", "$mark${app.branches[i].name}", .BranchPick { index: i })
+                }
+                v.field("new-branch", "New branch", app.branch_name, ui.FieldSpec {}, { move text => GuiMsg.BranchEdited { text: text } })
+                v.button("br-create", "Create branch", .BranchCreate)
+            }
+        }
+    }
+}
+
+pub fn start_gui() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
+    let app = new_gui()
+    ui.app.run("Git Client", 1280.0, 800.0, app, gui_draw, gui_update)
+}

@@ -1,7 +1,8 @@
 name: Blood
 
-# Build and test the Blood terminal client. The TypeScript browser client keeps
-# its own workflow.
+# Build and test the Blood client. The desktop window is the default front end;
+# the terminal client is `--tui`. The TypeScript browser client keeps its own
+# workflow. The build itself does not open a window.
 
 on:
   push:
@@ -19,7 +20,7 @@ concurrency:
 jobs:
   build-test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -28,6 +29,21 @@ jobs:
         run: |
           curl -fsSL https://blood-lang.org/install.sh | sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install the Linux window libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-19 unzip \
+            libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libvulkan1 mesa-vulkan-drivers
+          curl -fsSL -o /tmp/wgpu.zip https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.0.0/wgpu-linux-x86_64-release.zip
+          unzip -q /tmp/wgpu.zip -d /tmp/wgpu
+          sudo mkdir -p /usr/local/include/webgpu /usr/local/lib
+          sudo cp /tmp/wgpu/include/webgpu/*.h /usr/local/include/webgpu/
+          sudo cp /tmp/wgpu/lib/libwgpu_native.so /usr/local/lib/
+          sudo ldconfig
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
 
       - name: Fetch locked packages
         working-directory: blood
@@ -51,3 +67,4 @@ jobs:
           blood build --release -o bin/git-client
           ./bin/git-client --version
           ./bin/git-client --healthcheck
+          ./bin/git-client --help
