@@ -1,10 +1,11 @@
 # The runtime patch: pipelined requests
 
-ScriptC 0.6.0 ships its own HTTP/1.1 server. It answered only the first of
+ScriptC 0.6.1 ships its own HTTP/1.1 server. It answers only the first of
 several requests that arrived together on one connection when the handler
-replied asynchronously — which is every route in this app. Node.js and Bun
+replies asynchronously — which is every route in this app. Node.js and Bun
 answer all of them, and so does the same source in ScriptC as soon as a
-response is synchronous.
+response is synchronous. The 0.6.1 release notes do not mention the defect,
+and an unpatched 0.6.1 build still fails the pipelining test below.
 
 ## Why it happens
 
@@ -53,8 +54,10 @@ npm run patch:runtime     # what build:server does first, on its own
   silently behaving differently;
 - compiles `scr_http.c` for every variant of the pack with the same flags
   ScriptC's runtime build uses (glibc 2.34 target, the pack's executable
-  macros, each variant's defines, `-O2`, the two hardening flags), with the zig
-  that `@zigc/cli` installs;
+  macros, each variant's defines, `-O2`, `-g0 -fomit-frame-pointer`, the two
+  hardening flags), with the zig that `@zigc/cli` installs, then removes the
+  `.eh_frame` unwind table the release pack strips from every runtime unit
+  (with `objcopy` when the host has it);
 - installs each object and updates the hashes in `runtime-pack.json`, so the
   pack stays consistent with its own integrity cache.
 
@@ -63,6 +66,10 @@ is patched at run time, and the executable has no dependency on this folder.
 
 ## How it was checked
 
+- `bun run test` has a pipelining case (`test/server.ts`): it writes three
+  keep-alive requests in one packet and waits for three answers, so a build
+  without the patch fails the suite. The case was confirmed to fail on an
+  unpatched 0.6.1 build (only 1 of 3 answered) and pass on the patched one.
 - the browser suite (`bun run test:browser`) drives the real UI in Chromium,
   which keeps its connections alive and puts many requests on each one: if the
   patch were missing, the page would stall on its second request.

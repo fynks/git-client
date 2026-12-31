@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { describe, test } from "bun:test";
 import {
@@ -125,6 +126,51 @@ describe("access", () => {
     assert.doesNotMatch(collapsed.text, /^root:/m);
     // Single page app: an unknown path is the page itself.
     assert.equal((await server.request("GET", "/some/deep/route")).status, 200);
+  });
+});
+
+describe("pipelining", () => {
+  test("requests sent in one packet on one connection all get an answer", async () => {
+    // ScriptC 0.6.1 answers only the first of several requests that arrive
+    // together when the handler answers asynchronously, and every route here
+    // does: scripts/runtime-patch.ts fixes the runtime pack before each build.
+    // This fails if the patch is ever missing from a build, and it is what to
+    // check first when a later ScriptC release makes the patch removable.
+    await using server = await Server.start();
+    const socket = connect({ host: "127.0.0.1", port: server.port });
+    await new Promise<void>((resolve, reject) => {
+      socket.once("connect", resolve);
+      socket.once("error", reject);
+    });
+    const request =
+      "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n";
+    const received = await new Promise<string>((resolve, reject) => {
+      let text = "";
+      const timer = setTimeout(
+        () =>
+          reject(
+            new Error(
+              `only ${text.split("HTTP/1.1").length - 1} of 3 requests were answered`,
+            ),
+          ),
+        2000,
+      );
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => {
+        text += chunk;
+        if ((text.match(/HTTP\/1\.1 200 OK/g) ?? []).length === 3) {
+          clearTimeout(timer);
+          resolve(text);
+        }
+      });
+      socket.on("error", (error: Error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+      socket.write(request.repeat(3));
+    });
+    socket.destroy();
+    assert.equal((received.match(/"ok":true/g) ?? []).length, 3);
   });
 });
 

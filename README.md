@@ -84,7 +84,7 @@ The program never reads or writes your global Git configuration and never touche
 | ----------------------- | ------------------------------------------------------------------------------------ |
 | `bun run dev`           | Run the server from source with Bun, with Vite for the UI. Nothing is compiled       |
 | `bun run check`         | Type check, and ask ScriptC whether everything can be compiled                       |
-| `bun run test`          | The unit rules and the executable driven over real HTTP: 36 cases, under a second    |
+| `bun run test`          | The unit rules and the executable driven over real HTTP: 39 cases, under a second    |
 | `bun run test:browser`  | Click through the UI in Chromium: 7 cases, end to end                                |
 | `bun run coverage`      | Show how much of the code ScriptC compiles statically                                |
 | `bun run build`         | Build the UI, then the executable                                                    |
@@ -104,7 +104,7 @@ Bun runs the build scripts and the tests; it is never the runtime of the server.
 
 | Replaced             | With                                                              | Why                                        |
 | -------------------- | ----------------------------------------------------------------- | ------------------------------------------ |
-| Hono and `Bun.serve` | `src/server/http.ts`, about 200 lines on `node:http`              | ScriptC 0.6.0 cannot compile Hono natively |
+| Hono and `Bun.serve` | `src/server/http.ts`, about 200 lines on `node:http`              | ScriptC 0.6.1 cannot compile Hono natively |
 | `Bun.spawn`          | `node:child_process` in `git.ts`, `index.ts` and `ui.ts`          | Bun API                                    |
 | `Bun.which`          | a `PATH` scan in `git.ts` and `ui.ts`, run once per lookup        | Bun API                                    |
 | `Bun.file`           | `node:fs`                                                         | Bun API                                    |
@@ -112,7 +112,7 @@ Bun runs the build scripts and the tests; it is never the runtime of the server.
 
 The executable contains the UI. It is built with `--node-islands=off --strip --optimization release`, so the build fails rather than running any part in an embedded Node.js. `bun run check` passes `--fail-on=type-claims` to ScriptC as well: untrusted JSON (preferences and the lock file) is validated field by field instead of cast, so 100% of statements compile statically with zero unverified type claims.
 
-One thing is a patch rather than a replacement: ScriptC 0.6.0 answers only the first of several requests that arrive on one connection. `scripts/runtime-patch.ts` fixes the runtime pack before every build, verifying the source hash before and the object hash after; `native/README.md` explains the patch, how to verify it and how to remove it when a later ScriptC release contains the fix.
+One thing is a patch rather than a replacement: ScriptC 0.6.1 still answers only the first of several requests that arrive on one connection. `scripts/runtime-patch.ts` fixes the runtime pack before every build, verifying the source hash before and the object hash after; `test/server.ts` puts three pipelined requests on one socket, so a build without the patch fails the suite; `native/README.md` explains the patch, how to verify it and how to remove it when a later ScriptC release contains the fix.
 
 ## Known limitations
 

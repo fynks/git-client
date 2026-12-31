@@ -32,6 +32,10 @@ server holds 4.4× less memory. The request paths are faster by 1.2× to 1.5×, 
 the difference is smaller there because most of that time is Git's own work — both
 builds run exactly the same `git` commands, one process per refresh.
 
+The ScriptC column was measured with ScriptC 0.6.0, the pinned version on that
+day. The repository now pins 0.6.1, which builds to about 4.2 MB with the same
+flags; nothing else in the table was re-measured.
+
 ## How it was measured
 
 - **Machine:** Debian 12 x64 on a shared virtual machine, Git 2.39.5, Bun 1.5.0,
@@ -71,9 +75,9 @@ guards, diff caps, the folder dialog and its browser fallback). It links against
 nothing but `libc`, `libm`, `libpthread` and `libdl`, and `ci.yml` fails the build
 if a Node.js library ever appears in `ldd`.
 
-Two additions close the gap the Bun runtime used to fill. ScriptC 0.6.0 answers
-only the first of several requests arriving on one connection, so
-`scripts/runtime-patch.ts` patches its runtime pack before every build, verifying
+Two additions close the gap the Bun runtime used to fill. ScriptC 0.6.0 and
+0.6.1 both answer only the first of several requests arriving on one connection,
+so `scripts/runtime-patch.ts` patches its runtime pack before every build, verifying
 the source hash before and the object hash after; `native/README.md` explains the
 patch and how to remove it when a later ScriptC release contains the fix. And the
 UI is embedded into the executable at build time, because ScriptC cannot embed

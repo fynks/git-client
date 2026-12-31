@@ -1,6 +1,6 @@
 // Rebuild one unit of ScriptC's precompiled runtime with the pipelining fix.
 //
-// ScriptC 0.6.0's HTTP/1 parser stops when the current response has not
+// ScriptC 0.6.1's HTTP/1 parser stops when the current response has not
 // finished, and it is only driven from the socket's read path. Bytes of a
 // second request that arrived in the same read are already consumed from the
 // kernel, so if the handler answers asynchronously (every route in this app
@@ -44,9 +44,9 @@ const ZIG_BIN = join(MODULES, `@zigc/${process.platform}-${process.arch}/bin`);
 /** The one unit this patches, and the file whose hash it changes. */
 const UNIT = "scr_http.c";
 
-/** v0.6.0's `packages/runtime/src/scr_http.c`, byte for byte. */
+/** v0.6.1's `packages/runtime/src/scr_http.c`, byte for byte. */
 const EXPECTED_SOURCE_SHA =
-  "da60b951336dc1f3d7116f7aea507e34359a5800bc602432da1eed9be23550eb";
+  "edd199e86705d8b6bd14f11a0939fda8e44be8106ddd224e33d66e15a5970b5d";
 
 /**
  * The patch. Both halves are exact, and every one of them has to be found
@@ -237,8 +237,9 @@ function variants(pack: Record<string, unknown>): Variant[] {
 /**
  * Compile the patched unit for one variant. The flags mirror
  * `packages/runtime-pack-common/scripts/build.mjs` of the same ScriptC
- * version: the target's glibc floor, the pack's executable macros, and the
- * variant's own defines.
+ * version: the target's glibc floor, the pack's executable macros, the
+ * variant's own defines, and the release flavor's debug flags (`-g0`,
+ * `-fomit-frame-pointer`) and hardening flags.
  */
 function compile(
   root: string,
@@ -263,6 +264,9 @@ function compile(
     "-D_GNU_SOURCE",
     ...macros.map((macro) => `-D${macro}`),
     "-O2",
+    // The release flavor's debug flags: no debug payload, no frame pointers.
+    "-g0",
+    "-fomit-frame-pointer",
     "-fstack-clash-protection",
     "-ftrivial-auto-var-init=zero",
     "-ftrivial-auto-var-init-max-size=64",
@@ -277,6 +281,29 @@ function compile(
     output,
   ];
   execFileSync(join(ZIG_BIN, "zig"), args, { stdio: "inherit" });
+  stripUnwindTables(output);
+}
+
+/**
+ * The release pack drops `.eh_frame`/`.eh_frame_hdr` from every runtime unit
+ * (`stripUnwindTables` in `packages/runtime-pack-common/scripts/build.mjs`):
+ * Zig emits the table even under `-fno-asynchronous-unwind-tables`, and the
+ * compiler strips it with objcopy afterwards. One unit that keeps its table
+ * puts ~130 KiB of unwind data and its own frames into the executable's
+ * backtraces. objcopy is not part of the toolchain this build otherwise
+ * needs, so it is used when the host has it and the unit is linked without
+ * the strip when it does not: the object is correct either way.
+ */
+function stripUnwindTables(object: string): void {
+  try {
+    execFileSync(
+      "objcopy",
+      ["--remove-section=.eh_frame", "--remove-section=.eh_frame_hdr", object],
+      { stdio: "ignore" },
+    );
+  } catch {
+    // no objcopy on this host: the unwind tables stay
+  }
 }
 
 /** What this patch installed last time: variant id -> sha256 of the object. */

@@ -6,7 +6,7 @@ import { ENTRY, BINARY, RELEASE, ROOT } from "./paths.ts";
 import { patchRuntime } from "./runtime-patch.ts";
 import { scriptc, TARGET } from "./scriptc.ts";
 
-// ScriptC 0.6.0 loses pipelined requests; the runtime pack carries the fix
+// ScriptC 0.6.1 loses pipelined requests; the runtime pack carries the fix
 // (see native/README.md). Building without it silently changes behaviour.
 const patched = patchRuntime().filter((report) => report.changed);
 for (const report of patched)
