@@ -33,12 +33,12 @@
     "@types/bun": "1.5.0",
     "@types/node": "26.6.12",
     "@zigc/cli": "0.17.0",
-    "lucide-preact": "1.95.0",
+    "lucide-preact": "1.97.0",
     "preact": "11.3.0",
     "puppeteer-core": "26.3.0",
-    "scriptc": "0.6.0",
+    "scriptc": "0.6.1",
     "typescript": "7.1.2",
-    "vite": "8.4.5"
+    "vite": "8.4.6"
   },
   "packageManager": "bun@1.5.0"
 }
