@@ -49,7 +49,6 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 | `a`                | Amend the last commit                             |
 | `b`                | Switch or create a branch                         |
 | `h` / `z`          | Show history or the stash                         |
-| `t`                | Switch light and dark themes                      |
 | `Ctrl+P`           | Command palette                                   |
 | `?`                | Shortcut list                                     |
 | `q`                | Quit                                              |

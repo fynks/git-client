@@ -25,7 +25,7 @@ fn healthcheck() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys
 }
 
 fn usage() -> str {
-    "Git Client $VERSION\n\nA local Git workbench in the terminal.\n\nUsage:\n  git-client [PATH]\n  git-client --version\n  git-client --healthcheck\n  git-client --help\n\nKeys: r refresh, o open, c clone, f fetch, p pull, P push,\n      S/U stage or unstage all, Enter stage the selection, d discard,\n      m write a commit message, Ctrl+Enter commit, a amend,\n      b branches, h history, z stash, t theme, Ctrl+P commands, q quit.\n"
+    "Git Client $VERSION\n\nA local Git workbench in the terminal.\n\nUsage:\n  git-client [PATH]\n  git-client --version\n  git-client --healthcheck\n  git-client --help\n\nKeys: r refresh, o open, c clone, f fetch, p pull, P push,\n      S/U stage or unstage all, Enter stage the selection, d discard,\n      m write a commit message, Ctrl+Enter commit, a amend,\n      b branches, h history, z stash, Ctrl+P commands, q quit.\n"
 }
 
 pub fn main() -> u8 {

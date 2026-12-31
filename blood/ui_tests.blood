@@ -39,7 +39,6 @@ test "an open repository shows staged and unstaged groups" {
             toast: "",
             toast_error: false,
             dialog: .None,
-            theme_light: false,
             show_history: false,
             show_stash: false,
             history: [],

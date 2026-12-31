@@ -14,7 +14,6 @@ pub enum Msg {
     UnstageAll
     Commit
     Amend
-    ToggleTheme
     ToggleHistory
     ToggleStash
     Palette
@@ -59,7 +58,6 @@ pub struct App {
     pub toast: str
     pub toast_error: bool
     pub dialog: Dialog
-    pub theme_light: bool
     pub show_history: bool
     pub show_stash: bool
     pub history: Vec<HistoryEntry>
@@ -108,7 +106,6 @@ pub fn new_app() -> App needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         toast: "",
         toast_error: false,
         dialog: .None,
-        theme_light: false,
         show_history: false,
         show_stash: false,
         history: [],
@@ -144,7 +141,6 @@ fn commands() -> Vec<tui.CommandSpec> {
         tui.CommandSpec { id: 12, title: "Branches", hint: "Switch or create a branch", shortcut: "b", group: "Repository" },
         tui.CommandSpec { id: 13, title: "History", hint: "Show recent commits", shortcut: "h", group: "View" },
         tui.CommandSpec { id: 14, title: "Stash", hint: "Show the stash", shortcut: "z", group: "View" },
-        tui.CommandSpec { id: 15, title: "Toggle theme", hint: "Light or dark", shortcut: "t", group: "View" },
         tui.CommandSpec { id: 16, title: "Help", hint: "Keyboard shortcuts", shortcut: "?", group: "View" },
         tui.CommandSpec { id: 17, title: "Quit", hint: "Leave Git Client", shortcut: "q", group: "View" },
     ]
@@ -214,10 +210,6 @@ pub fn update(mut app: App, move msg: Msg) -> tui.Action needs { std.sys.Env, st
         .Quit => .Quit,
         .Refresh => {
             reload(mut app)
-            .Redraw
-        },
-        .ToggleTheme => {
-            app.theme_light = !app.theme_light
             .Redraw
         },
         .Help => {
@@ -453,7 +445,6 @@ pub fn update(mut app: App, move msg: Msg) -> tui.Action needs { std.sys.Env, st
                         },
                         13 => update(mut app, .ToggleHistory),
                         14 => update(mut app, .ToggleStash),
-                        15 => update(mut app, .ToggleTheme),
                         16 => update(mut app, .Help),
                         17 => .Quit,
                         _ => .Redraw,
@@ -529,7 +520,6 @@ pub fn on_key(mut app: App, ev: terminal.Event) -> tui.Action needs { std.sys.En
     if tui.matches_chord(tui.chord('d', 0), ev) { return update(mut app, .DiscardAsk) }
     if tui.matches_chord(tui.chord('h', 0), ev) { return update(mut app, .ToggleHistory) }
     if tui.matches_chord(tui.chord('z', 0), ev) { return update(mut app, .ToggleStash) }
-    if tui.matches_chord(tui.chord('t', 0), ev) { return update(mut app, .ToggleTheme) }
     if tui.matches_chord(tui.chord('?', 0), ev) { return update(mut app, .Help) }
     if tui.matches_chord(tui.chord('b', 0), ev) {
         app.dialog = .Branches
@@ -679,8 +669,7 @@ fn draw_diff(app: App, mut v: tui.View<Msg>) {
 }
 
 pub fn draw(mut app: App, mut v: tui.View<Msg>) {
-    let mode = if app.theme_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
-    let theme = tui.Theme.from(mode, .Truecolor)
+    let theme = tui.Theme.from(ui.tokens.Theme.Dark, .Truecolor)
     v.with_theme(theme) { mut v =>
         v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
             v.row(tui.Box { width: .Fill, gap: 1, padding: tui.Insets.xy(1, 0) }) { mut v =>
@@ -763,7 +752,7 @@ pub fn draw(mut app: App, mut v: tui.View<Msg>) {
                 v.text("r refresh    o open    c clone    f fetch    p pull    P push")
                 v.text("S stage all  U unstage all  Enter stage/unstage  d discard")
                 v.text("m commit message  Ctrl+Enter commit  a amend")
-                v.text("b branches  h history  z stash  t theme  Ctrl+P palette  q quit")
+                v.text("b branches  h history  z stash  Ctrl+P palette  q quit")
                 v.button("help-close", "Close", .CloseDialog)
             }
         }
