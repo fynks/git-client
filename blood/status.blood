@@ -1,0 +1,179 @@
+/// `git status --porcelain=v2 -z --branch --untracked-files=all`
+namespace git_client
+
+pub struct ParsedStatus {
+    pub branch: BranchInfo
+    pub files: Vec<FileChange>
+    pub staged_count: u64
+    pub unstaged_count: u64
+}
+
+priv fn kind_of(code: str) -> ChangeKind {
+    match code {
+        "M" => .Modified,
+        "A" => .Added,
+        "D" => .Deleted,
+        "R" => .Renamed,
+        "C" => .Copied,
+        "T" => .Typechange,
+        "U" => .Unmerged,
+        _ => .Modified,
+    }
+}
+
+priv fn unchanged(code: str) -> bool {
+    code == "." || code == " "
+}
+
+/// The remainder of a record after `fields` space-separated tokens, so names
+/// with spaces, tabs or newlines survive.
+priv fn rest_after(record: str, fields: u64) -> str {
+    let b: [u8] = record
+    let seen: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == ' ' {
+            seen += 1
+            if seen == fields {
+                if i + 1 >= record.len() { return "" }
+                return record[i + 1..record.len()].clone()
+            }
+        }
+    }
+    ""
+}
+
+priv fn field_at(record: str, index: u64) -> str {
+    let parts = record.split(" ")
+    if index >= parts.len() { return "" }
+    parts[index].clone()
+}
+
+priv fn split_nul(bytes: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let chunk = std.bytes.Bytes.new()
+    for i in 0..bytes.len() {
+        if bytes[i] == 0 {
+            out.push(std.text.from_utf8_lossy(chunk.view_of()))
+            chunk.clear()
+        } else {
+            chunk.push_byte(bytes[i])
+        }
+    }
+    if chunk.len() > 0 { out.push(std.text.from_utf8_lossy(chunk.view_of())) }
+    out
+}
+
+priv fn add_file(mut parsed: ParsedStatus, path: str, section: FileSection, kind: ChangeKind, old_path: str, similarity: u64) {
+    if section is .Staged { parsed.staged_count += 1 } else { parsed.unstaged_count += 1 }
+    let prefix = if section is .Staged { "staged:" } else { "unstaged:" }
+    let id = prefix.clone()
+    id.push(path)
+    parsed.files.push(FileChange {
+        id: id,
+        path: path.clone(),
+        old_path: old_path.clone(),
+        kind: kind,
+        section: section,
+        similarity: similarity,
+    })
+}
+
+priv fn parse_ab(body: str, mut branch: BranchInfo) {
+    let b: [u8] = body
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '+' {
+            let n: u64 = 0
+            i += 1
+            while i < b.len() && b[i] >= '0' && b[i] <= '9' {
+                n = n * 10 + (b[i] - '0').to_u64()
+                i += 1
+            }
+            branch.ahead = n
+            branch.has_ahead = true
+            continue
+        }
+        if b[i] == '-' {
+            let n: u64 = 0
+            i += 1
+            while i < b.len() && b[i] >= '0' && b[i] <= '9' {
+                n = n * 10 + (b[i] - '0').to_u64()
+                i += 1
+            }
+            branch.behind = n
+            branch.has_behind = true
+            continue
+        }
+        i += 1
+    }
+}
+
+/// Parse porcelain v2 `-z` output. `raw` is the exact bytes Git wrote.
+pub fn parse_status_bytes(raw: [u8]) -> ParsedStatus {
+    let parsed = ParsedStatus {
+        branch: empty_branch(),
+        files: [],
+        staged_count: 0,
+        unstaged_count: 0,
+    }
+    let tokens = split_nul(raw)
+    let i: u64 = 0
+    while i < tokens.len() {
+        let record = tokens[i].clone()
+        if record.len() == 0 {
+            i += 1
+            continue
+        }
+        let tag = record.byte(0)
+        if tag == '#' {
+            if record.len() >= 2 {
+                let body = record[2..record.len()].clone()
+                if body.starts_with("branch.head ") {
+                    let name = body[12..body.len()].clone()
+                    if name == "(initial)" { parsed.branch.unborn = true }
+                    else if name == "(detached)" { parsed.branch.detached = true }
+                    else { parsed.branch.head = name }
+                } else if body.starts_with("branch.upstream ") {
+                    parsed.branch.upstream = body[16..body.len()].clone()
+                } else if body.starts_with("branch.ab ") {
+                    parse_ab(body, mut parsed.branch)
+                }
+            }
+        } else if tag == '?' {
+            if record.len() >= 2 {
+                add_file(mut parsed, record[2..record.len()].clone(), .Unstaged, .Untracked, "", 0)
+            }
+        } else if tag == '1' {
+            let xy = field_at(record, 1)
+            let path = rest_after(record, 8)
+            let x = if xy.len() > 0 { xy[0..1].clone() } else { ".".clone() }
+            let y = if xy.len() > 1 { xy[1..2].clone() } else { ".".clone() }
+            if !unchanged(x) { add_file(mut parsed, path.clone(), .Staged, kind_of(x), "", 0) }
+            if !unchanged(y) { add_file(mut parsed, path, .Unstaged, kind_of(y), "", 0) }
+        } else if tag == '2' {
+            let xy = field_at(record, 1)
+            let score_raw = field_at(record, 8)
+            let path = rest_after(record, 9)
+            i += 1
+            let old_path = if i < tokens.len() { tokens[i].clone() } else { path.clone() }
+            let score = if score_raw.len() > 1 { std.num.parse_u64(score_raw[1..score_raw.len()].clone()) ?? 0 } else { 0 }
+            let x = if xy.len() > 0 { xy[0..1].clone() } else { ".".clone() }
+            let y = if xy.len() > 1 { xy[1..2].clone() } else { ".".clone() }
+            if !unchanged(x) {
+                let kind = if x == "C" { ChangeKind.Copied } else { ChangeKind.Renamed }
+                add_file(mut parsed, path.clone(), .Staged, kind, old_path.clone(), score)
+            }
+            if !unchanged(y) {
+                add_file(mut parsed, path, .Unstaged, kind_of(y), old_path, score)
+            }
+        } else if tag == 'u' {
+            add_file(mut parsed, rest_after(record, 10), .Unstaged, .Unmerged, "", 0)
+        }
+        i += 1
+    }
+    parsed
+}
+
+pub fn parse_status(raw: str) -> ParsedStatus {
+    parse_status_bytes(raw)
+}

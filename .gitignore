@@ -2,6 +2,7 @@
 /dist/
 /release/
 /.cache/
+/blood/bin/
 # The UI, embedded as a TypeScript module by scripts/embed-ui.ts
 /src/generated/
 

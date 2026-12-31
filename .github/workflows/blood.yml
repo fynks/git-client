@@ -1,0 +1,53 @@
+name: Blood
+
+# Build and test the Blood terminal client. The TypeScript browser client keeps
+# its own workflow.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Blood 0.0.28
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch locked packages
+        working-directory: blood
+        run: |
+          blood --version
+          blood pkg fetch
+          git diff --exit-code -- package.lock
+
+      - name: Check
+        working-directory: blood
+        run: blood check
+
+      - name: Test
+        working-directory: blood
+        run: blood test --timeout 60
+
+      - name: Build
+        working-directory: blood
+        run: |
+          mkdir -p bin
+          blood build --release -o bin/git-client
+          ./bin/git-client --version
+          ./bin/git-client --healthcheck

@@ -1,6 +1,64 @@
 # Git Client
 
-A local Git GUI for the desktop: review changes, stage and commit, fetch, pull and push, all in the browser, with Git doing the work. The server is one native Linux executable — compiled with [ScriptC](https://scriptc.dev), no Node.js or Bun inside it — that serves a Preact UI on `127.0.0.1` and keeps running until you stop it.
+A local Git GUI for the desktop: review changes, stage and commit, fetch, pull and push, all in the browser, with Git doing the work.
+
+## Blood terminal client
+
+The same workbench is also available as a native terminal program written in [Blood](https://github.com/anomalyco/blood) 0.0.28. It lives in [`blood/`](blood/) and does not replace the browser client below. The TypeScript server and Preact UI stay, because they are the packaged desktop build this repository already ships. The Blood program is a second front end: one process, no browser, no local HTTP server.
+
+![Blood terminal client showing staged and unstaged changes beside a diff](blood/screenshot.png)
+
+### Why a terminal UI
+
+Blood 0.0.28 has a native window toolkit (`pkg/ui`) and a terminal toolkit (`pkg/tui`). This port uses `pkg/tui`. A Git workbench is mostly lists, a diff, a commit box and a handful of commands, which the terminal toolkit already draws, including a command palette, dialogs, a status bar and a headless `TestApp` for tests. The native toolkit needs a display and a window host, which this program does not otherwise need, and CI can build and test the terminal client without one. No web view and no extra FFI layer are used.
+
+### Build and run the Blood client
+
+You need Blood 0.0.28, Clang 16 or newer, and Git.
+
+```sh
+curl -fsSL https://blood-lang.org/install.sh | sh
+export PATH="$HOME/.blood/bin:$PATH"
+
+cd blood
+blood test
+blood build --release -o bin/git-client
+./bin/git-client              # reopen the last repository, if there is one
+./bin/git-client /path/to/repo
+```
+
+| Option | Effect |
+| --- | --- |
+| `--version` | Print the version |
+| `--healthcheck` | Check that Git is available, then exit |
+| `--help` | Print usage and keys |
+
+The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json`, or `~/.config/git-client/config.json`.
+
+### Keys
+
+| Key | Action |
+| --- | --- |
+| `r` | Refresh |
+| `o` / `c` | Open or clone a repository |
+| `f` / `p` / `P` | Fetch, pull (fast-forward only), push |
+| `Enter` or `Space` | Stage or unstage the selected file |
+| `S` / `U` | Stage all or unstage all |
+| `d` | Discard the selected change, after a confirmation |
+| `m` | Write the commit message; `Ctrl+Enter` commits |
+| `a` | Amend the last commit |
+| `b` | Switch or create a branch |
+| `h` / `z` | Show history or the stash |
+| `t` | Switch light and dark themes |
+| `Ctrl+P` | Command palette |
+| `?` | Shortcut list |
+| `q` | Quit |
+
+Diffs are loaded only for the selected file, and Git output is capped so a large tree cannot fill memory. Status, remotes and the last repository are cached between refreshes.
+
+---
+
+The browser client follows. The server is one native Linux executable — compiled with [ScriptC](https://scriptc.dev), no Node.js or Bun inside it — that serves a Preact UI on `127.0.0.1` and keeps running until you stop it.
 
 Installing it on EndeavourOS is one page: [`packaging/INSTALL.md`](packaging/INSTALL.md). [`comparison.md`](comparison.md) compares this build with the Bun one the repository started with, measured the same day, the same way.
 

@@ -1,0 +1,492 @@
+/// What a repository looks like: status, diffs, stage, commit, remotes, branches,
+/// stash and history. Git does the work.
+namespace git_client
+
+pub struct RepoState {
+    pub repo_path: str
+    pub toplevel: str
+    pub remotes: Vec<str>
+    pub default_remote: str
+    pub remote_url: str
+    pub remote_default_branch: str
+    pub remotes_cached: bool
+}
+
+pub fn create_repo_state(repo_path: str) -> RepoState {
+    RepoState {
+        repo_path: repo_path.clone(),
+        toplevel: "",
+        remotes: [],
+        default_remote: "origin",
+        remote_url: "",
+        remote_default_branch: "",
+        remotes_cached: false,
+    }
+}
+
+pub fn no_repo(git_available: bool, error: str) -> RepoStatus needs { std.sys.Env } {
+    RepoStatus {
+        open: false,
+        repo_path: "",
+        is_git_repo: false,
+        git_available: git_available,
+        error: error.clone(),
+        branch: empty_branch(),
+        files: [],
+        staged_count: 0,
+        unstaged_count: 0,
+        remotes: [],
+        default_remote: "origin",
+        remote_url: "",
+        remote_default_branch: "",
+        push: PushInfo { allowed: false, reason: "No repository is open.", remote: "", default_branch: "" },
+        pull: PullInfo { allowed: false, reason: "No repository is open." },
+        home: std.sys.home_dir() ?? "",
+        user: local_username(),
+    }
+}
+
+/// Push only on the remote's default branch; unknown blocks it.
+pub fn push_info(branch: BranchInfo, remote_default_branch: str) -> PushInfo {
+    let push = PushInfo { allowed: false, reason: "", remote: "", default_branch: remote_default_branch.clone() }
+    if branch.head.len() == 0 {
+        push.reason = if branch.unborn { "Create an initial commit before pushing." } else { "Detached HEAD: check out a branch to push." }
+    } else if remote_default_branch.len() == 0 {
+        push.reason = "The remote's default branch is not known yet. Fetch to resolve it."
+    } else if branch.head != remote_default_branch {
+        push.reason = "Push is enabled only on the default branch '$remote_default_branch'."
+    } else {
+        push.allowed = true
+    }
+    push
+}
+
+/// Turn a Git remote into a page a browser can open.
+pub fn web_url_for_remote(remote: str) -> str {
+    let raw = remote.trim()
+    if raw.len() == 0 { return "" }
+    let host: str = "".clone()
+    let pathname: str = "".clone()
+    let scheme: str = "https:".clone()
+    if raw.contains("://") {
+        let parts = raw.split("://")
+        if parts.len() < 2 { return "" }
+        let proto = std.text.ascii_lower_str(parts[0].clone())
+        let rest = parts[1].clone()
+        if proto == "file" { return "" }
+        if proto == "http" || proto == "https" {
+            scheme = "$proto:"
+        } else if proto == "ssh" || proto == "git" {
+            scheme = "https:"
+        } else {
+            return ""
+        }
+        let slash = rest.find("/") ?? rest.len()
+        host = rest[0..slash].clone()
+        if host.contains("@") {
+            let at = host.find("@") ?? 0
+            host = host[at + 1..host.len()].clone()
+        }
+        pathname = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "".clone() }
+    } else {
+        // SCP-like syntax: git@github.com:owner/repo.git
+        let colon = raw.find(":") ?? raw.len()
+        if colon >= raw.len() { return "" }
+        let host_part = raw[0..colon].clone()
+        if host_part.contains("@") {
+            let at = host_part.find("@") ?? 0
+            host_part = host_part[at + 1..host_part.len()].clone()
+        }
+        if host_part.len() == 1 { return "" }
+        if host_part.contains("/") { return "" }
+        host = host_part
+        let path_part = raw[colon + 1..raw.len()].clone()
+        pathname = if path_part.starts_with("/") { path_part } else {
+            let p = "/".clone()
+            p.push(path_part)
+            p
+        }
+    }
+    while pathname.ends_with("/") && pathname.len() > 1 {
+        pathname = pathname[0..pathname.len() - 1].clone()
+    }
+    if pathname.ends_with(".git") || pathname.ends_with(".GIT") {
+        pathname = pathname[0..pathname.len() - 4].clone()
+    }
+    while pathname.ends_with("/") && pathname.len() > 1 {
+        pathname = pathname[0..pathname.len() - 1].clone()
+    }
+    if pathname.len() == 0 || pathname == "/" { return "" }
+    "$scheme//$host$pathname"
+}
+
+priv fn status_reason(result: GitResult) -> str {
+    if result.truncated { return "The working tree has too many changes to display (status exceeded the output limit)." }
+    if result.timed_out { return "Reading the repository status timed out. Try refreshing." }
+    if result.missing_git { return "Git is not installed." }
+    if result.missing_folder { return "The folder no longer exists." }
+    classify_git_error(["status"], result.stderr, result.code)
+}
+
+priv fn read_remotes(mut state: RepoState, root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let listed = run_git(root, ["remote"], .{ read_only: true, timeout_ms: 5000, max_bytes: 64 * 1024 })
+    let remotes: Vec<str> = []
+    if listed.ok {
+        for line in listed.stdout.split("\n") {
+            let name = line.trim()
+            if name.len() > 0 { remotes.push(name.clone()) }
+        }
+    }
+    let found = ""
+    for name in remotes {
+        if name == "origin" { found = name.clone() }
+    }
+    if found.len() == 0 && remotes.len() > 0 { found = remotes[0].clone() }
+    state.remotes = remotes.clone()
+    state.default_remote = if found.len() == 0 { "origin" } else { found.clone() }
+    state.remote_default_branch = ""
+    state.remote_url = ""
+    state.remotes_cached = remotes.len() > 0
+    if found.len() == 0 { return }
+    let head_ref = "refs/remotes/$found/HEAD"
+    let head = run_git(root, ["symbolic-ref", "--short", head_ref], .{ read_only: true, timeout_ms: 5000, max_bytes: 4096 })
+    if head.ok && head.stdout.trim().len() > 0 {
+        let name = head.stdout.trim()
+        let slash = name.find("/") ?? name.len()
+        state.remote_default_branch = if slash < name.len() { name[slash + 1..name.len()].clone() } else { name.clone() }
+    }
+    let url = run_git(root, ["remote", "get-url", found.clone()], .{ read_only: true, timeout_ms: 5000, max_bytes: 4096 })
+    if url.ok { state.remote_url = web_url_for_remote(url.stdout) }
+}
+
+/// The status a refresh returns.
+pub fn status_of(mut state: RepoState) -> RepoStatus needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !is_git_available() { return no_repo(false, "Git is not installed.") }
+    if state.repo_path.len() == 0 { return no_repo(true, "") }
+
+    if state.toplevel.len() == 0 {
+        let top = run_git(state.repo_path, ["rev-parse", "--show-toplevel"], .{ read_only: true, timeout_ms: 5000, max_bytes: 4096 })
+        if !top.ok || top.stdout.trim().len() == 0 {
+            state.repo_path = ""
+            state.toplevel = ""
+            save_last_repository("")
+            let err = if top.ok { "Not a Git repository." } else { status_reason(top) }
+            return no_repo(true, err)
+        }
+        state.toplevel = top.stdout.trim()
+    }
+    let root = state.toplevel.clone()
+
+    let status = run_git(root, ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"], .{
+        read_only: true,
+        timeout_ms: 15000,
+        max_bytes: STATUS_CAP,
+    })
+    if !status.ok {
+        if status.missing_folder {
+            state.repo_path = ""
+            state.toplevel = ""
+            save_last_repository("")
+        }
+        return no_repo(!status.missing_git, status_reason(status))
+    }
+
+    if !state.remotes_cached || state.remotes.len() == 0 {
+        read_remotes(mut state, root)
+    }
+    let parsed = parse_status_bytes(status.stdout_bytes.view_of())
+    let remote = ""
+    for name in state.remotes {
+        if name == state.default_remote { remote = name.clone() }
+    }
+    let push = push_info(parsed.branch.clone(), state.remote_default_branch.clone())
+    push.remote = remote.clone()
+    if remote.len() == 0 {
+        push.allowed = false
+        push.reason = "No remote repository is configured."
+    }
+    let pull = PullInfo { allowed: false, reason: "" }
+    if parsed.branch.head.len() == 0 { pull.reason = "No branch is checked out." }
+    else if parsed.staged_count > 0 || parsed.unstaged_count > 0 { pull.reason = "Cannot pull while uncommitted changes exist." }
+    else if parsed.branch.upstream.len() == 0 { pull.reason = "This branch has no upstream configured." }
+    else { pull.allowed = true }
+
+    RepoStatus {
+        open: true,
+        repo_path: root,
+        is_git_repo: true,
+        git_available: true,
+        error: "",
+        branch: parsed.branch,
+        files: parsed.files,
+        staged_count: parsed.staged_count,
+        unstaged_count: parsed.unstaged_count,
+        remotes: state.remotes.clone(),
+        default_remote: state.default_remote.clone(),
+        remote_url: state.remote_url.clone(),
+        remote_default_branch: state.remote_default_branch.clone(),
+        push: push,
+        pull: pull,
+        home: std.sys.home_dir() ?? "",
+        user: local_username(),
+    }
+}
+
+pub fn open_repo(mut state: RepoState, path: str) -> RepoStatus needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    if path.trim().len() == 0 { fail Fail { message: "A repository path is required.", code: "no_path" } }
+    let top = run_git(path, ["rev-parse", "--show-toplevel"], .{ read_only: true, timeout_ms: 5000, max_bytes: 4096 })
+    if top.missing_folder { fail Fail { message: "That path does not exist.", code: "no_path" } }
+    if !top.ok || top.stdout.trim().len() == 0 { fail Fail { message: "Not a Git repository.", code: "not_repo" } }
+    state.repo_path = top.stdout.trim()
+    state.toplevel = state.repo_path.clone()
+    state.remotes_cached = false
+    save_last_repository(state.repo_path)
+    status_of(mut state)
+}
+
+pub fn close_repo(mut state: RepoState) -> RepoStatus needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    state.repo_path = ""
+    state.toplevel = ""
+    state.remotes_cached = false
+    save_last_repository("")
+    no_repo(is_git_available(), "")
+}
+
+priv fn both_paths(path: str, old_path: str) -> Vec<str> {
+    if old_path.len() > 0 && old_path != path { [old_path.clone(), path.clone()] } else { [path.clone()] }
+}
+
+pub fn stage_file(repo: str, path: str, old_path: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let args: Vec<str> = ["add", "-A", "--"]
+    for p in both_paths(path, old_path) { args.push(p.clone()) }
+    ensure_ok("Staging the file", ["add"], run_git(repo, args, .{ timeout_ms: 30000 }))?
+}
+
+pub fn stage_all(repo: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    ensure_ok("Staging the changes", ["add"], run_git(repo, ["add", "-A"], .{ timeout_ms: 30000 }))?
+}
+
+priv fn unstage_args(repo: str, paths: Vec<str>, recursive: bool) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let head = run_git(repo, ["rev-parse", "--verify", "--quiet", "HEAD"], .{ read_only: true, timeout_ms: 5000, max_bytes: 4096 })
+    let args: Vec<str> = []
+    if head.ok {
+        args.push("restore")
+        args.push("--staged")
+        args.push("--")
+    } else {
+        args.push("rm")
+        args.push("--cached")
+        args.push("--force")
+        args.push("--quiet")
+        if recursive { args.push("-r") }
+        args.push("--")
+    }
+    for p in paths { args.push(p.clone()) }
+    args
+}
+
+pub fn unstage_file(repo: str, path: str, old_path: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let args = unstage_args(repo, both_paths(path, old_path), false)
+    ensure_ok("Unstaging the file", ["restore"], run_git(repo, args, .{ timeout_ms: 30000 }))?
+}
+
+pub fn unstage_all(repo: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let args = unstage_args(repo, ["."], true)
+    ensure_ok("Unstaging the changes", ["restore"], run_git(repo, args, .{ timeout_ms: 30000 }))?
+}
+
+/// Throw away work-tree changes for one path. Untracked files are removed.
+pub fn discard_file(repo: str, file: FileChange) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    if file.kind is .Untracked {
+        ensure_ok("Discarding the file", ["clean"], run_git(repo, ["clean", "-f", "--", file.path.clone()], .{ timeout_ms: 30000 }))?
+        return
+    }
+    let args: Vec<str> = ["restore", "--worktree", "--"]
+    for p in both_paths(file.path, file.old_path) { args.push(p.clone()) }
+    ensure_ok("Discarding the file", ["restore"], run_git(repo, args, .{ timeout_ms: 30000 }))?
+}
+
+pub fn commit_message(repo: str, message: str, amend: bool) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let text = message.trim()
+    if text.len() == 0 { fail Fail { message: "Commit message cannot be empty.", code: "empty_message" } }
+    let args: Vec<str> = ["commit"]
+    if amend { args.push("--amend") }
+    args.push("-F")
+    args.push("-")
+    let result = run_git(repo, args, .{ timeout_ms: 30000, stdin: text, has_stdin: true })
+    let both = result.stdout.clone()
+    both.push("\n")
+    both.push(result.stderr)
+    let low = std.text.ascii_lower_str(both)
+    if !result.ok && (low.contains("nothing to commit") || low.contains("nothing added to commit") || low.contains("no changes added to commit") || low.contains("nothing staged")) {
+        fail Fail { message: "No changes are staged to commit.", code: "nothing_staged" }
+    }
+    ensure_ok("Committing", ["commit"], result)?
+}
+
+priv fn refresh_remote_head(repo: str, remote: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if run_git(repo, ["remote", "set-head", remote.clone(), "--auto"], .{ timeout_ms: 10000 }).ok { return }
+    let listed = run_git(repo, ["ls-remote", remote.clone()], .{ timeout_ms: 10000, max_bytes: 64 * 1024 })
+    if !listed.ok || listed.stdout.trim().len() > 0 { return }
+    let head = run_git(repo, ["symbolic-ref", "--short", "HEAD"], .{ read_only: true, timeout_ms: 5000, max_bytes: 4096 })
+    let branch = head.stdout.trim()
+    if !head.ok || branch.len() == 0 { return }
+    let dst = "refs/remotes/$remote/HEAD"
+    let src = "refs/remotes/$remote/$branch"
+    let _ = run_git(repo, ["symbolic-ref", dst, src], .{ timeout_ms: 5000 })
+}
+
+pub fn fetch_remote(mut state: RepoState) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    if state.remotes.len() == 0 { fail Fail { message: "No remote repository is configured.", code: "no_remote" } }
+    let remote = state.default_remote.clone()
+    ensure_ok("Fetching", ["fetch"], run_git(state.toplevel, ["fetch", "--prune", remote.clone()], .{ timeout_ms: 180000 }))?
+    refresh_remote_head(state.toplevel, remote)
+    state.remotes_cached = false
+}
+
+pub fn pull_remote(mut state: RepoState, current: RepoStatus) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    if !current.pull.allowed {
+        let reason = if current.pull.reason.len() == 0 { "Pull is not allowed right now." } else { current.pull.reason.clone() }
+        fail Fail { message: reason, code: "pull_blocked" }
+    }
+    let result = run_git(state.toplevel, ["pull", "--ff-only"], .{ timeout_ms: 180000 })
+    let low = std.text.ascii_lower_str(result.stderr)
+    if !result.ok && (low.contains("not possible to fast-forward") || low.contains("non-fast-forward") || low.contains("rejected") || low.contains("diverg") || low.contains("fetch first")) {
+        fail Fail { message: "Pull rejected: your branch has diverged from the remote.", code: "git_error" }
+    }
+    ensure_ok("Pulling changes", ["pull"], result)?
+    refresh_remote_head(state.toplevel, current.default_remote)
+    state.remotes_cached = false
+}
+
+pub fn push_branch(mut state: RepoState, current: RepoStatus) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    if !current.push.allowed {
+        let reason = if current.push.reason.len() == 0 { "Push is not allowed right now." } else { current.push.reason.clone() }
+        fail Fail { message: reason, code: "push_blocked" }
+    }
+    if current.branch.head.len() == 0 { fail Fail { message: "No branch is checked out.", code: "no_branch" } }
+    let upstream = run_git(state.toplevel, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], .{ read_only: true, timeout_ms: 5000, max_bytes: 4096 })
+    let args: Vec<str> = []
+    if upstream.ok && upstream.stdout.trim().len() > 0 {
+        args.push("push")
+        args.push(current.default_remote.clone())
+        args.push(current.branch.head.clone())
+    } else {
+        args.push("push")
+        args.push("-u")
+        args.push(current.default_remote.clone())
+        args.push(current.branch.head.clone())
+    }
+    ensure_ok("Pushing commits", args, run_git(state.toplevel, args, .{ timeout_ms: 180000 }))?
+}
+
+priv fn url_ok(url: str) -> bool {
+    if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("ssh://") || url.starts_with("git://") || url.starts_with("git@") || url.starts_with("file://") { return true }
+    if url.ends_with(".git") { return true }
+    false
+}
+
+pub fn clone_repo(mut state: RepoState, url: str, destination: str) -> RepoStatus needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let u = url.trim()
+    let dest = destination.trim()
+    if u.len() == 0 { fail Fail { message: "A repository URL is required.", code: "no_url" } }
+    if dest.len() == 0 { fail Fail { message: "A destination directory is required.", code: "no_dest" } }
+    if !url_ok(u) && !(std.sys.Fs.exists(u) ?? false) { fail Fail { message: "Unsupported repository URL.", code: "bad_url" } }
+    if std.sys.Fs.exists(dest) ?? false { fail Fail { message: "Destination directory already exists.", code: "dest_exists" } }
+    let cwd = "."
+    ensure_ok("Cloning the repository", ["clone"], run_git(cwd, ["clone", "--progress", "--", u.clone(), dest.clone()], .{ timeout_ms: 300000 }))?
+    open_repo(mut state, dest)?
+}
+
+pub fn list_folders(path: str) -> Vec<FsEntry> needs { std.sys.Fs } fails { Fail } {
+    let entries = match try std.sys.Fs.list(path) {
+        .Ok(v) => v,
+        .Err(_) => fail Fail { message: "Could not read the directory.", code: "read_error" },
+    }
+    let out: Vec<FsEntry> = []
+    for entry in entries {
+        if entry.kind is .Dir {
+            out.push(FsEntry { name: entry.name.clone(), path: std.path.join(path, entry.name), is_directory: true })
+        }
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+pub fn list_branches(repo: str) -> Vec<BranchEntry> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let listed = run_git(repo, ["branch", "--list", "--no-color"], .{ read_only: true, timeout_ms: 5000, max_bytes: 1024 * 1024 })
+    let out: Vec<BranchEntry> = []
+    if !listed.ok { return out }
+    for line in listed.stdout.split("\n") {
+        if line.trim().len() == 0 { continue }
+        let current = line.starts_with("*")
+        let name = line[2..line.len()].trim()
+        if name.len() == 0 { continue }
+        out.push(BranchEntry { name: name, current: current, remote: false })
+    }
+    out
+}
+
+pub fn switch_branch(repo: str, name: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    if name.trim().len() == 0 { fail Fail { message: "A branch name is required.", code: "no_branch" } }
+    ensure_ok("Switching branch", ["switch"], run_git(repo, ["switch", name.trim().clone()], .{ timeout_ms: 30000 }))?
+}
+
+pub fn create_branch(repo: str, name: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    if name.trim().len() == 0 { fail Fail { message: "A branch name is required.", code: "no_branch" } }
+    ensure_ok("Creating the branch", ["switch"], run_git(repo, ["switch", "-c", name.trim().clone()], .{ timeout_ms: 30000 }))?
+}
+
+pub fn list_history(repo: str) -> Vec<HistoryEntry> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let logged = run_git(repo, ["log", "--date=short", "--pretty=format:%h%x09%an%x09%ad%x09%s", "-n", "80"], .{
+        read_only: true,
+        timeout_ms: 15000,
+        max_bytes: 1024 * 1024,
+    })
+    let out: Vec<HistoryEntry> = []
+    if !logged.ok { return out }
+    for line in logged.stdout.split("\n") {
+        if line.len() == 0 { continue }
+        let cols = line.split("\t")
+        if cols.len() < 4 { continue }
+        out.push(HistoryEntry {
+            hash: cols[0].clone(),
+            short: cols[0].clone(),
+            author: cols[1].clone(),
+            when: cols[2].clone(),
+            subject: cols[3].clone(),
+            graph: "*",
+        })
+    }
+    out
+}
+
+pub fn list_stashes(repo: str) -> Vec<StashEntry> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let listed = run_git(repo, ["stash", "list"], .{ read_only: true, timeout_ms: 10000, max_bytes: 256 * 1024 })
+    let out: Vec<StashEntry> = []
+    if !listed.ok { return out }
+    let index: u64 = 0
+    for line in listed.stdout.split("\n") {
+        if line.trim().len() == 0 { continue }
+        out.push(StashEntry { index: index, name: "stash@{$index}", subject: line.clone() })
+        index += 1
+    }
+    out
+}
+
+pub fn stash_push(repo: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    ensure_ok("Stashing", ["stash"], run_git(repo, ["stash", "push", "-u", "-m", "Git Client stash"], .{ timeout_ms: 30000 }))?
+}
+
+pub fn stash_pop(repo: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    ensure_ok("Applying the stash", ["stash"], run_git(repo, ["stash", "pop"], .{ timeout_ms: 30000 }))?
+}
+
+pub fn changes_of(repo: str, path: str) -> Vec<FileChange> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let result = run_git(repo, ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--", path.clone()], .{
+        read_only: true,
+        timeout_ms: 15000,
+        max_bytes: 1024 * 1024,
+    })
+    if result.ok { parse_status_bytes(result.stdout_bytes.view_of()).files } else { [] }
+}

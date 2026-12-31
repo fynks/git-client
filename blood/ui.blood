@@ -1,0 +1,852 @@
+/// Terminal workbench: staged and unstaged groups, diffs, commit, remotes,
+/// branches, stash, history, a command palette, and a status bar.
+namespace git_client
+
+pub enum Msg {
+    Nop
+    Refresh
+    OpenPrompt
+    ClonePrompt
+    Fetch
+    Pull
+    Push
+    StageAll
+    UnstageAll
+    Commit
+    Amend
+    ToggleTheme
+    ToggleHistory
+    ToggleStash
+    Palette
+    Help
+    Quit
+    Select { index: u64 }
+    ToggleFile { index: u64 }
+    DiscardAsk
+    ConfirmYes
+    ConfirmNo
+    CloseDialog
+    FolderUp
+    FolderEnter { index: u64 }
+    FolderSelect
+    BranchPick { index: u64 }
+    BranchCreate
+    StashPush
+    StashPop
+    PalettePick { index: u64 }
+    DoClone
+}
+
+@derive(Copy, Eq)
+pub enum Dialog {
+    None
+    Open
+    Clone
+    Branches
+    ConfirmDiscard
+    Help
+    Palette
+}
+
+pub struct App {
+    pub state: RepoState
+    pub status: RepoStatus
+    pub selected: u64
+    pub diff: DiffResult
+    pub diff_rows: Vec<DiffRow>
+    pub diff_loaded: bool
+    pub busy: str
+    pub toast: str
+    pub toast_error: bool
+    pub dialog: Dialog
+    pub theme_light: bool
+    pub show_history: bool
+    pub show_stash: bool
+    pub history: Vec<HistoryEntry>
+    pub stashes: Vec<StashEntry>
+    pub branches: Vec<BranchEntry>
+    pub folders: Vec<FsEntry>
+    pub folder_path: str
+    pub commit: tui.TextInputState
+    pub open_path: tui.TextInputState
+    pub clone_url: tui.TextInputState
+    pub clone_dest: tui.TextInputState
+    pub branch_name: tui.TextInputState
+    pub palette_query: tui.TextInputState
+    pub palette_hits: Vec<u64>
+    pub focus_commit: bool
+    pub error: str
+}
+
+fn blank_diff() -> DiffResult {
+    DiffResult {
+        path: "",
+        staged: false,
+        kind: .Modified,
+        is_binary: false,
+        truncated: false,
+        too_large: false,
+        added: 0,
+        removed: 0,
+        diff: "",
+        truncated_note: "",
+    }
+}
+
+pub fn new_app() -> App needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let last = read_last_repository()
+    let state = create_repo_state(last)
+    let status = status_of(mut state)
+    App {
+        state: state,
+        status: status,
+        selected: 0,
+        diff: blank_diff(),
+        diff_rows: [],
+        diff_loaded: false,
+        busy: "",
+        toast: "",
+        toast_error: false,
+        dialog: .None,
+        theme_light: false,
+        show_history: false,
+        show_stash: false,
+        history: [],
+        stashes: [],
+        branches: [],
+        folders: [],
+        folder_path: "",
+        commit: tui.TextInputState.multiline(),
+        open_path: tui.TextInputState.single_line(),
+        clone_url: tui.TextInputState.single_line(),
+        clone_dest: tui.TextInputState.single_line(),
+        branch_name: tui.TextInputState.single_line(),
+        palette_query: tui.TextInputState.single_line(),
+        palette_hits: [],
+        focus_commit: false,
+        error: "",
+    }
+}
+
+fn commands() -> Vec<tui.CommandSpec> {
+    [
+        tui.CommandSpec { id: 1, title: "Refresh", hint: "Reload status", shortcut: "r", group: "View" },
+        tui.CommandSpec { id: 2, title: "Open repository", hint: "Choose a folder", shortcut: "o", group: "Repository" },
+        tui.CommandSpec { id: 3, title: "Clone repository", hint: "Copy a remote", shortcut: "c", group: "Repository" },
+        tui.CommandSpec { id: 4, title: "Fetch", hint: "Update remote-tracking refs", shortcut: "f", group: "Remote" },
+        tui.CommandSpec { id: 5, title: "Pull", hint: "Fast-forward only", shortcut: "p", group: "Remote" },
+        tui.CommandSpec { id: 6, title: "Push", hint: "Default branch only", shortcut: "P", group: "Remote" },
+        tui.CommandSpec { id: 7, title: "Stage all", hint: "Stage every change", shortcut: "S", group: "Changes" },
+        tui.CommandSpec { id: 8, title: "Unstage all", hint: "Unstage every change", shortcut: "U", group: "Changes" },
+        tui.CommandSpec { id: 9, title: "Commit", hint: "Commit staged changes", shortcut: "Ctrl+Enter", group: "Changes" },
+        tui.CommandSpec { id: 10, title: "Amend", hint: "Amend the last commit", shortcut: "a", group: "Changes" },
+        tui.CommandSpec { id: 11, title: "Discard selected", hint: "Throw away the selected change", shortcut: "d", group: "Changes" },
+        tui.CommandSpec { id: 12, title: "Branches", hint: "Switch or create a branch", shortcut: "b", group: "Repository" },
+        tui.CommandSpec { id: 13, title: "History", hint: "Show recent commits", shortcut: "h", group: "View" },
+        tui.CommandSpec { id: 14, title: "Stash", hint: "Show the stash", shortcut: "z", group: "View" },
+        tui.CommandSpec { id: 15, title: "Toggle theme", hint: "Light or dark", shortcut: "t", group: "View" },
+        tui.CommandSpec { id: 16, title: "Help", hint: "Keyboard shortcuts", shortcut: "?", group: "View" },
+        tui.CommandSpec { id: 17, title: "Quit", hint: "Leave Git Client", shortcut: "q", group: "View" },
+    ]
+}
+
+fn refresh_palette(mut app: App) {
+    app.palette_hits.clear()
+    tui.filter_commands(commands(), app.palette_query.text(), mut app.palette_hits)
+}
+
+fn note(mut app: App, error: bool, message: str) {
+    app.toast = message.clone()
+    app.toast_error = error
+}
+
+fn load_diff(mut app: App) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    app.diff_loaded = false
+    app.diff_rows.clear()
+    if !app.status.open || app.status.files.len() == 0 {
+        app.diff = blank_diff()
+        return
+    }
+    if app.selected >= app.status.files.len() { app.selected = app.status.files.len() - 1 }
+    let file = app.status.files[app.selected].clone()
+    let loaded = try diff_of(app.status.repo_path, file.path, file.section is .Staged, file.kind)
+    match loaded {
+        .Ok(d) => {
+            app.diff = d
+            app.diff_rows = parse_diff(app.diff.diff)
+            app.diff_loaded = true
+        },
+        .Err(e) => {
+            app.diff = blank_diff()
+            note(mut app, true, e.message)
+        },
+    }
+}
+
+fn reload(mut app: App) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    app.status = status_of(mut app.state)
+    if app.status.open {
+        if app.show_history { app.history = list_history(app.status.repo_path) }
+        if app.show_stash { app.stashes = list_stashes(app.status.repo_path) }
+        load_diff(mut app)
+    } else {
+        app.diff = blank_diff()
+        app.diff_rows.clear()
+        app.diff_loaded = false
+    }
+}
+
+fn run_op(mut app: App, label: str, ok_msg: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    app.busy = label.clone()
+    reload(mut app)
+    app.busy = ""
+    if ok_msg.len() > 0 { note(mut app, false, ok_msg) }
+}
+
+fn selected_file(app: App) -> Option<FileChange> {
+    if !app.status.open || app.selected >= app.status.files.len() { return .None }
+    .Some(app.status.files[app.selected].clone())
+}
+
+pub fn update(mut app: App, move msg: Msg) -> tui.Action needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match move msg {
+        .Nop => .None,
+        .Quit => .Quit,
+        .Refresh => {
+            reload(mut app)
+            .Redraw
+        },
+        .ToggleTheme => {
+            app.theme_light = !app.theme_light
+            .Redraw
+        },
+        .Help => {
+            app.dialog = .Help
+            .Redraw
+        },
+        .Palette => {
+            app.dialog = .Palette
+            app.palette_query.clear()
+            refresh_palette(mut app)
+            .Redraw
+        },
+        .CloseDialog => {
+            app.dialog = .None
+            .Redraw
+        },
+        .OpenPrompt => {
+            app.dialog = .Open
+            let start = if app.status.repo_path.len() > 0 { app.status.repo_path.clone() } else { app.status.home.clone() }
+            app.folder_path = start
+            app.open_path.set_text(app.folder_path.clone())
+            app.folders = list_folders(app.folder_path) ?? []
+            .Redraw
+        },
+        .ClonePrompt => {
+            app.dialog = .Clone
+            let parent = if app.status.repo_path.len() > 0 { dirname(app.status.repo_path) } else { app.status.home.clone() }
+            app.clone_dest.set_text(parent)
+            .Redraw
+        },
+        .FolderUp => {
+            app.folder_path = dirname(app.folder_path)
+            app.folders = list_folders(app.folder_path) ?? []
+            .Redraw
+        },
+        .FolderEnter { index } => {
+            if index < app.folders.len() {
+                app.folder_path = app.folders[index].path.clone()
+                app.folders = list_folders(app.folder_path) ?? []
+            }
+            .Redraw
+        },
+        .FolderSelect => {
+            let path = app.open_path.text().trim()
+            let chosen = if path.len() == 0 { app.folder_path.clone() } else { path }
+            let opened = try open_repo(mut app.state, chosen)
+            match opened {
+                .Ok(st) => {
+                    app.status = st
+                    app.dialog = .None
+                    app.selected = 0
+                    load_diff(mut app)
+                    note(mut app, false, "Repository opened.")
+                },
+                .Err(e) => note(mut app, true, e.message),
+            }
+            .Redraw
+        },
+        .Select { index } => {
+            app.selected = index
+            load_diff(mut app)
+            .Redraw
+        },
+        .ToggleFile { index } => {
+            if index < app.status.files.len() {
+                let file = app.status.files[index].clone()
+                let done = if file.section is .Staged {
+                    try unstage_file(app.status.repo_path, file.path, file.old_path)
+                } else {
+                    try stage_file(app.status.repo_path, file.path, file.old_path)
+                }
+                match done {
+                    .Ok(_) => {
+                        reload(mut app)
+                        note(mut app, false, if file.section is .Staged { "Unstaged ${file.path}" } else { "Staged ${file.path}" })
+                    },
+                    .Err(e) => note(mut app, true, e.message),
+                }
+            }
+            .Redraw
+        },
+        .StageAll => {
+            match try stage_all(app.status.repo_path) {
+                .Ok(_) => { reload(mut app); note(mut app, false, "Staged all changes.") },
+                .Err(e) => note(mut app, true, e.message),
+            }
+            .Redraw
+        },
+        .UnstageAll => {
+            match try unstage_all(app.status.repo_path) {
+                .Ok(_) => { reload(mut app); note(mut app, false, "Unstaged all changes.") },
+                .Err(e) => note(mut app, true, e.message),
+            }
+            .Redraw
+        },
+        .Commit => {
+            match try commit_message(app.status.repo_path, app.commit.text(), false) {
+                .Ok(_) => {
+                    app.commit.clear()
+                    reload(mut app)
+                    note(mut app, false, "Committed.")
+                },
+                .Err(e) => note(mut app, true, e.message),
+            }
+            .Redraw
+        },
+        .Amend => {
+            match try commit_message(app.status.repo_path, app.commit.text(), true) {
+                .Ok(_) => {
+                    app.commit.clear()
+                    reload(mut app)
+                    note(mut app, false, "Amended.")
+                },
+                .Err(e) => note(mut app, true, e.message),
+            }
+            .Redraw
+        },
+        .DiscardAsk => {
+            if selected_file(app) is .Some(_) { app.dialog = .ConfirmDiscard }
+            .Redraw
+        },
+        .ConfirmYes => {
+            if selected_file(app) is .Some(file) {
+                match try discard_file(app.status.repo_path, file) {
+                    .Ok(_) => { reload(mut app); note(mut app, false, "Discarded.") },
+                    .Err(e) => note(mut app, true, e.message),
+                }
+            }
+            app.dialog = .None
+            .Redraw
+        },
+        .ConfirmNo => {
+            app.dialog = .None
+            .Redraw
+        },
+        .Fetch => {
+            match try fetch_remote(mut app.state) {
+                .Ok(_) => { reload(mut app); note(mut app, false, "Fetched.") },
+                .Err(e) => note(mut app, true, e.message),
+            }
+            .Redraw
+        },
+        .Pull => {
+            match try pull_remote(mut app.state, app.status) {
+                .Ok(_) => { reload(mut app); note(mut app, false, "Pulled.") },
+                .Err(e) => note(mut app, true, e.message),
+            }
+            .Redraw
+        },
+        .Push => {
+            match try push_branch(mut app.state, app.status) {
+                .Ok(_) => { reload(mut app); note(mut app, false, "Pushed.") },
+                .Err(e) => note(mut app, true, e.message),
+            }
+            .Redraw
+        },
+        .ToggleHistory => {
+            app.show_history = !app.show_history
+            if app.show_history && app.status.open { app.history = list_history(app.status.repo_path) }
+            .Redraw
+        },
+        .ToggleStash => {
+            app.show_stash = !app.show_stash
+            if app.show_stash && app.status.open { app.stashes = list_stashes(app.status.repo_path) }
+            .Redraw
+        },
+        .StashPush => {
+            match try stash_push(app.status.repo_path) {
+                .Ok(_) => { reload(mut app); note(mut app, false, "Stashed.") },
+                .Err(e) => note(mut app, true, e.message),
+            }
+            .Redraw
+        },
+        .StashPop => {
+            match try stash_pop(app.status.repo_path) {
+                .Ok(_) => { reload(mut app); note(mut app, false, "Stash applied.") },
+                .Err(e) => note(mut app, true, e.message),
+            }
+            .Redraw
+        },
+        .BranchPick { index } => {
+            if index < app.branches.len() {
+                match try switch_branch(app.status.repo_path, app.branches[index].name) {
+                    .Ok(_) => { app.dialog = .None; reload(mut app); note(mut app, false, "Switched branch.") },
+                    .Err(e) => note(mut app, true, e.message),
+                }
+            }
+            .Redraw
+        },
+        .BranchCreate => {
+            match try create_branch(app.status.repo_path, app.branch_name.text()) {
+                .Ok(_) => { app.dialog = .None; reload(mut app); note(mut app, false, "Branch created.") },
+                .Err(e) => note(mut app, true, e.message),
+            }
+            .Redraw
+        },
+        .DoClone => {
+            match try clone_repo(mut app.state, app.clone_url.text(), app.clone_dest.text()) {
+                .Ok(st) => {
+                    app.status = st
+                    app.dialog = .None
+                    app.selected = 0
+                    load_diff(mut app)
+                    note(mut app, false, "Repository cloned.")
+                },
+                .Err(e) => note(mut app, true, e.message),
+            }
+            .Redraw
+        },
+        .PalettePick { index } => {
+            if index < app.palette_hits.len() {
+                let hit = app.palette_hits[index]
+                let cmds = commands()
+                if hit < cmds.len() {
+                    let id = cmds[hit].id
+                    app.dialog = .None
+                    return match id {
+                        1 => update(mut app, .Refresh),
+                        2 => update(mut app, .OpenPrompt),
+                        3 => update(mut app, .ClonePrompt),
+                        4 => update(mut app, .Fetch),
+                        5 => update(mut app, .Pull),
+                        6 => update(mut app, .Push),
+                        7 => update(mut app, .StageAll),
+                        8 => update(mut app, .UnstageAll),
+                        9 => update(mut app, .Commit),
+                        10 => update(mut app, .Amend),
+                        11 => update(mut app, .DiscardAsk),
+                        12 => {
+                            app.dialog = .Branches
+                            app.branches = list_branches(app.status.repo_path)
+                            .Redraw
+                        },
+                        13 => update(mut app, .ToggleHistory),
+                        14 => update(mut app, .ToggleStash),
+                        15 => update(mut app, .ToggleTheme),
+                        16 => update(mut app, .Help),
+                        17 => .Quit,
+                        _ => .Redraw,
+                    }
+                }
+            }
+            .Redraw
+        },
+    }
+}
+
+fn key_char(ev: terminal.Event) -> u32 {
+    match ev {
+        .Key { code, .. } => code,
+        _ => 0,
+    }
+}
+
+pub fn on_key(mut app: App, ev: terminal.Event) -> tui.Action needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if app.dialog is .Palette {
+        if tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), ev) { return update(mut app, .CloseDialog) }
+        if ev is .Key { code, mods, kind, .. } {
+            let action = app.palette_query.handle_key(.{ code: code, mods: mods, kind: kind })
+            if action is .Submit {
+                return update(mut app, .PalettePick { index: 0 })
+            }
+            refresh_palette(mut app)
+            return .Redraw
+        }
+        return .None
+    }
+    if app.dialog is .Open {
+        if tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), ev) { return update(mut app, .CloseDialog) }
+        if ev is .Key { code, mods, kind, .. } {
+            let action = app.open_path.handle_key(.{ code: code, mods: mods, kind: kind })
+            if action is .Submit { return update(mut app, .FolderSelect) }
+            return .Redraw
+        }
+        return .None
+    }
+    if app.dialog is .Clone {
+        if tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), ev) { return update(mut app, .CloseDialog) }
+        return .None
+    }
+    if !(app.dialog is .None) {
+        if tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), ev) { return update(mut app, .CloseDialog) }
+        return .None
+    }
+    if app.focus_commit {
+        if tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), ev) {
+            app.focus_commit = false
+            return .Redraw
+        }
+        if ev is .Key { code, mods, kind, .. } {
+            if code == terminal.KEY_ENTER && (mods & terminal.MOD_CTRL) != 0 {
+                return update(mut app, .Commit)
+            }
+            let _ = app.commit.handle_key(.{ code: code, mods: mods, kind: kind })
+            return .Redraw
+        }
+        return .None
+    }
+    if tui.matches_chord(tui.chord('q', 0), ev) { return .Quit }
+    if tui.matches_chord(tui.chord('r', 0), ev) { return update(mut app, .Refresh) }
+    if tui.matches_chord(tui.chord('o', 0), ev) { return update(mut app, .OpenPrompt) }
+    if tui.matches_chord(tui.chord('c', 0), ev) { return update(mut app, .ClonePrompt) }
+    if tui.matches_chord(tui.chord('f', 0), ev) { return update(mut app, .Fetch) }
+    if tui.matches_chord(tui.chord('p', 0), ev) { return update(mut app, .Pull) }
+    if tui.matches_chord(tui.chord('P', 0), ev) { return update(mut app, .Push) }
+    if tui.matches_chord(tui.chord('S', 0), ev) { return update(mut app, .StageAll) }
+    if tui.matches_chord(tui.chord('U', 0), ev) { return update(mut app, .UnstageAll) }
+    if tui.matches_chord(tui.chord('a', 0), ev) { return update(mut app, .Amend) }
+    if tui.matches_chord(tui.chord('d', 0), ev) { return update(mut app, .DiscardAsk) }
+    if tui.matches_chord(tui.chord('h', 0), ev) { return update(mut app, .ToggleHistory) }
+    if tui.matches_chord(tui.chord('z', 0), ev) { return update(mut app, .ToggleStash) }
+    if tui.matches_chord(tui.chord('t', 0), ev) { return update(mut app, .ToggleTheme) }
+    if tui.matches_chord(tui.chord('?', 0), ev) { return update(mut app, .Help) }
+    if tui.matches_chord(tui.chord('b', 0), ev) {
+        app.dialog = .Branches
+        if app.status.open { app.branches = list_branches(app.status.repo_path) }
+        return .Redraw
+    }
+    if tui.matches_chord(tui.chord('p', terminal.MOD_CTRL), ev) { return update(mut app, .Palette) }
+    if tui.matches_chord(tui.chord('m', 0), ev) {
+        app.focus_commit = true
+        return .Redraw
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_DOWN, 0), ev) || tui.matches_chord(tui.chord('j', 0), ev) {
+        if app.status.files.len() > 0 && app.selected + 1 < app.status.files.len() {
+            return update(mut app, .Select { index: app.selected + 1 })
+        }
+        return .None
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_UP, 0), ev) || tui.matches_chord(tui.chord('k', 0), ev) {
+        if app.selected > 0 { return update(mut app, .Select { index: app.selected - 1 }) }
+        return .None
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_ENTER, 0), ev) || tui.matches_chord(tui.chord(' ', 0), ev) {
+        return update(mut app, .ToggleFile { index: app.selected })
+    }
+    let _ = key_char(ev)
+    .None
+}
+
+fn kind_style(kind: ChangeKind) -> tui.Style {
+    match kind {
+        .Added | .Copied | .Untracked => tui.Style { foreground: ui.tokens.PackedColor.rgb(78, 194, 119), bold: true },
+        .Deleted => tui.Style { foreground: ui.tokens.PackedColor.rgb(240, 109, 109), bold: true },
+        .Renamed => tui.Style { foreground: ui.tokens.PackedColor.rgb(181, 141, 240), bold: true },
+        .Unmerged => tui.Style { foreground: ui.tokens.PackedColor.rgb(224, 164, 91), bold: true },
+        .Modified | .Typechange => tui.Style { foreground: ui.tokens.PackedColor.rgb(76, 141, 255), bold: true },
+    }
+}
+
+fn draw_file(mut v: tui.View<Msg>, file: FileChange, index: u64, selected: bool) {
+    let key = "file-$index"
+    v.row_keyed(key, tui.Box { width: .Fill, selected: selected, focusable: true, gap: 1 }) { mut v =>
+        v.badge(kind_letter(file.kind))
+        v.text_untrusted(file.path, .{ width: .Fill, cut: .Right })
+        let action = if file.section is .Staged { "Unstage" } else { "Stage" }
+        v.button("tog-$index", action, .ToggleFile { index: index })
+    }
+    v.on_click(.Select { index: index })
+}
+
+fn draw_changes(mut app: App, mut v: tui.View<Msg>) {
+    tui.kit.panel(mut v, "changes", "Source Control", tui.Box { width: .Fixed { cells: 36 }, height: .Fill, border: .Single }) { mut v =>
+        v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
+            v.text("Staged Changes", .{ bold: true })
+            v.spacer(.Fill, .Hug)
+            v.text("${app.status.staged_count}", .{ dim: true })
+            v.button("unstage-all", "−", .UnstageAll, .{ disabled: app.status.staged_count == 0 })
+        }
+        let any_staged = false
+        for i in 0..app.status.files.len() {
+            let file = app.status.files[i].clone()
+            if file.section is .Staged {
+                any_staged = true
+                draw_file(mut v, file, i, app.selected == i)
+            }
+        }
+        if !any_staged { v.text("No staged changes.", .{ dim: true }) }
+
+        v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
+            v.text("Changes", .{ bold: true })
+            v.spacer(.Fill, .Hug)
+            v.text("${app.status.unstaged_count}", .{ dim: true })
+            v.button("stage-all", "+", .StageAll, .{ disabled: app.status.unstaged_count == 0 })
+        }
+        let any_unstaged = false
+        for i in 0..app.status.files.len() {
+            let file = app.status.files[i].clone()
+            if file.section is .Unstaged {
+                any_unstaged = true
+                draw_file(mut v, file, i, app.selected == i)
+            }
+        }
+        if !any_unstaged { v.text("Working tree clean.", .{ dim: true }) }
+
+        v.text("Commit message", .{ dim: true })
+        tui.text_input(mut v, "commit", mut app.commit, "Commit message: what changed and why", .{ width: .Fill, height: .Fixed { cells: 4 }, border: .Single })
+        v.row(tui.Box { gap: 1 }) { mut v =>
+            v.button("commit", "Commit", .Commit, .{ emphasis: .Primary, disabled: app.status.staged_count == 0 })
+            v.button("amend", "Amend", .Amend)
+        }
+    }
+}
+
+fn draw_diff(app: App, mut v: tui.View<Msg>) {
+    tui.kit.panel(mut v, "diff", "Diff", tui.Box { width: .Fill, height: .Fill, border: .Single }) { mut v =>
+        if !app.status.open {
+            v.text("Open a repository to review changes.", .{ dim: true })
+            return
+        }
+        if app.status.files.len() == 0 {
+            v.text("Working tree is clean", .{ bold: true })
+            v.text("There are no staged or unstaged changes in this repository.", .{ dim: true })
+            return
+        }
+        if app.selected >= app.status.files.len() {
+            v.text("Select a file to view its changes.", .{ dim: true })
+            return
+        }
+        let file = app.status.files[app.selected].clone()
+        let header = if file.old_path.len() > 0 && file.kind is .Renamed { "${file.old_path} → ${file.path}" } else { file.path.clone() }
+        v.text_untrusted(header, .{ bold: true })
+        v.row(tui.Box { gap: 1 }) { mut v =>
+            v.badge(kind_name(file.kind))
+            v.text(if file.section is .Staged { "Staged" } else { "Unstaged" }, .{ dim: true })
+            v.text("+${app.diff.added}", .{ foreground: ui.tokens.PackedColor.rgb(78, 194, 119) })
+            v.text("−${app.diff.removed}", .{ foreground: ui.tokens.PackedColor.rgb(240, 109, 109) })
+        }
+        if app.diff.is_binary {
+            v.text("Binary file changed; diff preview is not available.", .{ dim: true })
+            return
+        }
+        if app.diff.truncated || app.diff.too_large {
+            v.text_untrusted(app.diff.truncated_note, .{ foreground: ui.tokens.PackedColor.rgb(224, 164, 91) })
+        }
+        if !app.diff_loaded {
+            v.text("Loading diff…", .{ dim: true })
+            return
+        }
+        v.scroll("diff-body", tui.Scroll { width: .Fill, height: .Fill }) { mut v =>
+            let shown: u64 = 0
+            for row in app.diff_rows {
+                if shown >= 400 { break }
+                let style = match row.kind {
+                    .Add => tui.Style { foreground: ui.tokens.PackedColor.rgb(78, 194, 119) },
+                    .Del => tui.Style { foreground: ui.tokens.PackedColor.rgb(240, 109, 109) },
+                    .Hunk => tui.Style { foreground: ui.tokens.PackedColor.rgb(76, 141, 255), dim: true },
+                    .Header => tui.Style { dim: true },
+                    .Context => tui.Style {},
+                }
+                v.text_untrusted(row.text, .{ foreground: style.foreground, dim: style.dim, width: .Fill, cut: .Right })
+                shown += 1
+            }
+            if app.diff_rows.len() == 0 && !app.diff.truncated && !app.diff.too_large {
+                v.text("No textual changes to display.", .{ dim: true })
+            }
+        }
+    }
+}
+
+pub fn draw(mut app: App, mut v: tui.View<Msg>) {
+    let mode = if app.theme_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    let theme = tui.Theme.from(mode, .Truecolor)
+    v.with_theme(theme) { mut v =>
+        v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
+            v.row(tui.Box { width: .Fill, gap: 1, padding: tui.Insets.xy(1, 0) }) { mut v =>
+                v.text("Git Client", .{ bold: true })
+                if app.status.open {
+                    v.text("/", .{ dim: true })
+                    v.text_untrusted(basename(app.status.repo_path), .{ bold: true })
+                    v.text(branch_label(app.status.branch), .{ foreground: ui.tokens.PackedColor.rgb(76, 141, 255) })
+                    if app.status.branch.has_ahead { v.text("↑${app.status.branch.ahead}") }
+                    if app.status.branch.has_behind { v.text("↓${app.status.branch.behind}") }
+                }
+                v.spacer(.Fill, .Hug)
+                v.button("open", "Open", .OpenPrompt)
+                v.button("clone", "Clone", .ClonePrompt)
+                v.button("refresh", "Refresh", .Refresh)
+                v.button("fetch", "Fetch", .Fetch, .{ disabled: app.status.remotes.len() == 0 })
+                v.button("pull", "Pull", .Pull, .{ disabled: !app.status.pull.allowed })
+                v.button("push", "Push", .Push, .{ emphasis: .Primary, disabled: !app.status.push.allowed })
+            }
+
+            if app.status.error.len() > 0 {
+                v.text_untrusted(app.status.error, .{ foreground: ui.tokens.PackedColor.rgb(240, 109, 109) })
+            }
+
+            if app.status.open {
+                v.row(tui.Box { width: .Fill, height: .Fill, gap: 1 }) { mut v =>
+                    draw_changes(mut app, mut v)
+                    draw_diff(app, mut v)
+                    if app.show_history {
+                        tui.kit.panel(mut v, "history", "History", tui.Box { width: .Fixed { cells: 32 }, height: .Fill, border: .Single }) { mut v =>
+                            if app.history.len() == 0 { v.text("No commits yet.", .{ dim: true }) }
+                            v.scroll("history-body", tui.Scroll { width: .Fill, height: .Fill }) { mut v =>
+                                for entry in app.history {
+                                    v.text_untrusted("${entry.short} ${entry.subject}", .{ width: .Fill, cut: .Right })
+                                    v.text_untrusted("${entry.author} · ${entry.when}", .{ dim: true })
+                                }
+                            }
+                        }
+                    }
+                    if app.show_stash {
+                        tui.kit.panel(mut v, "stash", "Stash", tui.Box { width: .Fixed { cells: 28 }, height: .Fill, border: .Single }) { mut v =>
+                            v.row(tui.Box { gap: 1 }) { mut v =>
+                                v.button("stash-push", "Stash", .StashPush)
+                                v.button("stash-pop", "Pop", .StashPop)
+                            }
+                            if app.stashes.len() == 0 { v.text("No stashes.", .{ dim: true }) }
+                            for entry in app.stashes {
+                                v.text_untrusted(entry.subject, .{ width: .Fill, cut: .Right })
+                            }
+                        }
+                    }
+                }
+            } else if app.status.error.len() == 0 {
+                v.col(tui.Box { width: .Fill, height: .Fill, padding: tui.Insets.all(2), gap: 1 }) { mut v =>
+                    v.text("Your repository, kept close.", .{ bold: true })
+                    v.text("Open a repository to review changes, craft commits, and sync with your remote.", .{ dim: true })
+                    v.row(tui.Box { gap: 1 }) { mut v =>
+                        v.button("welcome-open", "Open Repository", .OpenPrompt, .{ emphasis: .Primary })
+                        v.button("welcome-clone", "Clone Repository", .ClonePrompt)
+                    }
+                    v.text("r refresh · Ctrl+P commands · ? help · q quit", .{ dim: true })
+                }
+            }
+
+            if app.toast.len() > 0 {
+                tui.kit.toast(mut v, "toast", if app.toast_error { .Danger } else { .Ok }, app.toast)
+            }
+
+            let left = if app.status.open {
+                "${branch_label(app.status.branch)}  ${app.status.staged_count} staged  ${app.status.unstaged_count} changed"
+            } else {
+                "No repository"
+            }
+            let right = if app.busy.len() > 0 { app.busy.clone() } else { "Ctrl+P commands  ? help" }
+            tui.kit.status_bar(mut v, "status", left, right)
+        }
+
+        if app.dialog is .Help {
+            tui.kit.modal(mut v, "help", "Keyboard shortcuts") { mut v =>
+                v.text("r refresh    o open    c clone    f fetch    p pull    P push")
+                v.text("S stage all  U unstage all  Enter stage/unstage  d discard")
+                v.text("m commit message  Ctrl+Enter commit  a amend")
+                v.text("b branches  h history  z stash  t theme  Ctrl+P palette  q quit")
+                v.button("help-close", "Close", .CloseDialog)
+            }
+        }
+        if app.dialog is .ConfirmDiscard {
+            tui.kit.confirm_dialog(mut v, "discard", "Discard changes", "Throw away the selected change? This cannot be undone.", .ConfirmYes, .ConfirmNo)
+        }
+        if app.dialog is .Open {
+            tui.kit.modal(mut v, "open", "Choose a folder") { mut v =>
+                v.text_untrusted(app.folder_path, .{ dim: true })
+                v.button("up", "..", .FolderUp)
+                v.scroll("folders", tui.Scroll { width: .Fill, height: .Fixed { cells: 10 } }) { mut v =>
+                    for i in 0..app.folders.len() {
+                        v.button("dir-$i", app.folders[i].name, .FolderEnter { index: i })
+                    }
+                    if app.folders.len() == 0 { v.text("No subfolders.", .{ dim: true }) }
+                }
+                tui.text_input(mut v, "open-path", mut app.open_path, "Or enter a path", .{ width: .Fill, border: .Single })
+                v.row(tui.Box { gap: 1 }) { mut v =>
+                    v.button("open-cancel", "Cancel", .CloseDialog)
+                    v.button("open-ok", "Select", .FolderSelect, .{ emphasis: .Primary })
+                }
+            }
+        }
+        if app.dialog is .Clone {
+            tui.kit.modal(mut v, "clone", "Clone repository") { mut v =>
+                v.text("Repository URL")
+                tui.text_input(mut v, "clone-url", mut app.clone_url, "https://github.com/user/repo.git", .{ width: .Fill, border: .Single })
+                v.text("Destination")
+                tui.text_input(mut v, "clone-dest", mut app.clone_dest, "Destination directory", .{ width: .Fill, border: .Single })
+                v.row(tui.Box { gap: 1 }) { mut v =>
+                    v.button("clone-cancel", "Cancel", .CloseDialog)
+                    v.button("clone-ok", "Clone", .DoClone)
+                }
+            }
+        }
+        if app.dialog is .Branches {
+            tui.kit.modal(mut v, "branches", "Branches") { mut v =>
+                for i in 0..app.branches.len() {
+                    let mark = if app.branches[i].current { "* " } else { "  " }
+                    let label = mark.clone()
+                    label.push(app.branches[i].name)
+                    v.button("br-$i", label, .BranchPick { index: i })
+                }
+                tui.text_input(mut v, "new-branch", mut app.branch_name, "New branch name", .{ width: .Fill, border: .Single })
+                v.button("br-create", "Create branch", .BranchCreate, .{ emphasis: .Primary })
+                v.button("br-close", "Close", .CloseDialog)
+            }
+        }
+        if app.dialog is .Palette {
+            tui.kit.modal(mut v, "palette", "Commands") { mut v =>
+                tui.text_input(mut v, "palette-q", mut app.palette_query, "Type a command", .{ width: .Fill, border: .Single })
+                let cmds = commands()
+                let n = if app.palette_hits.len() < 8 { app.palette_hits.len() } else { 8 }
+                for i in 0..n {
+                    let hit = app.palette_hits[i]
+                    if hit < cmds.len() {
+                        v.button("cmd-$i", cmds[hit].title, .PalettePick { index: i })
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn start_ui() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
+    let config = tui.RunConfig { title: "Git Client", mouse: true, alt_screen: true }
+    let theme = ui.tokens.Theme.Dark
+    let rt = tui.Runtime.new(80, 24, theme, terminal.caps_from_env(), config)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new(16)
+    defer std.sync.Channel.release(inbox)
+    let app = new_app()
+    if app.status.open { load_diff_boot(mut app) }
+    let status = tui.run(
+        mut rt, mut app, config, wake, inbox,
+        { mut s, mut v => draw(mut s, mut v) },
+        { mut s, move msg => update(mut s, msg) },
+        { mut s, ev, _ => on_key(mut s, ev) },
+    )
+    if status == 0 { 0 } else { 1 }
+}
+
+fn load_diff_boot(mut app: App) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    load_diff(mut app)
+}
