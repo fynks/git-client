@@ -38,7 +38,10 @@ pub fn read_last_repository() -> str needs { std.sys.Env, std.sys.Fs } {
 /// Record the open repository for the next launch; best effort.
 pub fn save_last_repository(path: str) needs { std.sys.Env, std.sys.Fs } {
     let dir = config_dir()
-    let _ = try std.sys.Fs.make_dir_all(dir)
+    match try std.sys.Fs.make_dir_all(dir) {
+        .Ok(_) => {},
+        .Err(_) => return,
+    }
     let body = if path.len() == 0 {
         "{\n  \"schemaVersion\": 1\n}\n"
     } else {
@@ -46,7 +49,10 @@ pub fn save_last_repository(path: str) needs { std.sys.Env, std.sys.Fs } {
         "{\n  \"schemaVersion\": 1,\n  \"lastRepositoryPath\": \"$escaped\"\n}\n"
     }
     let dest = std.path.join(dir, "config.json")
-    let _ = try std.sys.Fs.write_atomic(dest, body)
+    match try std.sys.Fs.write_atomic(dest, body) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
 }
 
 pub fn username_from_env(user: str, logname: str, home: str) -> str {
@@ -60,5 +66,5 @@ pub fn local_username() -> str needs { std.sys.Env } {
     let user = std.sys.Env.var("USER") ?? ""
     let logname = std.sys.Env.var("LOGNAME") ?? ""
     let home = std.sys.home_dir() ?? ""
-    username_from_env(user.clone(), logname.clone(), home.clone()).clone()
+    username_from_env(user, logname, home)
 }

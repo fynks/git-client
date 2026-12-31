@@ -38,24 +38,24 @@ test "remotes become browser URLs when they have a web address" {
 
 test "branch headers, upstream, ahead and behind" {
     let raw = "# branch.oid 0000000000000000000000000000000000000000\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +12 -3\0"
-    let parsed = parse_status(raw)
+    let parsed = parse_status_bytes(raw)
     assert parsed.branch.head == "main"
     assert parsed.branch.upstream == "origin/main"
     assert parsed.branch.ahead == 12
     assert parsed.branch.behind == 3
-    assert parse_status("# branch.head (initial)\0").branch.unborn
-    let detached = parse_status("# branch.head (detached)\0").branch
+    assert parse_status_bytes("# branch.head (initial)\0").branch.unborn
+    let detached = parse_status_bytes("# branch.head (detached)\0").branch
     assert detached.detached
     assert detached.head.len() == 0
 }
 
 test "each code maps to its kind and section" {
     let h = "0000000000000000000000000000000000000000"
-    let parsed = parse_status("1 M. N... 1 1 1 $h $h f\0")
+    let parsed = parse_status_bytes("1 M. N... 1 1 1 $h $h f\0")
     assert parsed.files.len() == 1
     assert parsed.files[0].kind is .Modified
     assert parsed.files[0].section is .Staged
-    let both = parse_status("1 MM N... 1 1 1 $h $h f\0")
+    let both = parse_status_bytes("1 MM N... 1 1 1 $h $h f\0")
     assert both.files.len() == 2
     assert both.files[0].section is .Staged
     assert both.files[1].section is .Unstaged
@@ -63,7 +63,7 @@ test "each code maps to its kind and section" {
 
 test "renames keep the old path and the similarity" {
     let h = "0000000000000000000000000000000000000000"
-    let parsed = parse_status("2 R. N... 100644 100644 100644 $h $h R087 new name.txt\0old name.txt\0")
+    let parsed = parse_status_bytes("2 R. N... 100644 100644 100644 $h $h R087 new name.txt\0old name.txt\0")
     assert parsed.files.len() == 1
     assert parsed.files[0].kind is .Renamed
     assert parsed.files[0].path == "new name.txt"
@@ -73,16 +73,27 @@ test "renames keep the old path and the similarity" {
 
 test "unmerged and untracked entries" {
     let h = "0000000000000000000000000000000000000000"
-    let parsed = parse_status("u UU N... 1 1 1 1 $h $h $h conflict file\0? untracked\0")
+    let parsed = parse_status_bytes("u UU N... 1 1 1 1 $h $h $h conflict file\0? untracked\0")
     assert parsed.files.len() == 2
     assert parsed.files[0].kind is .Unmerged
     assert parsed.files[1].kind is .Untracked
 }
 
 test "paths with spaces survive" {
-    let parsed = parse_status("? a  b\0")
+    let parsed = parse_status_bytes("? a  b\0")
     assert parsed.files.len() == 1
     assert parsed.files[0].path == "a  b"
+}
+
+test "diff rows carry old and new line numbers" {
+    let rows = parse_diff("@@ -4,2 +4,3 @@\n keep\n-old\n+new\n+extra")
+    assert rows.len() == 5
+    assert rows[1].has_old && rows[1].old_no == 4
+    assert rows[1].has_new && rows[1].new_no == 4
+    assert rows[2].has_old && rows[2].old_no == 5
+    assert !rows[2].has_new
+    assert rows[3].has_new && rows[3].new_no == 5
+    assert diff_gutter(rows[1]).contains("4")
 }
 
 test "diff headers are read only before the first hunk" {

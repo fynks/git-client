@@ -78,30 +78,33 @@ priv fn add_file(mut parsed: ParsedStatus, path: str, section: FileSection, kind
     })
 }
 
+priv fn read_count(b: [u8], mut i: u64) -> (u64, u64) {
+    let n: u64 = 0
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' {
+        n = n * 10 + (b[i] - '0').to_u64()
+        i += 1
+    }
+    (n, i)
+}
+
 priv fn parse_ab(body: str, mut branch: BranchInfo) {
     let b: [u8] = body
     let i: u64 = 0
     while i < b.len() {
         if b[i] == '+' {
-            let n: u64 = 0
-            i += 1
-            while i < b.len() && b[i] >= '0' && b[i] <= '9' {
-                n = n * 10 + (b[i] - '0').to_u64()
-                i += 1
-            }
-            branch.ahead = n
+            let cursor = i + 1
+            let counted = read_count(b, mut cursor)
+            branch.ahead = counted.0
             branch.has_ahead = true
+            i = counted.1
             continue
         }
         if b[i] == '-' {
-            let n: u64 = 0
-            i += 1
-            while i < b.len() && b[i] >= '0' && b[i] <= '9' {
-                n = n * 10 + (b[i] - '0').to_u64()
-                i += 1
-            }
-            branch.behind = n
+            let cursor = i + 1
+            let counted = read_count(b, mut cursor)
+            branch.behind = counted.0
             branch.has_behind = true
+            i = counted.1
             continue
         }
         i += 1
@@ -146,10 +149,14 @@ pub fn parse_status_bytes(raw: [u8]) -> ParsedStatus {
         } else if tag == '1' {
             let xy = field_at(record, 1)
             let path = rest_after(record, 8)
-            let x = if xy.len() > 0 { xy[0..1].clone() } else { ".".clone() }
-            let y = if xy.len() > 1 { xy[1..2].clone() } else { ".".clone() }
-            if !unchanged(x) { add_file(mut parsed, path.clone(), .Staged, kind_of(x), "", 0) }
-            if !unchanged(y) { add_file(mut parsed, path, .Unstaged, kind_of(y), "", 0) }
+            let x = if xy.len() > 0 { xy[0..1].clone() } else { "." }
+            let y = if xy.len() > 1 { xy[1..2].clone() } else { "." }
+            if !unchanged(x) && unchanged(y) {
+                add_file(mut parsed, path, .Staged, kind_of(x), "", 0)
+            } else {
+                if !unchanged(x) { add_file(mut parsed, path, .Staged, kind_of(x), "", 0) }
+                if !unchanged(y) { add_file(mut parsed, path, .Unstaged, kind_of(y), "", 0) }
+            }
         } else if tag == '2' {
             let xy = field_at(record, 1)
             let score_raw = field_at(record, 8)
@@ -157,14 +164,19 @@ pub fn parse_status_bytes(raw: [u8]) -> ParsedStatus {
             i += 1
             let old_path = if i < tokens.len() { tokens[i].clone() } else { path.clone() }
             let score = if score_raw.len() > 1 { std.num.parse_u64(score_raw[1..score_raw.len()].clone()) ?? 0 } else { 0 }
-            let x = if xy.len() > 0 { xy[0..1].clone() } else { ".".clone() }
-            let y = if xy.len() > 1 { xy[1..2].clone() } else { ".".clone() }
-            if !unchanged(x) {
+            let x = if xy.len() > 0 { xy[0..1].clone() } else { "." }
+            let y = if xy.len() > 1 { xy[1..2].clone() } else { "." }
+            if !unchanged(x) && unchanged(y) {
                 let kind = if x == "C" { ChangeKind.Copied } else { ChangeKind.Renamed }
-                add_file(mut parsed, path.clone(), .Staged, kind, old_path.clone(), score)
-            }
-            if !unchanged(y) {
-                add_file(mut parsed, path, .Unstaged, kind_of(y), old_path, score)
+                add_file(mut parsed, path, .Staged, kind, old_path, score)
+            } else {
+                if !unchanged(x) {
+                    let kind = if x == "C" { ChangeKind.Copied } else { ChangeKind.Renamed }
+                    add_file(mut parsed, path, .Staged, kind, old_path, score)
+                }
+                if !unchanged(y) {
+                    add_file(mut parsed, path, .Unstaged, kind_of(y), old_path, score)
+                }
             }
         } else if tag == 'u' {
             add_file(mut parsed, rest_after(record, 10), .Unstaged, .Unmerged, "", 0)
@@ -172,8 +184,4 @@ pub fn parse_status_bytes(raw: [u8]) -> ParsedStatus {
         i += 1
     }
     parsed
-}
-
-pub fn parse_status(raw: str) -> ParsedStatus {
-    parse_status_bytes(raw)
 }

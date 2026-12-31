@@ -56,6 +56,17 @@ jobs:
         working-directory: blood
         run: blood check
 
+      - name: Lint
+        working-directory: blood
+        run: blood lint --dead --entry git_client.main
+
+      - name: Bandage
+        working-directory: blood
+        run: |
+          curl -fsSL -o /tmp/bandage.tgz https://github.com/anveld-dev/bandage/releases/download/v0.3.2/bandage-linux-x86_64.tar.gz
+          tar -xzf /tmp/bandage.tgz -C /tmp
+          /tmp/bandage lint --fail-on warn
+
       - name: Test
         working-directory: blood
         run: blood test --timeout 60
@@ -64,7 +75,7 @@ jobs:
         working-directory: blood
         run: |
           mkdir -p bin
-          blood build --release -o bin/git-client
+          blood build --release --lto=thin -o bin/git-client
           ./bin/git-client --version
           ./bin/git-client --healthcheck
           ./bin/git-client --help

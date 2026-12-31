@@ -2,7 +2,6 @@
 /// terminal prompts, both streams captured, and a typed result.
 namespace git_client
 
-pub const STDERR_CAP: u64 = 1024 * 1024
 pub const STATUS_CAP: u64 = 16 * 1024 * 1024
 pub const DIFF_CAP: u64 = 2 * 1024 * 1024
 

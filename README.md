@@ -12,6 +12,8 @@ The default front end is a desktop window built with Blood's `pkg/ui`. The termi
 
 ![Blood desktop client welcome screen](blood/gui-welcome.png)
 
+![Blood terminal client showing the same workbench](blood/screenshot.png)
+
 ### Build and run the Blood client
 
 You need Blood 0.0.28, Clang 19 or newer, Git, and the Linux window libraries: XCB, xkbcommon, Wayland, FreeType, HarfBuzz, Fontconfig, and wgpu-native v29.
@@ -21,8 +23,10 @@ curl -fsSL https://blood-lang.org/install.sh | sh
 export PATH="$HOME/.blood/bin:$PATH"
 
 cd blood
+blood check
+blood lint
 blood test
-blood build --release -o bin/git-client
+blood build --release --lto=thin -o bin/git-client
 ./bin/git-client              # desktop window; reopen the last repository if there is one
 ./bin/git-client /path/to/repo
 ./bin/git-client --tui        # terminal client

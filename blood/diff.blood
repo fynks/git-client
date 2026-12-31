@@ -116,6 +116,55 @@ priv fn sample_untracked(repo_path: str, file_path: str) -> (bool, u64) needs { 
     (false, st.len)
 }
 
+pub struct LoadedDiff {
+    pub diff: DiffResult
+    pub rows: Vec<DiffRow>
+    pub error: str
+}
+
+/// Load the diff for the selected file, or an empty result when nothing is selected.
+pub fn load_selected_diff(status: RepoStatus, selected: u64) -> LoadedDiff needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(file) = selected_file_at(status, selected) else {
+        return LoadedDiff { diff: blank_diff(), rows: [], error: "" }
+    }
+    match try diff_of(status.repo_path, file.path, file.section is .Staged, file.kind) {
+        .Ok(d) => LoadedDiff { rows: parse_diff(d.diff), diff: d, error: "" },
+        .Err(e) => LoadedDiff { diff: blank_diff(), rows: [], error: e.message.clone() },
+    }
+}
+
+/// Keep a selection inside the current file list.
+pub fn clamp_selected(selected: u64, len: u64) -> u64 {
+    if len == 0 { return 0 }
+    if selected >= len { len - 1 } else { selected }
+}
+
+/// Clamp the selected file index and return that change, if any.
+pub fn selected_file_at(status: RepoStatus, selected: u64) -> Option<FileChange> {
+    if !status.open || status.files.len() == 0 { return .None }
+    .Some(status.files[clamp_selected(selected, status.files.len())].clone())
+}
+
+/// An empty diff, used before a file is selected.
+pub fn blank_diff() -> DiffResult {
+    empty_diff("", false, .Modified)
+}
+
+/// Old and new line numbers for a diff row, padded for a gutter.
+pub fn diff_gutter(row: DiffRow) -> str {
+    let left = if row.has_old { pad_no(row.old_no) } else { "    " }
+    let right = if row.has_new { pad_no(row.new_no) } else { "    " }
+    "$left $right"
+}
+
+priv fn pad_no(n: u64) -> str {
+    let text = "$n"
+    if text.len() >= 4 { return text }
+    if text.len() == 3 { return " $text" }
+    if text.len() == 2 { return "  $text" }
+    "   $text"
+}
+
 priv fn empty_diff(path: str, staged: bool, kind: ChangeKind) -> DiffResult {
     DiffResult {
         path: path.clone(),

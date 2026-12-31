@@ -28,7 +28,6 @@ pub fn no_repo(git_available: bool, error: str) -> RepoStatus needs { std.sys.En
     RepoStatus {
         open: false,
         repo_path: "",
-        is_git_repo: false,
         git_available: git_available,
         error: error.clone(),
         branch: empty_branch(),
@@ -65,9 +64,9 @@ pub fn push_info(branch: BranchInfo, remote_default_branch: str) -> PushInfo {
 pub fn web_url_for_remote(remote: str) -> str {
     let raw = remote.trim()
     if raw.len() == 0 { return "" }
-    let host: str = "".clone()
-    let pathname: str = "".clone()
-    let scheme: str = "https:".clone()
+    let host: str = ""
+    let pathname: str = ""
+    let scheme: str = "https:"
     if raw.contains("://") {
         let parts = raw.split("://")
         if parts.len() < 2 { return "" }
@@ -87,7 +86,7 @@ pub fn web_url_for_remote(remote: str) -> str {
             let at = host.find("@") ?? 0
             host = host[at + 1..host.len()].clone()
         }
-        pathname = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "".clone() }
+        pathname = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "" }
     } else {
         // SCP-like syntax: git@github.com:owner/repo.git
         let colon = raw.find(":") ?? raw.len()
@@ -102,7 +101,7 @@ pub fn web_url_for_remote(remote: str) -> str {
         host = host_part
         let path_part = raw[colon + 1..raw.len()].clone()
         pathname = if path_part.starts_with("/") { path_part } else {
-            let p = "/".clone()
+            let p = "/"
             p.push(path_part)
             p
         }
@@ -199,7 +198,7 @@ pub fn status_of(mut state: RepoState) -> RepoStatus needs { std.sys.Env, std.sy
     for name in state.remotes {
         if name == state.default_remote { remote = name.clone() }
     }
-    let push = push_info(parsed.branch.clone(), state.remote_default_branch.clone())
+    let push = push_info(parsed.branch, state.remote_default_branch)
     push.remote = remote.clone()
     if remote.len() == 0 {
         push.allowed = false
@@ -214,7 +213,6 @@ pub fn status_of(mut state: RepoState) -> RepoStatus needs { std.sys.Env, std.sy
     RepoStatus {
         open: true,
         repo_path: root,
-        is_git_repo: true,
         git_available: true,
         error: "",
         branch: parsed.branch,
@@ -451,11 +449,9 @@ pub fn list_history(repo: str) -> Vec<HistoryEntry> needs { std.sys.Env, std.sys
         if cols.len() < 4 { continue }
         out.push(HistoryEntry {
             hash: cols[0].clone(),
-            short: cols[0].clone(),
             author: cols[1].clone(),
             when: cols[2].clone(),
             subject: cols[3].clone(),
-            graph: "*",
         })
     }
     out
@@ -482,11 +478,3 @@ pub fn stash_pop(repo: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     ensure_ok("Applying the stash", ["stash"], run_git(repo, ["stash", "pop"], .{ timeout_ms: 30000 }))?
 }
 
-pub fn changes_of(repo: str, path: str) -> Vec<FileChange> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let result = run_git(repo, ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--", path.clone()], .{
-        read_only: true,
-        timeout_ms: 15000,
-        max_bytes: 1024 * 1024,
-    })
-    if result.ok { parse_status_bytes(result.stdout_bytes.view_of()).files } else { [] }
-}

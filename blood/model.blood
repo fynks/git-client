@@ -56,7 +56,6 @@ pub struct PullInfo {
 pub struct RepoStatus {
     pub open: bool
     pub repo_path: str
-    pub is_git_repo: bool
     pub git_available: bool
     pub error: str
     pub branch: BranchInfo
@@ -106,11 +105,9 @@ pub struct DiffRow {
 
 pub struct HistoryEntry {
     pub hash: str
-    pub short: str
     pub subject: str
     pub author: str
     pub when: str
-    pub graph: str
 }
 
 pub struct StashEntry {

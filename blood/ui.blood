@@ -2,8 +2,8 @@
 /// branches, stash, history, a command palette, and a status bar.
 namespace git_client
 
+@derive(Copy)
 pub enum Msg {
-    Nop
     Refresh
     OpenPrompt
     ClonePrompt
@@ -25,6 +25,7 @@ pub enum Msg {
     ConfirmYes
     ConfirmNo
     CloseDialog
+    CloseRepo
     FolderUp
     FolderEnter { index: u64 }
     FolderSelect
@@ -74,21 +75,6 @@ pub struct App {
     pub palette_hits: Vec<u64>
     pub focus_commit: bool
     pub error: str
-}
-
-fn blank_diff() -> DiffResult {
-    DiffResult {
-        path: "",
-        staged: false,
-        kind: .Modified,
-        is_binary: false,
-        truncated: false,
-        too_large: false,
-        added: 0,
-        removed: 0,
-        diff: "",
-        truncated_note: "",
-    }
 }
 
 pub fn new_app() -> App needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -143,6 +129,7 @@ fn commands() -> Vec<tui.CommandSpec> {
         tui.CommandSpec { id: 14, title: "Stash", hint: "Show the stash", shortcut: "z", group: "View" },
         tui.CommandSpec { id: 16, title: "Help", hint: "Keyboard shortcuts", shortcut: "?", group: "View" },
         tui.CommandSpec { id: 17, title: "Quit", hint: "Leave Git Client", shortcut: "q", group: "View" },
+        tui.CommandSpec { id: 18, title: "Close repository", hint: "Return to the welcome screen", shortcut: "", group: "Repository" },
     ]
 }
 
@@ -158,25 +145,15 @@ fn note(mut app: App, error: bool, message: str) {
 
 fn load_diff(mut app: App) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     app.diff_loaded = false
-    app.diff_rows.clear()
-    if !app.status.open || app.status.files.len() == 0 {
-        app.diff = blank_diff()
+    app.selected = clamp_selected(app.selected, app.status.files.len())
+    let loaded = load_selected_diff(app.status, app.selected)
+    app.diff = loaded.diff
+    app.diff_rows = loaded.rows
+    if loaded.error.len() > 0 {
+        note(mut app, true, loaded.error)
         return
     }
-    if app.selected >= app.status.files.len() { app.selected = app.status.files.len() - 1 }
-    let file = app.status.files[app.selected].clone()
-    let loaded = try diff_of(app.status.repo_path, file.path, file.section is .Staged, file.kind)
-    match loaded {
-        .Ok(d) => {
-            app.diff = d
-            app.diff_rows = parse_diff(app.diff.diff)
-            app.diff_loaded = true
-        },
-        .Err(e) => {
-            app.diff = blank_diff()
-            note(mut app, true, e.message)
-        },
-    }
+    app.diff_loaded = app.status.open && app.status.files.len() > 0
 }
 
 fn reload(mut app: App) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -192,13 +169,6 @@ fn reload(mut app: App) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     }
 }
 
-fn run_op(mut app: App, label: str, ok_msg: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    app.busy = label.clone()
-    reload(mut app)
-    app.busy = ""
-    if ok_msg.len() > 0 { note(mut app, false, ok_msg) }
-}
-
 fn selected_file(app: App) -> Option<FileChange> {
     if !app.status.open || app.selected >= app.status.files.len() { return .None }
     .Some(app.status.files[app.selected].clone())
@@ -206,7 +176,6 @@ fn selected_file(app: App) -> Option<FileChange> {
 
 pub fn update(mut app: App, move msg: Msg) -> tui.Action needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     match move msg {
-        .Nop => .None,
         .Quit => .Quit,
         .Refresh => {
             reload(mut app)
@@ -224,6 +193,17 @@ pub fn update(mut app: App, move msg: Msg) -> tui.Action needs { std.sys.Env, st
         },
         .CloseDialog => {
             app.dialog = .None
+            .Redraw
+        },
+        .CloseRepo => {
+            app.status = close_repo(mut app.state)
+            app.selected = 0
+            app.diff = blank_diff()
+            app.diff_rows.clear()
+            app.diff_loaded = false
+            app.show_history = false
+            app.show_stash = false
+            note(mut app, false, "Repository closed.")
             .Redraw
         },
         .OpenPrompt => {
@@ -447,6 +427,7 @@ pub fn update(mut app: App, move msg: Msg) -> tui.Action needs { std.sys.Env, st
                         14 => update(mut app, .ToggleStash),
                         16 => update(mut app, .Help),
                         17 => .Quit,
+                        18 => update(mut app, .CloseRepo),
                         _ => .Redraw,
                     }
                 }
@@ -561,7 +542,7 @@ fn kind_style(kind: ChangeKind) -> tui.Style {
 fn draw_file(mut v: tui.View<Msg>, file: FileChange, index: u64, selected: bool) {
     let key = "file-$index"
     v.row_keyed(key, tui.Box { width: .Fill, selected: selected, focusable: true, gap: 1 }) { mut v =>
-        v.badge(kind_letter(file.kind))
+        v.badge(kind_letter(file.kind), kind_style(file.kind))
         v.text_untrusted(file.path, .{ width: .Fill, cut: .Right })
         let action = if file.section is .Staged { "Unstage" } else { "Stage" }
         v.button("tog-$index", action, .ToggleFile { index: index })
@@ -631,8 +612,8 @@ fn draw_diff(app: App, mut v: tui.View<Msg>) {
         let header = if file.old_path.len() > 0 && file.kind is .Renamed { "${file.old_path} → ${file.path}" } else { file.path.clone() }
         v.text_untrusted(header, .{ bold: true })
         v.row(tui.Box { gap: 1 }) { mut v =>
-            v.badge(kind_name(file.kind))
-            v.text(if file.section is .Staged { "Staged" } else { "Unstaged" }, .{ dim: true })
+            v.badge(kind_name(file.kind), kind_style(file.kind))
+            v.text(if app.diff.staged { "Staged" } else { "Unstaged" }, .{ dim: true })
             v.text("+${app.diff.added}", .{ foreground: ui.tokens.PackedColor.rgb(78, 194, 119) })
             v.text("−${app.diff.removed}", .{ foreground: ui.tokens.PackedColor.rgb(240, 109, 109) })
         }
@@ -658,7 +639,11 @@ fn draw_diff(app: App, mut v: tui.View<Msg>) {
                     .Header => tui.Style { dim: true },
                     .Context => tui.Style {},
                 }
-                v.text_untrusted(row.text, .{ foreground: style.foreground, dim: style.dim, width: .Fill, cut: .Right })
+                let line = if row.kind is .Hunk || row.kind is .Header { row.text.clone() } else {
+                    let gutter = diff_gutter(row)
+                    "$gutter ${row.text}"
+                }
+                v.text_untrusted(line, .{ foreground: style.foreground, dim: style.dim, width: .Fill, cut: .Right })
                 shown += 1
             }
             if app.diff_rows.len() == 0 && !app.diff.truncated && !app.diff.too_large {
@@ -688,6 +673,7 @@ pub fn draw(mut app: App, mut v: tui.View<Msg>) {
                 v.button("fetch", "Fetch", .Fetch, .{ disabled: app.status.remotes.len() == 0 })
                 v.button("pull", "Pull", .Pull, .{ disabled: !app.status.pull.allowed })
                 v.button("push", "Push", .Push, .{ emphasis: .Primary, disabled: !app.status.push.allowed })
+                if app.status.open { v.button("close", "Close", .CloseRepo) }
             }
 
             if app.status.error.len() > 0 {
@@ -703,7 +689,7 @@ pub fn draw(mut app: App, mut v: tui.View<Msg>) {
                             if app.history.len() == 0 { v.text("No commits yet.", .{ dim: true }) }
                             v.scroll("history-body", tui.Scroll { width: .Fill, height: .Fill }) { mut v =>
                                 for entry in app.history {
-                                    v.text_untrusted("${entry.short} ${entry.subject}", .{ width: .Fill, cut: .Right })
+                                    v.text_untrusted("${entry.hash} ${entry.subject}", .{ width: .Fill, cut: .Right })
                                     v.text_untrusted("${entry.author} · ${entry.when}", .{ dim: true })
                                 }
                             }
@@ -739,7 +725,14 @@ pub fn draw(mut app: App, mut v: tui.View<Msg>) {
             }
 
             let left = if app.status.open {
-                "${branch_label(app.status.branch)}  ${app.status.staged_count} staged  ${app.status.unstaged_count} changed"
+                let sync = if !app.status.push.allowed && app.status.push.reason.len() > 0 { app.status.push.reason.clone() } else if !app.status.pull.allowed && app.status.pull.reason.len() > 0 { app.status.pull.reason.clone() } else { "" }
+                if sync.len() > 0 {
+                    "${branch_label(app.status.branch)}  ${app.status.staged_count} staged  ${app.status.unstaged_count} changed  $sync"
+                } else {
+                    "${branch_label(app.status.branch)}  ${app.status.staged_count} staged  ${app.status.unstaged_count} changed"
+                }
+            } else if !app.status.git_available {
+                "Git is not installed"
             } else {
                 "No repository"
             }
