@@ -27,32 +27,32 @@ blood build --release -o bin/git-client
 ./bin/git-client /path/to/repo
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--version` | Print the version |
+| Option          | Effect                                 |
+| --------------- | -------------------------------------- |
+| `--version`     | Print the version                      |
 | `--healthcheck` | Check that Git is available, then exit |
-| `--help` | Print usage and keys |
+| `--help`        | Print usage and keys                   |
 
 The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json`, or `~/.config/git-client/config.json`.
 
 ### Keys
 
-| Key | Action |
-| --- | --- |
-| `r` | Refresh |
-| `o` / `c` | Open or clone a repository |
-| `f` / `p` / `P` | Fetch, pull (fast-forward only), push |
-| `Enter` or `Space` | Stage or unstage the selected file |
-| `S` / `U` | Stage all or unstage all |
-| `d` | Discard the selected change, after a confirmation |
-| `m` | Write the commit message; `Ctrl+Enter` commits |
-| `a` | Amend the last commit |
-| `b` | Switch or create a branch |
-| `h` / `z` | Show history or the stash |
-| `t` | Switch light and dark themes |
-| `Ctrl+P` | Command palette |
-| `?` | Shortcut list |
-| `q` | Quit |
+| Key                | Action                                            |
+| ------------------ | ------------------------------------------------- |
+| `r`                | Refresh                                           |
+| `o` / `c`          | Open or clone a repository                        |
+| `f` / `p` / `P`    | Fetch, pull (fast-forward only), push             |
+| `Enter` or `Space` | Stage or unstage the selected file                |
+| `S` / `U`          | Stage all or unstage all                          |
+| `d`                | Discard the selected change, after a confirmation |
+| `m`                | Write the commit message; `Ctrl+Enter` commits    |
+| `a`                | Amend the last commit                             |
+| `b`                | Switch or create a branch                         |
+| `h` / `z`          | Show history or the stash                         |
+| `t`                | Switch light and dark themes                      |
+| `Ctrl+P`           | Command palette                                   |
+| `?`                | Shortcut list                                     |
+| `q`                | Quit                                              |
 
 Diffs are loaded only for the selected file, and Git output is capped so a large tree cannot fill memory. Status, remotes and the last repository are cached between refreshes.
 
