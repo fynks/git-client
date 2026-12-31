@@ -6,7 +6,7 @@ A local Git GUI for the desktop: review changes, stage and commit, fetch, pull a
 
 The same workbench is also available as a native program written in [Blood](https://github.com/anomalyco/blood) 0.0.28. It lives in [`blood/`](blood/) and does not replace the browser client below. The TypeScript server and Preact UI stay, because they are the packaged desktop build this repository already ships.
 
-The default front end is a desktop window built with Blood's `pkg/ui`. The terminal client remains available with `--tui`. The window uses the dark theme only.
+The default front end is a desktop window built with Blood's `pkg/ui`. The terminal client remains available with `--tui`. The window uses the dark theme only, with Breeze Dark colours and Lucide icons.
 
 ![Blood desktop client showing staged and unstaged changes beside a diff](blood/gui-workbench.png)
 
