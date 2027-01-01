@@ -67,7 +67,7 @@ Same workflow, same runner class, warm object cache.
 | Build | 12 s | 8–12 s | −4 to 0 s |
 | Headless GUI smoke (Xvfb) | 12 s | 12 s | 0 |
 | Install the window libraries | 19–33 s | 23–31 s | 0 |
-| **job total** | **~1 m 37 s** | **~1 m 37 s** | **0** |
+| **job total** | **~1 m 37 s** | **1 m 35 s – 1 m 51 s** | **0, inside run-to-run noise** |
 
 ### The Ubuntu 26.04 runner
 
@@ -90,22 +90,26 @@ are still absent, though, so the install itself cannot go away. And the job is n
 
 | image | apt step | Build (release link) | Test | job total |
 | --- | --- | --- | --- | --- |
-| `ubuntu-24.04` (5 runs) | 19–31 s | 7–12 s | 16–40 s | 1 m 35 s – 1 m 37 s |
+| `ubuntu-24.04` (5 runs) | 19–35 s | 6–12 s | 16–40 s | 1 m 35 s – 1 m 51 s |
 | `ubuntu-26.04` (1 run) | 29 s | 20 s | 21 s | 1 m 39 s |
 | `ubuntu-26.04`, no `clang-19`, image's Clang 21 (1 run) | 38 s | 24 s | 23 s | 1 m 53 s |
 
-No gain, and the one step that did get cheaper to predict (the apt refresh disappears) is
-smaller than what the release link costs on that image: 20–24 s against 7–12 s with the
-same object cache. The Test step is too noisy to compare across images (16–40 s on 24.04
-depending on whether its objects came back from the cache), so it is not used as evidence.
+Read that table against itself before drawing a conclusion: the same workflow on the same
+image ranges over 16 s of job total (1 m 35 s to 1 m 51 s, `53126276507` and
+`53126495091`), and the apt step alone ranges 19–35 s, because apt and the runner's disk
+are what they are. **The only difference larger than that noise is the release link**: 20–24 s
+on 26.04 in both runs against 6–12 s on 24.04 in five. The Test step is the noisiest (16–40 s
+on 24.04 depending on whether its objects came back from the cache) and is not evidence either
+way.
 
-Two runs on 26.04 (runs `53125589687`, `53125878428`) against five on 24.04 (the last one,
-`53126276507`, 1 m 35 s with the apt step at 21 s) is thin, so this is reported as *no gain
-observed* rather than "26.04 is slower". `runs-on` stays `ubuntu-24.04`, and the apt script keeps the
-index-first order so that the same file is correct on either image. Dropping `clang-19`
-(the image already has Clang 21 and `pkg/ui` asks for "Clang 19 or newer") measured worse
-still, and a compiler that comes with the image changes with the image's weekly update, so
-`clang-19` stays installed and pinned with `update-alternatives`.
+So: no gain from 26.04, and the step that should have got cheaper (the apt refresh) is worth
+less than what the link costs there. Two runs against five is thin, so this is reported as
+*no gain observed* with one consistent regression, not as a general claim that 26.04 is slow.
+`runs-on` stays `ubuntu-24.04`, and the apt script keeps the index-first order so that the
+same file is correct on either image. Dropping `clang-19` (the image already has Clang 21 and
+`pkg/ui` asks for "Clang 19 or newer") measured worse still, and a compiler that comes with
+the image changes with the image's weekly update, so `clang-19` stays installed and pinned
+with `update-alternatives`.
 
 ## 4a. Where the test time actually goes
 
