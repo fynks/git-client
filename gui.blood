@@ -1536,7 +1536,7 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 draw_editor_header(ed, mut v)
                 if !(ed.conflict is .None) {
                     notice(mut v, "ed-conflict", ed.error, color_warn(), color_warn_tint())
-                    v.row("ed-conflict-actions", ui.Box { w: .Fill, h: ui.Hug, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+                    v.row("ed-conflict-actions", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
                         action_btn(mut v, "ed-conflict-reload", "refresh-cw", "Reload from disk", .Secondary, .EditorReload)
                         action_btn(mut v, "ed-conflict-write", "arrow-up-from-line", "Overwrite", .Warn, .EditorOverwrite)
                         action_btn(mut v, "ed-conflict-cancel", "", "Cancel", .Ghost, .EditorCancelConflict)
