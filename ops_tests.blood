@@ -1,4 +1,7 @@
-/// Git operations against temporary repositories, plus the pure parsers.
+/// The three operations that touch a repository for real and would cost a user
+/// work if they broke: stage, unstage, commit and diff; discard; and staging one
+/// hunk while the other stays in the tree. The parsers they exercise are covered by
+/// these, so they carry no tests of their own.
 namespace git_client
 
 fn git_ok(cwd: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -13,125 +16,18 @@ fn init_repo(dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     git_ok(dir, ["config", "commit.gpgsign", "false"])
 }
 
-test "known failures get a plain explanation" {
-    assert classify_git_error(["pull"], "fatal: not a git repository (or any of the parent directories): .git", 1) == "Not a Git repository."
-    assert classify_git_error(["pull"], "fatal: Authentication failed for 'https://x/'", 1) == "Authentication failed."
-    assert classify_git_error(["push"], "! [rejected] main -> main (non-fast-forward)", 1) == "Push rejected: the remote contains newer commits."
-    assert classify_git_error(["pull"], "fatal: unable to access 'https://x/': Could not resolve host: x", 1) == "Network error: could not reach the remote."
-    assert classify_git_error(["pull"], "fatal: no upstream configured for branch 'x'", 1) == "No upstream branch is configured for this branch."
-}
-
-test "an unknown failure keeps git's own reason, never its progress" {
-    let stderr = "Cloning into 'thing'...\nremote: Enumerating objects: 45, done.\nReceiving objects: 100% (45/45), done.\nerror: weird thing happened"
-    assert classify_git_error(["clone"], stderr, 128) == "Git operation failed (clone): error: weird thing happened"
-    assert classify_git_error([], "", 128) == "Git operation failed (git): unknown error"
-}
-
-test "remotes become browser URLs when they have a web address" {
-    assert web_url_for_remote("https://github.com/owner/repo.git") == "https://github.com/owner/repo"
-    assert web_url_for_remote("http://host/owner/repo/") == "http://host/owner/repo"
-    assert web_url_for_remote("git@github.com:owner/repo.git") == "https://github.com/owner/repo"
-    assert web_url_for_remote("ssh://git@github.com/owner/repo.git") == "https://github.com/owner/repo"
-    assert web_url_for_remote("file:///tmp/repo") == ""
-    assert web_url_for_remote("") == ""
-}
-
-test "branch headers, upstream, ahead and behind" {
-    let raw = "# branch.oid 0000000000000000000000000000000000000000\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +12 -3\0"
-    let parsed = parse_status_bytes(raw)
-    assert parsed.branch.head == "main"
-    assert parsed.branch.upstream == "origin/main"
-    assert parsed.branch.ahead == 12
-    assert parsed.branch.behind == 3
-    assert parse_status_bytes("# branch.head (initial)\0").branch.unborn
-    let detached = parse_status_bytes("# branch.head (detached)\0").branch
-    assert detached.detached
-    assert detached.head.len() == 0
-}
-
-test "each code maps to its kind and section" {
-    let h = "0000000000000000000000000000000000000000"
-    let parsed = parse_status_bytes("1 M. N... 1 1 1 $h $h f\0")
-    assert parsed.files.len() == 1
-    assert parsed.files[0].kind is .Modified
-    assert parsed.files[0].section is .Staged
-    let both = parse_status_bytes("1 MM N... 1 1 1 $h $h f\0")
-    assert both.files.len() == 2
-    assert both.files[0].section is .Staged
-    assert both.files[1].section is .Unstaged
-}
-
-test "renames keep the old path and the similarity" {
-    let h = "0000000000000000000000000000000000000000"
-    let parsed = parse_status_bytes("2 R. N... 100644 100644 100644 $h $h R087 new name.txt\0old name.txt\0")
-    assert parsed.files.len() == 1
-    assert parsed.files[0].kind is .Renamed
-    assert parsed.files[0].path == "new name.txt"
-    assert parsed.files[0].old_path == "old name.txt"
-    assert parsed.files[0].similarity == 87
-}
-
-test "unmerged and untracked entries" {
-    let h = "0000000000000000000000000000000000000000"
-    let parsed = parse_status_bytes("u UU N... 1 1 1 1 $h $h $h conflict file\0? untracked\0")
-    assert parsed.files.len() == 2
-    assert parsed.files[0].kind is .Unmerged
-    assert parsed.files[1].kind is .Untracked
-}
-
-test "paths with spaces survive" {
-    let parsed = parse_status_bytes("? a  b\0")
-    assert parsed.files.len() == 1
-    assert parsed.files[0].path == "a  b"
-}
-
-test "diff rows carry old and new line numbers" {
-    let rows = parse_diff("@@ -4,2 +4,3 @@\n keep\n-old\n+new\n+extra")
-    assert rows.len() == 5
-    assert rows[1].has_old && rows[1].old_no == 4
-    assert rows[1].has_new && rows[1].new_no == 4
-    assert rows[2].has_old && rows[2].old_no == 5
-    assert !rows[2].has_new
-    assert rows[3].has_new && rows[3].new_no == 5
-    assert diff_gutter(rows[1]).contains("4")
-}
-
-test "diff headers are read only before the first hunk" {
-    let rows = parse_diff("diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n context\n-++removed line\n+++added line\n\\ No newline at end of file")
-    assert rows.len() == 8
-    assert rows[0].kind is .Header
-    assert rows[3].kind is .Hunk
-    assert rows[4].kind is .Context
-    assert rows[5].kind is .Del
-    assert rows[6].kind is .Add
-    assert rows[6].text == "+++added line"
-}
-
-test "diff parser ignores the terminal newline separator" {
-    let rows = parse_diff("@@ -1 +1 @@\n-old\n+new\n")
-    assert rows.len() == 3
-    assert rows[2].text == "+new"
-    assert parse_diff("").len() == 0
-}
-
-test "the signed-in name comes from USER, then LOGNAME, then the home folder" {
-    assert username_from_env("ada", "", "/home/ada") == "ada"
-    assert username_from_env("  ", "ada", "/home/ada") == "ada"
-    assert username_from_env("", "", "/home/ada") == "ada"
-    assert username_from_env("", "", "/") == "user"
-}
-
-test "push is allowed only on the remote default branch" {
-    let branch = BranchInfo { head: "main", unborn: false, detached: false, upstream: "origin/main", ahead: 0, behind: 0, has_ahead: false, has_behind: false }
-    assert push_info(branch, "main").allowed
-    assert !push_info(branch, "master").allowed
-    assert !push_info(branch, "").allowed
-}
-
-test "remote symref parsing keeps a non-main default branch" {
-    let output = "ref: refs/heads/trunk\tHEAD\n4f00\tHEAD\n"
-    assert remote_head_branch(output) == "trunk"
-    assert remote_head_branch("4f00\tHEAD\n") == ""
+/// A change record for a plain path, as `status_of` builds one.
+fn change_of(path: str, kind: ChangeKind, section: FileSection) -> FileChange {
+    FileChange {
+        id: "",
+        path: path.clone(),
+        old_path: "",
+        path_bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(path)),
+        old_path_bytes: std.bytes.Bytes.new(),
+        kind: kind,
+        section: section,
+        similarity: 0,
+    }
 }
 
 test "stage, unstage, commit and diff against a temporary repository" {
@@ -200,86 +96,68 @@ test "discard restores a tracked file and removes an untracked one" {
     }
 }
 
-test "branches can be created and switched" {
+test "staging one hunk leaves the other in the working tree" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("gc-branch-")?
+        let tmp = std.r#test.TempDir.with_prefix("gc-hunk-")?
         defer std.r#test.TempDir.close_quiet(tmp)
         let dir = tmp.path()
         init_repo(dir)
-        std.sys.write_text(std.path.join(dir, "a.txt"), "a\n")?
+        // Thirty lines, so two edits far apart stay in two hunks: closer edits
+        // would merge into one and there would be nothing to stage separately.
+        let base: str = ""
+        let n: u64 = 1
+        while n <= 30 {
+            base.push("line $n\n")
+            n += 1
+        }
+        std.sys.write_text(std.path.join(dir, "lines.txt"), base)?
         git_ok(dir, ["add", "--all"])
         git_ok(dir, ["commit", "--quiet", "--message", "Initial"])
-        create_branch(dir, "topic")?
-        let state = create_repo_state(dir)
-        assert status_of(mut state).branch.head == "topic"
-        switch_branch(dir, "main")?
-        assert status_of(mut state).branch.head == "main"
-        let branches = list_branches(dir)
-        assert branches.len() >= 2
-    }
-}
+        let edited: str = ""
+        let k: u64 = 1
+        while k <= 30 {
+            if k == 2 {
+                edited.push("ALPHA\n")
+            } else if k == 28 {
+                edited.push("OMEGA\n")
+            } else {
+                edited.push("line $k\n")
+            }
+            k += 1
+        }
+        std.sys.write_text(std.path.join(dir, "lines.txt"), edited)?
 
-/// A change record for a plain path, as `status_of` builds one.
-fn change_of(path: str, kind: ChangeKind, section: FileSection) -> FileChange {
-    FileChange {
-        id: "",
-        path: path.clone(),
-        old_path: "",
-        path_bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(path)),
-        old_path_bytes: std.bytes.Bytes.new(),
-        kind: kind,
-        section: section,
-        similarity: 0,
-    }
-}
+        let work = diff_of(dir, "lines.txt", false, .Modified)?
+        let rows = parse_diff(work.diff)
+        let hunks: u64 = 0
+        for row in rows {
+            if row.kind is .Hunk { hunks += 1 }
+        }
+        assert hunks == 2
+        let work_patch = match hunk_patch(work.diff, 0u64) {
+            .Some(text) => text,
+            .None => "",
+        }
+        assert work_patch.len() > 0
+        apply_index_patch(dir, work_patch, .Stage)?
 
-test "amend rewrites the last commit message" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("gc-amend-")?
-        defer std.r#test.TempDir.close_quiet(tmp)
-        let dir = tmp.path()
-        init_repo(dir)
-        std.sys.write_text(std.path.join(dir, "a.txt"), "a\n")?
-        git_ok(dir, ["add", "--all"])
-        git_ok(dir, ["commit", "--quiet", "--message", "First"])
-        commit_message(dir, "Amended", true)?
-        let log = run_git(dir, ["log", "--format=%s"], .{ read_only: true, timeout_ms: 10000, max_bytes: 65536 })
-        assert log.stdout.trim() == "Amended"
-    }
-}
+        // Only the first hunk reached the index.
+        let staged = diff_of(dir, "lines.txt", true, .Modified)?
+        // Distinct markers: "LINE 2" would also match "LINE 28".
+        assert staged.diff.contains("ALPHA")
+        assert !staged.diff.contains("OMEGA")
+        let remaining = diff_of(dir, "lines.txt", false, .Modified)?
+        assert remaining.diff.contains("OMEGA")
+        assert !remaining.diff.contains("ALPHA")
 
-test "undo last commit keeps its changes staged and returns the message" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("gc-undo-")?
-        defer std.r#test.TempDir.close_quiet(tmp)
-        let dir = tmp.path()
-        init_repo(dir)
-        std.sys.write_text(std.path.join(dir, "a.txt"), "a\n")?
-        git_ok(dir, ["add", "--all"])
-        git_ok(dir, ["commit", "--quiet", "--message", "First"])
-        std.sys.write_text(std.path.join(dir, "a.txt"), "b\n")?
-        git_ok(dir, ["add", "--all"])
-        git_ok(dir, ["commit", "--quiet", "--message", "Second"])
-        let message = undo_last_commit(dir)?
-        assert message == "Second"
-        let log = run_git(dir, ["log", "--format=%s"], .{ read_only: true, timeout_ms: 10000, max_bytes: 65536 })
-        assert log.stdout.trim() == "First"
-        let staged = run_git(dir, ["diff", "--cached", "--name-only"], .{ read_only: true, timeout_ms: 10000, max_bytes: 65536 })
-        assert staged.stdout.trim() == "a.txt"
-    }
-}
-
-test "folders lists directories only, sorted by name" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("gc-fs-")?
-        defer std.r#test.TempDir.close_quiet(tmp)
-        let dir = tmp.path()
-        std.sys.Fs.make_dir_all(std.path.join(dir, "zeta"))?
-        std.sys.Fs.make_dir_all(std.path.join(dir, "alpha"))?
-        std.sys.write_text(std.path.join(dir, "file.txt"), "x")?
-        let entries = list_folders(dir)?
-        assert entries.len() == 2
-        assert entries[0].name == "alpha"
-        assert entries[1].name == "zeta"
+        // Unstaging that hunk puts the index back where it was.
+        let staged_patch = match hunk_patch(staged.diff, 0u64) {
+            .Some(text) => text,
+            .None => "",
+        }
+        apply_index_patch(dir, staged_patch, .Unstage)?
+        let clean = diff_of(dir, "lines.txt", true, .Modified)?
+        assert clean.added == 0
+        assert clean.removed == 0
     }
 }

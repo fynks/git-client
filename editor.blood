@@ -1,0 +1,530 @@
+/// Native editor state, bounded file loading and atomic saving.
+///
+/// `ui.SharedDocument` is the only editing buffer: this module owns its
+/// lifetime, the original file's metadata and line-ending convention, and every
+/// write. It draws nothing and does no Git work.
+namespace git_client
+
+/// Matches `pkg/ui`'s 1 MiB retained-editor cap and stays well inside its
+/// 65,536 visual-line budget, leaving room for soft wrapping.
+pub const EDITOR_MAX_BYTES: u64 = 1048576
+pub const EDITOR_MAX_LINES: u64 = 16000
+/// Debounce window: one write 700 ms after the last committed edit.
+pub const AUTOSAVE_DELAY_MS: i64 = 700
+/// Matches an in-file search keeps. Enough to navigate a file, bounded so a
+/// one-character query cannot walk a megabyte and hand back a hundred thousand rows.
+pub const FIND_LIMIT: u64 = 200
+
+/// The main window of `ui.app.run` is sequence 1 in `ui.app.Runner`.
+const EDITOR_WINDOW: u64 = 1
+const EDITOR_PANE_CAP: u64 = 4
+const HISTORY_EDITS: u64 = 100
+const HISTORY_BYTES: u64 = 524288
+const FILE_MODE_MASK: u32 = 4095
+const DEFAULT_FILE_MODE: u32 = 420
+const UTF8_BOM: str = "\u{FEFF}"
+
+/// The line-ending convention the file had when it was opened. The buffer is
+/// always LF; the original convention is restored when saving, so a one-line
+/// edit never rewrites every line ending in the file.
+@derive(Copy, Eq)
+pub enum NewlineStyle {
+    Lf
+    Crlf
+    Cr
+}
+
+@derive(Copy, Eq)
+pub enum SaveState {
+    Saved
+    Unsaved
+    Saving
+    Failed
+}
+
+@derive(Copy, Eq)
+pub enum EditorConflict {
+    None
+    ExternalChange
+    ExternalDelete
+}
+
+@derive(Copy, Eq)
+pub enum SaveKind {
+    Auto
+    Manual
+}
+
+@derive(Copy, Eq)
+pub enum SaveOutcome {
+    Saved
+    Skipped
+    Conflict
+    Failed
+}
+
+/// Identity and timestamps of the file as opened or last saved. An atomic
+/// replacement changes the file id, so an external save is caught even when two
+/// writes land inside the same timestamp tick.
+@derive(Copy, Eq)
+pub struct FileStamp {
+    pub id: Option<std.sys.FileId>
+    pub size: u64
+    pub modified: std.time.Timestamp
+    pub changed: std.time.Timestamp
+    pub mode: u32
+}
+
+/// One open document plus the on-disk facts needed to save it safely.
+pub struct EditorState {
+    /// Repository-relative path, forward slashes.
+    pub path: str
+    /// Absolute path; no symbolic link in its final component.
+    pub abs_path: str
+    pub doc: ui.SharedDocument
+    pub pane: ui.authority.Owner
+    /// Monotonic document lifetime. It selects a fresh `ui.Id` (document
+    /// identities are unique across lifetimes) and rejects stale auto-saves.
+    pub generation: u64
+    /// Revision observed at the last successful load or save.
+    pub saved_rev: u64
+    pub dirty: bool
+    pub stamp: FileStamp
+    pub newlines: NewlineStyle
+    pub bom: bool
+    pub save_state: SaveState
+    pub error: str
+    pub conflict: EditorConflict
+    pub autosave: bool
+    /// Revision an in-flight auto-save timer was scheduled for, or 0.
+    pub autosave_due: u64
+}
+
+pub fn stamp_of(st: std.sys.Stat) -> FileStamp {
+    let mode = if st.mode == 0u16 { DEFAULT_FILE_MODE } else { st.mode.to_u32() & FILE_MODE_MASK }
+    FileStamp {
+        id: st.file_id(),
+        size: st.len,
+        modified: st.modified,
+        changed: st.changed,
+        mode: mode,
+    }
+}
+
+/// Whether the on-disk identity, size and timestamps still match the stamp.
+pub fn same_stamp(a: FileStamp, b: FileStamp) -> bool {
+    a.id == b.id && a.size == b.size && a.modified == b.modified && a.changed == b.changed
+}
+
+/// Pure shape check for a repository-relative path: no roots, no `.`/`..`, no
+/// backslashes, no empty segments, nothing inside `.git`.
+pub fn rel_path_ok(rel_path: str) -> bool {
+    let clean = rel_path.trim()
+    if clean.len() == 0 || clean.len() > 4096u64 { return false }
+    if clean.starts_with("/") || clean.starts_with("\\") { return false }
+    let b: [u8] = clean
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 0 || b[i] == 92u8 { return false }
+        i += 1
+    }
+    for part in clean.split("/") {
+        if part.len() == 0 || part == "." || part == ".." { return false }
+        if std.text.ascii_lower_str(part) == ".git" { return false }
+    }
+    true
+}
+
+/// Resolves `rel_path` inside `repo_root` and refuses anything that escapes it.
+///
+/// Both sides are resolved, so a symlinked directory cannot smuggle a path out.
+/// The final component is checked with `stat` (lstat): an atomic save would
+/// otherwise replace the link rather than write through it.
+pub fn repo_file_path(repo_root: str, rel_path: str) -> Option<str> needs { std.sys.Fs } {
+    if !rel_path_ok(rel_path) { return .None }
+    let root = std.sys.Fs.resolve(repo_root) catch { std.sys.IoError { .. } => return .None }
+    let candidate = std.path.join(root, rel_path.trim())
+    let resolved = std.sys.Fs.resolve(candidate) catch { std.sys.IoError { .. } => return .None }
+    let prefix = if root.ends_with("/") { root.clone() } else { "$root/" }
+    if resolved != root && !resolved.starts_with(prefix) { return .None }
+    let st = std.sys.Fs.stat(candidate) catch { std.sys.IoError { .. } => return .None }
+    if !(st.kind is .File) { return .None }
+    .Some(candidate)
+}
+
+/// Embedded NULs, or a run of other C0 controls, mean binary: the editor reads
+/// text, so it says so instead of loading mojibake.
+pub fn binary_bytes(bs: [u8]) -> bool {
+    let controls: u64 = 0
+    let i: u64 = 0
+    while i < bs.len {
+        let c = bs[i]
+        if c == 0 { return true }
+        if c < 32u8 && c != 9u8 && c != 10u8 && c != 13u8 { controls += 1 }
+        i += 1
+    }
+    if bs.len > 0 && controls * 20u64 > bs.len { return true }
+    false
+}
+
+/// Which line ending dominates the file. A mixed file adopts the majority.
+pub fn detect_newlines(text: str) -> NewlineStyle {
+    let crlf: u64 = 0
+    let lf: u64 = 0
+    let cr: u64 = 0
+    let b: [u8] = text
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] == 13u8 {
+            if i + 1u64 < b.len && b[i + 1u64] == 10u8 {
+                crlf += 1
+                i += 2
+                continue
+            }
+            cr += 1
+        } else if b[i] == 10u8 {
+            lf += 1
+        }
+        i += 1
+    }
+    if crlf > 0 && crlf >= lf && crlf >= cr { return .Crlf }
+    if cr > lf { return .Cr }
+    .Lf
+}
+
+/// CRLF and lone CR both become LF for the buffer. Byte-level, so it cannot
+/// disturb a multi-byte UTF-8 sequence. Takes the text by value: a file that is
+/// already LF is handed straight back, so opening it copies nothing.
+pub fn normalize_to_lf(move text: str) -> str {
+    let b: [u8] = text
+    if std.bytes.find_byte(b, 0u64, b.len, 13u8) >= b.len { return text }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] == 13u8 {
+            out.push_byte(10)
+            if i + 1u64 < b.len && b[i + 1u64] == 10u8 { i += 1 }
+        } else {
+            out.push_byte(b[i])
+        }
+        i += 1
+    }
+    // Only CR/LF bytes were rewritten, so this cannot fail; keep a safe default.
+    // Only ASCII CR and LF bytes are rewritten, so this cannot be invalid UTF-8.
+    std.text.from_utf8_lossy(out)
+}
+
+/// Serializes the LF buffer back to the file's own convention, with its BOM.
+/// Takes the buffer by value: an LF file without a BOM is written straight back,
+/// CRLF and CR take one byte pass, so a save never allocates a line at a time.
+pub fn serialize_editor_text(move text: str, newlines: NewlineStyle, bom: bool) -> str {
+    if newlines is .Lf {
+        if !bom { return text }
+        return "$UTF8_BOM$text"
+    }
+    let b: [u8] = text
+    let out: Vec<u8> = []
+    // The UTF-8 BOM, byte by byte: EF BB BF.
+    if bom { out.push_bytes([239u8, 187u8, 191u8]) }
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] == 10u8 {
+            match newlines {
+                .Lf => out.push_byte(10u8),
+                .Crlf => out.push_bytes([13u8, 10u8]),
+                .Cr => out.push_byte(13u8),
+            }
+        } else {
+            out.push_byte(b[i])
+        }
+        i += 1
+    }
+    // Only ASCII CR and LF bytes are rewritten, so this cannot be invalid UTF-8.
+    std.text.from_utf8_lossy(out)
+}
+
+/// Loads a regular UTF-8 text file inside `repo_root` into a fresh document.
+/// `generation` must be unique across every `SharedDocument` lifetime.
+pub fn open_editor_file(repo_root: str, rel_path: str, generation: u64) -> EditorState
+    needs { std.sys.Fs } fails { Fail } {
+    let .Some(abs) = repo_file_path(repo_root, rel_path) else {
+        fail Fail { message: "Only regular files inside this repository can be edited.", code: "bad_path" }
+    }
+    let st = std.sys.Fs.stat(abs) catch { _ =>
+        fail Fail { message: "Could not read the file's details.", code: "stat_error" }
+    }
+    if !(st.kind is .File) {
+        fail Fail { message: "Only regular files can be edited.", code: "not_regular" }
+    }
+    if st.len > EDITOR_MAX_BYTES {
+        fail Fail { message: "File is too large to edit (limit 1 MiB).", code: "too_large" }
+    }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(abs, EDITOR_MAX_BYTES) catch {
+        std.sys.IoError { .. } => fail Fail { message: "Could not read the file safely.", code: "read_error" }
+    }
+    // Validate and take the buffer over in one step: `into_str` keeps the bytes
+    // that were just read instead of copying them, so opening a file of any size
+    // copies nothing beyond the read itself.
+    let text = std.bytes.Bytes.into_str(move raw) catch { std.Malformed { .. } =>
+        fail Fail { message: "File is not valid UTF-8.", code: "invalid_utf8" }
+    }
+    if binary_bytes(text) {
+        fail Fail { message: "Binary file. The editor opens text only.", code: "binary" }
+    }
+    let bom = text.starts_with(UTF8_BOM)
+    // Without a BOM the buffer is handed on untouched; a BOM costs one copy.
+    let body = if bom { text[UTF8_BOM.len()..text.len()].clone() } else { text }
+    let newlines = detect_newlines(body)
+    // `body` is handed over: an LF file is normalised in place, at no cost.
+    let normalized = normalize_to_lf(move body)
+    let nb: [u8] = normalized
+    if std.bytes.count_byte(nb, 10) + 1 > EDITOR_MAX_LINES {
+        fail Fail { message: "Too many lines to edit (limit $EDITOR_MAX_LINES).", code: "too_many_lines" }
+    }
+    let limit = ui.doc.HistoryLimit { edits: HISTORY_EDITS, bytes: HISTORY_BYTES }
+    let .Some(doc) = ui.SharedDocument.new(ui.key("editor-doc").index(generation), move normalized, limit, EDITOR_PANE_CAP) else {
+        fail Fail { message: "Could not create the editor document.", code: "doc_error" }
+    }
+    let .Some(pane) = doc.mount(ui.key("editor-pane"), EDITOR_WINDOW) else {
+        fail Fail { message: "Could not mount the editor pane.", code: "pane_error" }
+    }
+    let stamp = stamp_of(st)
+    let rev = doc.rev()
+    EditorState {
+        path: rel_path.trim().clone(),
+        abs_path: abs.clone(),
+        doc: move doc,
+        pane: pane,
+        generation: generation,
+        saved_rev: rev,
+        dirty: false,
+        stamp: stamp,
+        newlines: newlines,
+        bom: bom,
+        save_state: .Saved,
+        error: "",
+        conflict: .None,
+        autosave: true,
+        autosave_due: 0,
+    }
+}
+
+/// The editor's line pitch in points. `gui.editor_style` sets it on the font and
+/// the find jump scrolls by it, so the two cannot drift apart.
+pub const EDITOR_LINE_H: f32 = 20.0
+
+/// Scroll that puts line `line` (1-based) two lines below the top of the view, so a
+/// hit arrives with the lines before it still readable.
+pub fn scroll_for_line(line: u64) -> f32 {
+    if line > 2u64 { (line - 2u64).to_f32() * EDITOR_LINE_H } else { 0.0 }
+}
+
+/// One hit of an in-file search. Copy: rows read it out of a list every frame.
+@derive(Copy, Eq)
+pub struct SearchHit {
+    /// Byte offset of the match in the document.
+    pub at: u64
+    /// Match length in bytes: the query's length.
+    pub span: u64
+    /// 1-based line number.
+    pub line: u64
+}
+
+/// Every occurrence of `query` in `text`, case-insensitively, capped at `limit`.
+///
+/// ASCII folds case only: a byte above 127 never equals a folded ASCII byte, so a
+/// UTF-8 document cannot produce a false match and the scan needs no decoding. A
+/// query is a single-line field's text, and the scan still counts the newlines it
+/// steps over, so a hit's line number is exact whatever the query holds.
+pub fn find_matches(text: str, query: str, limit: u64) -> Vec<SearchHit> {
+    let hits: Vec<SearchHit> = []
+    let q = query.len()
+    if q == 0u64 || limit == 0u64 { return hits }
+    let t: [u8] = text
+    let p: [u8] = query
+    let first = fold_byte(p[0])
+    let i: u64 = 0
+    let line: u64 = 1
+    while i + q <= t.len && hits.len() < limit {
+        if t[i] == 10u8 { line += 1 }
+        if fold_byte(t[i]) == first && folded_at(t, p, i) {
+            hits.push(SearchHit { at: i, span: q, line: line })
+            // Non-overlapping, like a find bar; the skipped span still counts its newlines.
+            let k: u64 = i
+            while k < i + q {
+                if t[k] == 10u8 { line += 1 }
+                k += 1
+            }
+            i += q
+            continue
+        }
+        i += 1
+    }
+    hits
+}
+
+/// ASCII lower case. Bytes above 127 pass through, so a folded comparison cannot
+/// match one against an ASCII byte.
+priv fn fold_byte(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+priv fn folded_at(t: [u8], p: [u8], at: u64) -> bool {
+    let i: u64 = 0
+    while i < p.len {
+        if fold_byte(t[at + i]) != fold_byte(p[i]) { return false }
+        i += 1
+    }
+    true
+}
+
+/// Whether the buffer holds edits that are not on disk.
+pub fn editor_dirty(ed: Option<EditorState>) -> bool {
+    match ed {
+        .Some(x) => x.dirty,
+        .None => false,
+    }
+}
+
+/// Whether a delayed auto-save still describes the live document.
+pub fn autosave_eligible(ed: EditorState, generation: u64, rev: u64) -> bool {
+    if !ed.autosave || !ed.dirty || ed.path.len() == 0 { return false }
+    if ed.generation != generation || ed.doc.rev() != rev { return false }
+    if ed.saved_rev == rev { return false }
+    ed.conflict is .None
+}
+
+/// Checks the working-tree file for changes since it was opened or last saved.
+pub fn external_state(ed: EditorState) -> EditorConflict needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(ed.abs_path) catch { std.sys.IoError { .. } => return .ExternalDelete }
+    if !(st.kind is .File) { return .ExternalDelete }
+    if same_stamp(ed.stamp, stamp_of(st)) { .None } else { .ExternalChange }
+}
+
+/// Atomically replaces the working-tree file with the buffer.
+///
+/// Auto-saves use a fast atomic rename; explicit saves also flush the file and
+/// its directory. Both stage into an exclusive sibling temp with the original
+/// permission bits, so a failure leaves the previous contents untouched.
+pub fn save_editor_document(mut ed: EditorState, repo_root: str, kind: SaveKind) -> SaveOutcome
+    needs { std.sys.Fs } {
+    if ed.path.len() == 0 || !ed.dirty {
+        return .Skipped
+    }
+    // A save consumes the pending auto-save slot; the next edit re-arms it.
+    ed.autosave_due = 0u64
+    // An outside change outranks everything: a deleted or replaced file is a
+    // conflict with an explicit way out, never a silent recreate.
+    let external = external_state(ed)
+    if !(external is .None) {
+        ed.conflict = external
+        ed.save_state = .Unsaved
+        ed.error = if external is .ExternalDelete {
+            "The file was removed outside Git Client. Reload, overwrite or cancel."
+        } else {
+            "The file changed outside Git Client. Reload, overwrite or cancel."
+        }
+        return .Conflict
+    }
+    // Containment is re-checked: the path must still be the same regular file.
+    let .Some(abs) = repo_file_path(repo_root, ed.path) else {
+        ed.save_state = .Failed
+        ed.error = "The file is no longer a regular file inside this repository."
+        return .Failed
+    }
+    if abs != ed.abs_path {
+        ed.save_state = .Failed
+        ed.error = "The file now resolves elsewhere. Reload or open it again."
+        return .Failed
+    }
+    ed.save_state = .Saving
+    ed.error = ""
+    // Own the buffer before serializing: `doc.text()` lends a view of the
+    // document and `ed` is written to below. The serializer takes it by value, so
+    // an LF file without a BOM is written back without another copy.
+    let source = ed.doc.text().to_owned()
+    let text = serialize_editor_text(move source, ed.newlines, ed.bom)
+    if text.len() > EDITOR_MAX_BYTES {
+        ed.save_state = .Failed
+        ed.error = "The document is over the 1 MiB editor limit. Shorten it before saving."
+        return .Failed
+    }
+    let mode = ed.stamp.mode
+    let staged = std.sys.AtomicFile.create(abs, mode) catch { std.sys.IoError { .. } => {
+        ed.save_state = .Failed
+        ed.error = "Save failed: no temporary file could be created next to the original."
+        return .Failed
+    } }
+    let write_err: Option<std.sys.IoError> = try {
+        std.sys.AtomicFile.write_all(staged, text)?
+        std.Option.None
+    } catch {
+        e => std.Option.Some { value: e },
+    }
+    match write_err {
+        .Some(_) => {
+            std.sys.AtomicFile.abort(move staged)
+            ed.save_state = .Failed
+            ed.error = "Save failed: the temporary file could not be written. The original is unchanged."
+            return .Failed
+        },
+        .None => {},
+    }
+    let sync: Option<std.os.SyncMode> = if kind is .Manual {
+        std.Option.Some { value: std.os.SyncMode.Stable }
+    } else {
+        std.Option.None
+    }
+    let commit_err: Option<std.sys.IoError> = try {
+        std.sys.AtomicFile.commit_with(move staged, sync)?
+        std.Option.None
+    } catch {
+        e => std.Option.Some { value: e },
+    }
+    if commit_err is .Some(_) {
+        ed.save_state = .Failed
+        ed.error = "Save failed: the file could not be replaced. The previous contents are intact."
+        return .Failed
+    }
+    let fresh = std.sys.Fs.stat(ed.abs_path) catch { std.sys.IoError { .. } => {
+        ed.saved_rev = ed.doc.rev()
+        ed.dirty = false
+        ed.save_state = .Failed
+        ed.error = "Saved, but the new file details could not be read. Refresh before editing again."
+        return .Failed
+    } }
+    ed.stamp = stamp_of(fresh)
+    ed.saved_rev = ed.doc.rev()
+    ed.dirty = false
+    ed.save_state = .Saved
+    ed.conflict = .None
+    ed.error = ""
+    .Saved
+}
+
+/// "Overwrite" on an external-change conflict: adopt the file's current
+/// metadata and write the buffer over it.
+pub fn overwrite_editor_document(mut ed: EditorState, repo_root: str) -> SaveOutcome
+    needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(ed.abs_path) catch { std.sys.IoError { .. } => return .Failed }
+    if st.kind is .File {
+        // Adopt the new identity and times, but keep the mode the file already had.
+        let keep_mode = ed.stamp.mode
+        ed.stamp = stamp_of(st)
+        ed.stamp.mode = keep_mode
+    }
+    ed.conflict = .None
+    ed.error = ""
+    save_editor_document(mut ed, repo_root, .Manual)
+}
+
+/// Label for the save-state indicator. Never an icon on its own.
+pub fn save_state_label(state: SaveState) -> str {
+    match state {
+        .Saved => "Saved",
+        .Unsaved => "Unsaved changes",
+        .Saving => "Saving...",
+        .Failed => "Save failed",
+    }
+}
+

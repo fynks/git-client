@@ -19,6 +19,11 @@ pub enum GuiMsg {
     ToggleStaged
     ToggleChanges
     OpenBranches
+    ToggleFiles
+    ShowTab { tab: SidebarTab }
+    ToggleTreeDir { path: str }
+    TreeFileOpen { path: str }
+    HunkApply { index: u64 }
     Help
     CloseDialog
     CloseRepo
@@ -29,8 +34,6 @@ pub enum GuiMsg {
     ConfirmYes
     ConfirmNo
     CommitEdited { text: str }
-    FileQueryEdited { text: str }
-    ClearFileQuery
     BranchEdited { text: str }
     CloneUrlEdited { text: str }
     CloneDestEdited { text: str }
@@ -41,7 +44,40 @@ pub enum GuiMsg {
     BranchPick { index: u64 }
     BranchCreate
     DoClone
+    EditorChanged { change: ui.EditorChange }
+    EditorSave
+    EditorAutosave { generation: u64, rev: u64 }
+    EditorToggleAutosave
+    EditorReload
+    EditorOverwrite
+    EditorCancelConflict
+    EditorClose
+    EditorModeDiff
+    FindOpen
+    FindClose
+    FindQueryEdited { text: str }
+    FindStep { forward: bool }
+    /// A wheel or touchpad scroll over the file's text: `dy` points down, and the
+    /// editor's own height, which is the viewport the scroll is clamped to.
+    EditorScroll { dy: f32, view_h: f32 }
+    /// The pointer went down in the text, so the pane holds the keyboard.
+    EditorEngaged
+    /// The pointer went down in the query field, so the pane does not.
+    FindEngaged
+    ToggleSidebar
+    EditorOpenSelected
+    EditorSaveAndContinue
+    EditorDiscardAndContinue
+    EditorCancelPending
     Quit
+}
+
+/// The sidebar's two views, one per activity-bar tab: the file tree, and Source
+/// Control's change lists with the commit box.
+@derive(Copy, Eq)
+pub enum SidebarTab {
+    Explorer
+    SourceControl
 }
 
 @derive(Copy, Eq)
@@ -53,6 +89,19 @@ pub enum GuiDialog {
     ConfirmDiscard
     Help
     UndoCommit
+    EditorUnsaved
+}
+
+/// The action the unsaved-changes guard is holding back, resumed once the user
+/// chooses Save or Discard. Nothing here can lose the buffer by itself.
+pub enum EditorPending {
+    None
+    OpenFile { path: str }
+    CloseEditor
+    CloseRepo
+    OpenRepo { path: str }
+    Clone
+    Quit
 }
 
 pub struct GuiApp {
@@ -73,12 +122,45 @@ pub struct GuiApp {
     pub folders: Vec<FsEntry>
     pub folder_path: str
     pub commit: str
-    pub file_query: str
+    /// Which activity-bar tab the sidebar shows.
+    pub sidebar_tab: SidebarTab
+    /// Whether the sidebar panel is showing. Clicking the tab already open closes it
+    /// and leaves the activity strip, so the code can have the whole width.
+    pub sidebar_open: bool
+    /// Whether the open file holds the keyboard. A wheel scroll has to clear it,
+    /// because a focused editor owns its own scroll and ignores the pane's.
+    pub editor_focused: bool
     pub branch_name: str
     pub clone_url: str
     pub clone_dest: str
     pub open_path: str
     pub discard_index: u64
+    /// The file open in the editor, if any. Its `ui.SharedDocument` is the only
+    /// editing buffer; nothing else copies the text.
+    pub editor: Option<EditorState>
+    /// Edit shows the editor in the diff panel; Diff shows the patch.
+    pub editor_mode: bool
+    /// Increments per opened document, so document identities never repeat.
+    pub editor_gen: u64
+    /// In-file search: whether its row is open, what was typed, the matches found
+    /// for that query, and which of them the caret is on.
+    pub find_open: bool
+    pub find_query: str
+    pub find_hits: Vec<SearchHit>
+    pub find_index: u64
+    /// The action the unsaved-changes guard is holding back.
+    pub pending: EditorPending
+    /// Whether the sidebar's Files section is unfolded.
+    pub files_open: bool
+    /// Git's file list for this repository, sorted. Read by the tree, which never
+    /// walks the directory tree itself.
+    pub tree_files: Vec<str>
+    /// The rows the tree draws, rebuilt when the list, the expansion or the Git
+    /// state changes. Drawing never folds the list again.
+    pub tree_rows: Vec<TreeRow>
+    /// Expanded directory paths.
+    pub tree_open: Vec<str>
+    pub tree_truncated: bool
 }
 
 pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -103,20 +185,75 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         folders: [],
         folder_path: "",
         commit: "",
-        file_query: "",
+        sidebar_tab: .SourceControl,
+        sidebar_open: true,
+        editor_focused: false,
         branch_name: "",
         clone_url: "",
         clone_dest: "",
         open_path: "",
         discard_index: 0,
+        editor: .None,
+        editor_mode: false,
+        editor_gen: 0,
+        find_open: false,
+        find_query: "",
+        find_hits: [],
+        find_index: 0,
+        pending: .None,
+        files_open: true,
+        tree_files: [],
+        tree_rows: [],
+        tree_open: [],
+        tree_truncated: false,
     }
     if app.status.open { load_gui_diff_boot(app) } else { app }
 }
 
 fn load_gui_diff_boot(move app: GuiApp) -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let next = app
+    load_tree(mut next)
     load_gui_diff(mut next)
     next
+}
+
+/// Re-reads Git's file list and folds it again. This is the only place that asks
+/// Git for the list, so a refresh costs one `git ls-files`.
+fn load_tree(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if app.status.open {
+        app.tree_files = list_git_files(app.status.repo_path, TREE_FILE_LIMIT)
+    } else {
+        app.tree_files = []
+    }
+    // The file list is the truth: a folder it no longer holds is not expanded anymore.
+    app.tree_open = retain_open(app.tree_open, app.tree_files)
+    rebuild_tree(mut app)
+}
+
+/// Folds the cached file list into rows. No Git command runs here: a refresh
+/// after a save, an expand click and a keystroke in the filter all land here.
+fn rebuild_tree(mut app: GuiApp) {
+    if !app.status.open {
+        app.tree_rows = []
+        app.tree_truncated = false
+        return
+    }
+    let view = build_tree(app.tree_files, app.tree_open, app.status.files, TREE_ROW_LIMIT)
+    app.tree_rows = view.rows
+    app.tree_truncated = view.truncated
+}
+
+/// Folds or unfolds one directory. The rows are rebuilt because every row under
+/// it appears or disappears.
+fn toggle_tree_dir(mut app: GuiApp, path: str) {
+    let next: Vec<str> = []
+    let found = false
+    for open in app.tree_open {
+        if open == path { found = true } else { next.push(open.clone()) }
+    }
+    if !found { next.push(path.clone()) }
+    app.tree_open = next
+    rebuild_tree(mut app)
 }
 
 fn gui_note(mut app: GuiApp, error: bool, message: str) {
@@ -135,19 +272,341 @@ fn load_gui_diff(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Proce
 fn reload_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     app.status = status_of(mut app.state)
     if app.status.open {
+        load_tree(mut app)
         load_gui_diff(mut app)
     } else {
+        app.tree_files = []
+        app.tree_rows = []
         app.diff = blank_diff()
         app.diff_rows.clear()
     }
 }
 
-/// Whether a file path passes the sidebar filter: case-insensitive, any part of
-/// the path. An empty filter passes every file.
-pub fn file_matches(path: str, query: str) -> bool {
-    let needle = std.text.ascii_lower_str(query.trim())
-    if needle.len() == 0 { return true }
-    std.text.ascii_lower_str(path).contains(needle)
+/// After a save: refresh the Git state the status bar shows, and the diff only
+/// when it is on screen. Editing does not pay for a `git diff` per save.
+fn refresh_after_save(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    app.status = status_of(mut app.state)
+    app.selected = clamp_selected(app.selected, app.status.files.len())
+    // The file list itself cannot change from a save, so the tree only refolds
+    // what it already has; no second Git command runs here.
+    rebuild_tree(mut app)
+    if !app.editor_mode { load_gui_diff(mut app) }
+}
+
+
+fn ask_editor_guard(mut app: GuiApp, pending: EditorPending) {
+    app.pending = pending.clone()
+    app.dialog = .EditorUnsaved
+}
+
+/// Drops the document. Only the guard and a successful repository change call
+/// this: `ui.SharedDocument` owns the text, so nothing else keeps a copy.
+fn close_editor(mut app: GuiApp) {
+    app.editor = .None
+    app.editor_mode = false
+    reset_find(mut app)
+}
+
+fn close_repo_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    app.status = close_repo(mut app.state)
+    app.selected = 0
+    app.diff = blank_diff()
+    app.diff_rows.clear()
+    close_editor(mut app)
+    gui_note(mut app, false, "Repository closed.")
+}
+
+fn open_repo_now(mut app: GuiApp, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match try open_repo(mut app.state, path) {
+        .Ok(st) => {
+            app.status = st
+            app.dialog = .None
+            app.selected = 0
+            close_editor(mut app)
+            load_gui_diff(mut app)
+            gui_note(mut app, false, "Repository opened.")
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+fn clone_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match try clone_repo(mut app.state, app.clone_url, app.clone_dest) {
+        .Ok(st) => {
+            app.status = st
+            app.dialog = .None
+            app.selected = 0
+            close_editor(mut app)
+            load_gui_diff(mut app)
+            gui_note(mut app, false, "Repository cloned.")
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+/// Loads `path` from the working tree into a fresh document identity. The
+/// repository is re-checked here, so a stale sidebar row cannot hand us a path
+/// from the repository that was open before this one.
+fn open_editor_path(mut app: GuiApp, path: str) needs { std.sys.Fs } {
+    if !app.status.open {
+        gui_note(mut app, true, "Open a repository first.")
+        return
+    }
+    app.editor_gen += 1u64
+    match try open_editor_file(app.status.repo_path, path, app.editor_gen) {
+        .Ok(ed) => {
+            app.editor = .Some(ed)
+            app.editor_mode = true
+            reset_find(mut app)
+            gui_note(mut app, false, "Editing $path")
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+/// Opens `path` unless another document with unsaved edits would be replaced.
+fn request_editor_open(mut app: GuiApp, path: str) needs { std.sys.Fs } {
+    if !app.status.open {
+        gui_note(mut app, true, "Open a repository first.")
+        return
+    }
+    if !rel_path_ok(path) {
+        gui_note(mut app, true, "That path is not a file inside this repository.")
+        return
+    }
+    let same = match app.editor {
+        .Some(ed) => ed.path == path,
+        .None => false,
+    }
+    if same {
+        app.editor_mode = true
+        return
+    }
+    if editor_dirty(app.editor) {
+        ask_editor_guard(mut app, .OpenFile { path: path.clone() })
+        return
+    }
+    open_editor_path(mut app, path)
+}
+
+fn enter_edit_mode(mut app: GuiApp) needs { std.sys.Fs } {
+    if app.editor is .Some(_) {
+        app.editor_mode = true
+        return
+    }
+    if app.selected >= app.status.files.len() {
+        gui_note(mut app, true, "Pick a file in the sidebar first.")
+        return
+    }
+    let path = app.status.files[app.selected].path.clone()
+    request_editor_open(mut app, path)
+}
+
+/// Explicit save: durable, and the only path that reports a failed write.
+fn save_open_editor(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let repo = app.status.repo_path.clone()
+    match app.editor.take() {
+        .Some(ed) => {
+            if repo.len() == 0 {
+                app.editor = .Some(ed)
+                gui_note(mut app, true, "Open a repository before saving.")
+                return
+            }
+            let path = ed.path.clone()
+            let outcome = save_editor_document(mut ed, repo, .Manual)
+            let note = ed.error.clone()
+            app.editor = .Some(ed)
+            match outcome {
+                .Saved => {
+                    // Refresh Git state without touching the buffer.
+                    refresh_after_save(mut app)
+                    gui_note(mut app, false, "Saved $path")
+                },
+                .Failed => gui_note(mut app, true, note),
+                .Skipped | .Conflict => {},
+            }
+        },
+        .None => {},
+    }
+}
+
+/// Debounced auto-save. A message whose document generation or revision is no
+/// longer current is ignored, so an old timer can never overwrite newer text.
+fn autosave_open_editor(mut app: GuiApp, generation: u64, rev: u64, mut cmds: ui.Cmds<GuiMsg>)
+    needs { std.sys.Fs } {
+    let repo = app.status.repo_path.clone()
+    match app.editor.take() {
+        .Some(ed) => {
+            ed.autosave_due = 0u64
+            if repo.len() > 0 && autosave_eligible(ed, generation, rev) {
+                match save_editor_document(mut ed, repo, .Auto) {
+                    .Saved => {
+                        // Deliberately no `git status` here: an auto-save fires on every
+                        // typing pause, and the sidebar can catch up when the user looks
+                        // at the patch again. Only explicit saves refresh the tree.
+                        app.editor = .Some(ed)
+                    },
+                    .Failed => {
+                        let note = ed.error.clone()
+                        app.editor = .Some(ed)
+                        gui_note(mut app, true, note)
+                    },
+                    .Skipped | .Conflict => app.editor = .Some(ed),
+                }
+            } else if ed.generation == generation && ed.dirty && ed.autosave && ed.conflict is .None {
+                // Typing continued: reschedule the trailing edge for the live revision.
+                let due = ed.doc.rev()
+                ed.autosave_due = due
+                app.editor = .Some(ed)
+                cmds.after(std.time.millis(AUTOSAVE_DELAY_MS), .EditorAutosave { generation: generation, rev: due })
+            } else {
+                app.editor = .Some(ed)
+            }
+        },
+        .None => {},
+    }
+}
+
+fn toggle_editor_autosave(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) {
+    match app.editor.take() {
+        .Some(ed) => {
+            ed.autosave = !ed.autosave
+            let on = ed.autosave
+            // Turning auto-save on with unsaved text saves on the next tick.
+            if on && ed.dirty && ed.conflict is .None && ed.autosave_due == 0u64 {
+                arm_autosave(mut app, move ed, mut cmds)
+            } else {
+                app.editor = .Some(ed)
+                gui_note(mut app, false, if on { "Auto-save on." } else { "Auto-save off." })
+            }
+        },
+        .None => {},
+    }
+}
+
+fn reload_open_editor(mut app: GuiApp) needs { std.sys.Fs } {
+    let path = match app.editor {
+        .Some(ed) => ed.path.clone(),
+        .None => "",
+    }
+    if path.len() == 0 {
+        gui_note(mut app, true, "No file is open.")
+        return
+    }
+    // Re-reads the working-tree file into a new document; unsaved edits go away.
+    open_editor_path(mut app, path)
+}
+
+fn overwrite_open_editor(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let repo = app.status.repo_path.clone()
+    match app.editor.take() {
+        .Some(ed) => {
+            if repo.len() == 0 {
+                app.editor = .Some(ed)
+                gui_note(mut app, true, "Open a repository before saving.")
+                return
+            }
+            let path = ed.path.clone()
+            let outcome = overwrite_editor_document(mut ed, repo)
+            let note = ed.error.clone()
+            app.editor = .Some(ed)
+            match outcome {
+                .Saved => {
+                    refresh_after_save(mut app)
+                    gui_note(mut app, false, "Saved $path over the external change")
+                },
+                .Failed => gui_note(mut app, true, note),
+                .Skipped | .Conflict => {},
+            }
+        },
+        .None => {},
+    }
+}
+
+fn cancel_editor_conflict(mut app: GuiApp) {
+    match app.editor.take() {
+        .Some(ed) => {
+            ed.conflict = .None
+            ed.error = ""
+            ed.save_state = if ed.dirty { .Unsaved } else { .Saved }
+            app.editor = .Some(ed)
+        },
+        .None => {},
+    }
+}
+
+/// Re-checks the open file against the disk after a refresh or branch switch.
+/// The buffer is kept; only the conflict state changes.
+fn check_editor_external(mut app: GuiApp) needs { std.sys.Fs } {
+    match app.editor.take() {
+        .Some(ed) => {
+            if ed.dirty {
+                let conflict = external_state(ed)
+                if !(conflict is .None) {
+                    ed.conflict = conflict
+                    ed.error = if conflict is .ExternalDelete {
+                        "The file was removed outside Git Client. Reload, overwrite or cancel."
+                    } else {
+                        "The file changed outside Git Client. Reload, overwrite or cancel."
+                    }
+                }
+            }
+            app.editor = .Some(ed)
+        },
+        .None => {},
+    }
+}
+
+/// Save the buffer, then run the action the guard was holding back. A failed or
+/// conflicting save keeps the guard open so nothing is lost.
+fn save_then_continue(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let repo = app.status.repo_path.clone()
+    if repo.len() == 0 {
+        app.dialog = .None
+        resume_editor_pending(mut app, mut cmds)
+        return
+    }
+    match app.editor.take() {
+        .Some(ed) => {
+            let outcome = save_editor_document(mut ed, repo, .Manual)
+            let note = ed.error.clone()
+            app.editor = .Some(ed)
+            match outcome {
+                .Saved | .Skipped => {
+                    refresh_after_save(mut app)
+                    app.dialog = .None
+                    resume_editor_pending(mut app, mut cmds)
+                },
+                .Conflict | .Failed => gui_note(mut app, true, note),
+            }
+        },
+        .None => {
+            app.dialog = .None
+            resume_editor_pending(mut app, mut cmds)
+        },
+    }
+}
+
+fn resume_editor_pending(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let pending = app.pending.clone()
+    app.pending = .None
+    match pending {
+        .None => {},
+        .OpenFile { path } => open_editor_path(mut app, path),
+        .CloseEditor => close_editor(mut app),
+        .CloseRepo => close_repo_now(mut app),
+        .OpenRepo { path } => open_repo_now(mut app, path),
+        .Clone => clone_now(mut app),
+        .Quit => cmds.quit(),
+    }
+}
+
+fn editor_guard_message(app: GuiApp) -> str {
+    let path = match app.editor {
+        .Some(ed) => ed.path.clone(),
+        .None => "",
+    }
+    if path.len() == 0 { "Save the open file before continuing?" } else { "Save changes to $path before continuing?" }
 }
 
 /// Ask the desktop for a folder. KDE first, then GTK.
@@ -180,13 +639,357 @@ fn run_git_dialog(program: str, args: Vec<str>) -> Option<str> needs { std.sys.E
     .Some(out.stdout.trim().clone())
 }
 
+/// Puts `ed` back and arms the one delayed auto-save for its live revision.
+fn arm_autosave(mut app: GuiApp, move ed: EditorState, mut cmds: ui.Cmds<GuiMsg>) {
+    let due = ed.doc.rev()
+    let generation = ed.generation
+    ed.autosave_due = due
+    app.editor = .Some(ed)
+    cmds.after(std.time.millis(AUTOSAVE_DELAY_MS), .EditorAutosave { generation: generation, rev: due })
+}
+
+/// Applies one edit from the shared document and, when the revision advanced,
+/// marks the buffer unsaved and arms the debounce for the newest revision.
+fn apply_editor_change(mut app: GuiApp, move change: ui.EditorChange, mut cmds: ui.Cmds<GuiMsg>) {
+    match app.editor.take() {
+        .Some(ed) => {
+            let before = ed.doc.rev()
+            let _delta = ed.doc.apply_change(change)
+            if ed.doc.rev() == before {
+                app.editor = .Some(ed)
+                return
+            }
+            ed.dirty = true
+            ed.save_state = .Unsaved
+            ed.error = ""
+            // The text just changed, so a search row's matches are stale.
+            if app.find_open {
+                app.find_hits = find_matches(ed.doc.text(), app.find_query, FIND_LIMIT)
+                if app.find_index >= app.find_hits.len() { app.find_index = 0u64 }
+            }
+            // One in-flight timer, always for the newest revision.
+            if ed.autosave && ed.autosave_due == 0u64 && ed.conflict is .None {
+                arm_autosave(mut app, move ed, mut cmds)
+            } else {
+                app.editor = .Some(ed)
+            }
+        },
+        .None => {},
+    }
+}
+
+/// Esc: the in-file search row, then a dialog.
+fn dismiss_overlays(mut app: GuiApp) {
+    if app.find_open {
+        app.find_open = false
+        return
+    }
+    if app.dialog is .EditorUnsaved { app.pending = .None }
+    app.dialog = .None
+}
+
+/// Opens a repository, asking first when the editor holds unsaved text.
+fn open_repo_guarded(mut app: GuiApp, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if editor_dirty(app.editor) {
+        ask_editor_guard(mut app, .OpenRepo { path: path.clone() })
+    } else {
+        open_repo_now(mut app, path)
+    }
+}
+
+/// Quits, asking first when the buffer is unsaved. (Closing the window itself
+/// exits at once: the window runner has no close hook to intercept.)
+fn quit_guarded(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) {
+    if editor_dirty(app.editor) {
+        ask_editor_guard(mut app, .Quit)
+    } else {
+        cmds.quit()
+    }
+}
+
+/// Closes the open file, asking first when the buffer is unsaved.
+fn close_editor_guarded(mut app: GuiApp) {
+    if editor_dirty(app.editor) {
+        ask_editor_guard(mut app, .CloseEditor)
+    } else {
+        close_editor(mut app)
+    }
+}
+
+/// Closes the repository, asking first when the editor holds unsaved text.
+fn close_repo_guarded(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if editor_dirty(app.editor) {
+        ask_editor_guard(mut app, .CloseRepo)
+    } else {
+        close_repo_now(mut app)
+    }
+}
+
+/// Re-reads Git state and re-checks the open file without touching the buffer.
+fn refresh_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    reload_gui(mut app)
+    check_editor_external(mut app)
+}
+
+/// Back to the patch view: the editor stays open and keeps its text. This is
+/// where the tree catches up with any auto-saves made while editing, so the
+/// patch and the sidebar are fresh when they come back on screen.
+fn leave_edit_mode(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !app.editor_mode { return }
+    app.editor_mode = false
+    if app.status.open { reload_gui(mut app) }
+}
+
+/// Points the keyboard at the search field, so typing straight after `Ctrl+F`
+/// lands in the query and not in the open file.
+fn focus_editor(mut cmds: ui.Cmds<GuiMsg>) {
+    let key = ui.key("root").child("workbench").child("body").child("diff").child("editor-panel").child("ed-text")
+    cmds.focus(key)
+}
+
+fn focus_find(mut cmds: ui.Cmds<GuiMsg>) {
+    let key = ui.key("root").child("workbench").child("body").child("diff").child("editor-panel").child("find").child("find-query")
+    cmds.focus(key)
+}
+
+/// Recomputes the in-file matches for the current query. Called when the query
+/// changes and after every edit, so drawing never scans the document.
+fn refresh_find(mut app: GuiApp) {
+    app.find_hits = []
+    match app.editor.take() {
+        .Some(ed) => {
+            if app.find_open && app.find_query.len() > 0 {
+                app.find_hits = find_matches(ed.doc.text(), app.find_query, FIND_LIMIT)
+                if app.find_index >= app.find_hits.len() { app.find_index = 0u64 }
+            }
+            app.editor = .Some(ed)
+        },
+        .None => {},
+    }
+}
+
+/// Moves the caret onto one hit and selects it. That is what scrolls the editor
+/// there: `pkg/ui` keeps the caret in view and takes `scroll_y` only on focus.
+/// A wheel step over the editor's text, which is consumed and becomes a scroll.
+/// Presses are left alone: the field places the caret from them itself.
+fn editor_input(ev: ui.InputEvent) -> ui.Reply<GuiMsg> {
+    let h = ev.rect.h
+    match ev.kind {
+        .Wheel { dy, .. } => ui.Reply.Send(GuiMsg.EditorScroll { dy: dy, view_h: h }),
+        _ => ui.Reply.Pass,
+    }
+}
+
+/// Puts the caret on match `index`, selects it and scrolls it into view. The pane
+/// is given the keyboard as well: `pkg/ui` paints a selection only on a focused
+/// editor, so without the focus the line moves under an unhighlighted word.
+fn jump_to_hit(mut app: GuiApp, index: u64, grab: bool, mut cmds: ui.Cmds<GuiMsg>) {
+    if index >= app.find_hits.len() { return }
+    app.find_index = index
+    let hit = app.find_hits[index]
+    // `position` writes the pane's selection and scroll together, and the scroll is
+    // what moves the view: a caret alone leaves the line where the view already was.
+    let top = scroll_for_line(hit.line)
+    match app.editor.take() {
+        .Some(ed) => {
+            let sel = ui.doc.Selection { anchor: hit.at, caret: hit.at + hit.span }
+            let _moved = ed.doc.position(ed.pane, ed.doc.rev(), sel, top)
+            app.editor = .Some(ed)
+        },
+        .None => {},
+    }
+    // Typing a query must keep the keyboard: taking it would send the next
+    // character into the file instead of the field.
+    if grab {
+        app.editor_focused = true
+        focus_editor(mut cmds)
+    }
+}
+
+/// One wheel or touchpad step over the text. The editor takes its scroll from the
+/// pane, but only while it is not focused, so the focus is dropped first and the
+/// value is clamped to the document the way the editor would clamp it.
+fn scroll_editor(mut app: GuiApp, dy: f32, view_h: f32, mut cmds: ui.Cmds<GuiMsg>) {
+    if !(std.f32.is_finite(dy)) || !(std.f32.is_finite(view_h)) { return }
+    match app.editor.take() {
+        .Some(ed) => {
+            let lines = ed.doc.line_count()
+            let content = lines.to_f32() * EDITOR_LINE_H
+            let most = if content > view_h { content - view_h } else { 0.0 }
+            let from = match ed.doc.session(ed.pane) {
+                .Some(sess) => sess.scroll_y,
+                .None => 0.0,
+            }
+            let top = from + dy
+            if top < 0.0 { top = 0.0 }
+            if top > most { top = most }
+            let sel = match ed.doc.session(ed.pane) {
+                .Some(sess) => sess.selection,
+                .None => ui.doc.Selection { anchor: 0u64, caret: 0u64 },
+            }
+            let _moved = ed.doc.position(ed.pane, ed.doc.rev(), sel, top)
+            app.editor = .Some(ed)
+        },
+        .None => {},
+    }
+    // A focused editor keeps its own scroll and would ignore the write above.
+    if app.editor_focused {
+        app.editor_focused = false
+        cmds.focus(ui.Id.none())
+    }
+}
+
+/// Next or previous hit, wrapping at either end.
+fn step_find(mut app: GuiApp, forward: bool, mut cmds: ui.Cmds<GuiMsg>) {
+    let n = app.find_hits.len()
+    if n == 0u64 { return }
+    let next = if forward {
+        if app.find_index + 1u64 >= n { 0u64 } else { app.find_index + 1u64 }
+    } else if app.find_index == 0u64 {
+        n - 1u64
+    } else {
+        app.find_index - 1u64
+    }
+    jump_to_hit(mut app, next, true, mut cmds)
+}
+
+/// Drops the search when the document it was searching is replaced.
+fn reset_find(mut app: GuiApp) {
+    app.find_open = false
+    app.find_query = ""
+    app.find_hits = []
+    app.find_index = 0u64
+}
+
+/// Stages or unstages the hunk under the cursor's button, then re-selects the
+/// same path in its new section so the panel does not jump to another file.
+fn apply_hunk(mut app: GuiApp, index: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !app.status.open { return }
+    if !hunk_actions_enabled(app) {
+        gui_note(mut app, true, "This view is a preview. Stage the whole file instead.")
+        return
+    }
+    let .Some(patch) = hunk_patch(app.diff.diff, index) else {
+        gui_note(mut app, true, "That hunk is no longer in the diff. Refresh and try again.")
+        return
+    }
+    let path = app.diff.path.clone()
+    let staged = app.diff.staged
+    let direction = if staged { PatchDirection.Unstage } else { PatchDirection.Stage }
+    match try apply_index_patch(app.status.repo_path, patch, direction) {
+        .Ok(_) => {
+            reload_gui(mut app)
+            let next = if staged { FileSection.Unstaged } else { FileSection.Staged }
+            select_change_path(mut app, path, next)
+            gui_note(mut app, false, if staged { "Unstaged that hunk." } else { "Staged that hunk." })
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+/// Points the Source Control selection at `path` when the repository has a change
+/// for it. No diff is loaded: the caller either shows the editor or loads one.
+fn focus_change_for(mut app: GuiApp, path: str) {
+    let i: u64 = 0
+    while i < app.status.files.len() {
+        if app.status.files[i].path == path {
+            app.selected = i
+            return
+        }
+        i += 1
+    }
+}
+
+/// Selects the change for `path` in `section`, when it is still there: that is
+/// the section a hunk just moved into, so the panel stays on this file.
+fn select_change_path(mut app: GuiApp, path: str, section: FileSection) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let found: u64 = 0
+    let any = false
+    let i: u64 = 0
+    while i < app.status.files.len() {
+        if app.status.files[i].path == path {
+            if !any { found = i }
+            any = true
+            if app.status.files[i].section == section {
+                found = i
+                break
+            }
+        }
+        i += 1
+    }
+    if any { app.selected = found }
+    app.selected = clamp_selected(app.selected, app.status.files.len())
+    load_gui_diff(mut app)
+}
+
 pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     // Any new action clears the last notice, so a message never stays on screen.
     app.toast = ""
     match move msg {
-        .Quit => cmds.quit(),
-        .Refresh => reload_gui(mut app),
+        .EditorChanged { change } => apply_editor_change(mut app, move change, mut cmds),
+        .EditorSave => save_open_editor(mut app),
+        .EditorAutosave { generation, rev } => autosave_open_editor(mut app, generation, rev, mut cmds),
+        .EditorToggleAutosave => toggle_editor_autosave(mut app, mut cmds),
+        .EditorReload => reload_open_editor(mut app),
+        .EditorOverwrite => overwrite_open_editor(mut app),
+        .EditorCancelConflict => cancel_editor_conflict(mut app),
+        .EditorClose => close_editor_guarded(mut app),
+        .EditorModeDiff => leave_edit_mode(mut app),
+        .EditorOpenSelected => enter_edit_mode(mut app),
+        .EditorSaveAndContinue => save_then_continue(mut app, mut cmds),
+        .EditorDiscardAndContinue => {
+            app.dialog = .None
+            resume_editor_pending(mut app, mut cmds)
+        },
+        .EditorCancelPending => {
+            app.pending = .None
+            app.dialog = .None
+        },
+        .Quit => quit_guarded(mut app, mut cmds),
+        .Refresh => refresh_gui(mut app),
         .SetDiffMode { side } => app.side_by_side = side,
+        .ToggleFiles => app.files_open = !app.files_open,
+        .ToggleTreeDir { path } => toggle_tree_dir(mut app, path),
+        .TreeFileOpen { path } => {
+            request_editor_open(mut app, path)
+            // Land the Source Control selection on the file that was opened, so the
+            // panel's Diff button shows this file and not whichever row was selected.
+            focus_change_for(mut app, path)
+        },
+        .HunkApply { index } => apply_hunk(mut app, index),
+        // The tab already open closes the panel and leaves the strip: the code gets
+        // the width back without losing the way to reopen it.
+        .ShowTab { tab } => {
+            if app.sidebar_open && app.sidebar_tab == tab {
+                app.sidebar_open = false
+            } else {
+                app.sidebar_open = true
+                app.sidebar_tab = tab
+            }
+        },
+        .ToggleSidebar => app.sidebar_open = !app.sidebar_open,
+        .EditorScroll { dy, view_h } => scroll_editor(mut app, dy, view_h, mut cmds),
+        .EditorEngaged => app.editor_focused = true,
+        .FindEngaged => app.editor_focused = false,
+        .FindOpen => {
+            // The bar lives inside the editor panel, so it only opens over one.
+            if app.editor_mode && app.editor is .Some(_) {
+                app.find_open = true
+                app.editor_focused = false
+                refresh_find(mut app)
+                focus_find(mut cmds)
+            } else {
+                gui_note(mut app, true, "Open a file first: Ctrl+F searches the file you are editing.")
+            }
+        },
+        .FindClose => app.find_open = false,
+        .FindQueryEdited { text } => {
+            app.find_query = text
+            app.find_index = 0u64
+            refresh_find(mut app)
+            if app.find_hits.len() > 0 { jump_to_hit(mut app, 0u64, false, mut cmds) }
+        },
+        .FindStep { forward } => step_find(mut app, forward, mut cmds),
         .ToggleStaged => app.staged_open = !app.staged_open,
         .ToggleChanges => app.changes_open = !app.changes_open,
         .ToggleAmend => app.amend = !app.amend,
@@ -195,21 +998,9 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             app.dialog = .Branches
             if app.status.open { app.branches = list_branches(app.status.repo_path) }
         },
-        .CloseDialog => {
-            // Esc closes a dialog first. With no dialog open, it clears the file filter.
-            if app.dialog is .None && app.file_query.len() > 0 { app.file_query = "" }
-            app.dialog = .None
-        },
-        .CloseRepo => {
-            app.status = close_repo(mut app.state)
-            app.selected = 0
-            app.diff = blank_diff()
-            app.diff_rows.clear()
-            gui_note(mut app, false, "Repository closed.")
-        },
+        .CloseDialog => dismiss_overlays(mut app),
+        .CloseRepo => close_repo_guarded(mut app),
         .CommitEdited { text } => app.commit = text,
-        .FileQueryEdited { text } => app.file_query = text,
-        .ClearFileQuery => app.file_query = "",
         .BranchEdited { text } => app.branch_name = text,
         .CloneUrlEdited { text } => app.clone_url = text,
         .CloneDestEdited { text } => app.clone_dest = text,
@@ -218,17 +1009,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             let start = if app.status.repo_path.len() > 0 { app.status.repo_path.clone() } else { app.status.home.clone() }
             match native_folder(start) {
                 .Some(picked) => {
-                    if picked.len() > 0 {
-                        match try open_repo(mut app.state, picked) {
-                            .Ok(st) => {
-                                app.status = st
-                                app.selected = 0
-                                load_gui_diff(mut app)
-                                gui_note(mut app, false, "Repository opened.")
-                            },
-                            .Err(e) => gui_note(mut app, true, e.message),
-                        }
-                    }
+                    if picked.len() > 0 { open_repo_guarded(mut app, picked) }
                 },
                 .None => {
                     app.dialog = .Open
@@ -255,20 +1036,19 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .FolderSelect => {
             let typed = app.open_path.trim().clone()
             let chosen = if typed.len() == 0 { app.folder_path.clone() } else { typed }
-            match try open_repo(mut app.state, chosen) {
-                .Ok(st) => {
-                    app.status = st
-                    app.dialog = .None
-                    app.selected = 0
-                    load_gui_diff(mut app)
-                    gui_note(mut app, false, "Repository opened.")
-                },
-                .Err(e) => gui_note(mut app, true, e.message),
-            }
+            app.dialog = .None
+            open_repo_guarded(mut app, chosen)
         },
         .Select { index } => {
             app.selected = index
-            load_gui_diff(mut app)
+            // While the editor fills the panel there is no diff on screen, so this
+            // does not spend a `git diff` on every click; leaving Edit loads it.
+            if app.editor_mode {
+                // The editor fills the panel, so there is no patch to refresh.
+                app.selected = clamp_selected(app.selected, app.status.files.len())
+            } else {
+                load_gui_diff(mut app)
+            }
         },
         .StageOne { index } => {
             if index < app.status.files.len() {
@@ -360,7 +1140,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .BranchPick { index } => {
             if index < app.branches.len() {
                 match try switch_branch(app.status.repo_path, app.branches[index].name) {
-                    .Ok(_) => { app.dialog = .None; reload_gui(mut app); gui_note(mut app, false, "Switched branch.") },
+                    .Ok(_) => { app.dialog = .None; reload_gui(mut app); check_editor_external(mut app); gui_note(mut app, false, "Switched branch.") },
                     .Err(e) => gui_note(mut app, true, e.message),
                 }
             }
@@ -372,15 +1152,11 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             }
         },
         .DoClone => {
-            match try clone_repo(mut app.state, app.clone_url, app.clone_dest) {
-                .Ok(st) => {
-                    app.status = st
-                    app.dialog = .None
-                    app.selected = 0
-                    load_gui_diff(mut app)
-                    gui_note(mut app, false, "Repository cloned.")
-                },
-                .Err(e) => gui_note(mut app, true, e.message),
+            if editor_dirty(app.editor) {
+                app.dialog = .None
+                ask_editor_guard(mut app, .Clone)
+            } else {
+                clone_now(mut app)
             }
         },
     }
@@ -426,16 +1202,21 @@ const GAP: f32 = 8.0
 const GAP_ICON: f32 = 8.0
 // One radius for every surface: buttons, fields, rows and pills.
 const RADIUS: f32 = 6.0
-// Heights: controls and fields 32, compact controls and list rows 28, count pills 18.
-const CTRL_H: f32 = 32.0
-const COMPACT_H: f32 = 28.0
-const ROW_H: f32 = 28.0
-const BADGE_H: f32 = 18.0
-const TOOLBAR_H: f32 = 52.0
-const ACTIONBAR_H: f32 = 44.0
-const STATUS_H: f32 = 28.0
-const SIDEBAR_W: f32 = 320.0
-const STAGED_MAX_ROWS: u64 = 5
+// Heights: controls and fields 30, compact controls and list rows 26, count pills 16.
+const CTRL_H: f32 = 30.0
+const COMPACT_H: f32 = 26.0
+const ROW_H: f32 = 26.0
+const BADGE_H: f32 = 16.0
+const TOOLBAR_H: f32 = 40.0
+const STATUS_H: f32 = 24.0
+const SIDEBAR_W: f32 = 288.0
+// The activity bar: a strip of tab icons, and the height of one tab.
+const ACTIVITY_W: f32 = 40.0
+const ACTIVITY_TAB: f32 = 38.0
+// Matches the find row lists before it scrolls.
+// Width of a find match's line-number column, so the snippets line up.
+// The commit message box: a summary and a couple of detail lines, then it scrolls.
+const COMMIT_H: f32 = 56.0
 // Icon sizes by context: 14 in list rows, 16 in buttons, 18 for the app mark and empty states.
 const ICON_ROW: f32 = 14.0
 const ICON_BTN: f32 = 16.0
@@ -454,9 +1235,9 @@ fn fill(mut v: ui.View<GuiMsg>, bg: ui.Color, fg: ui.Color) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(bg), color: .Some(fg), pad: pad_all(SPACE_3), ..ui.Style.plain() })
 }
 
-/// A full-width bar (header, action bar, status bar): side padding only; the caller sets the height.
+/// A full-width bar (header, status bar): side padding only; the caller sets the height.
 fn bar(mut v: ui.View<GuiMsg>, bg: ui.Color) -> ui.StyleId {
-    v.style(ui.Style { bg: .Some(bg), color: .Some(color_text()), pad: pad_xy(SPACE_4, 0.0), ..ui.Style.plain() })
+    v.style(ui.Style { bg: .Some(bg), color: .Some(color_text()), pad: pad_xy(SPACE_3, 0.0), ..ui.Style.plain() })
 }
 
 fn text_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
@@ -520,6 +1301,8 @@ fn field_style(mut v: ui.View<GuiMsg>) -> ui.StyleId {
 @derive(Copy, Eq)
 pub enum Tone {
     Ghost
+    /// Row actions: legible, but not as loud as a toolbar button.
+    Muted
     Secondary
     Primary
     Warn
@@ -551,6 +1334,7 @@ pub enum Place {
 fn tone_ink(tone: Tone) -> ui.Color {
     match tone {
         .Ghost => color_text(),
+        .Muted => color_muted(),
         .Secondary => color_text(),
         .Primary => color_canvas(),
         .Warn => color_canvas(),
@@ -566,6 +1350,7 @@ fn button_style(mut v: ui.View<GuiMsg>, tone: Tone, pad: ui.Insets) -> ui.StyleI
     }
     let bg: Option<ui.Color> = match tone {
         .Ghost => .None,
+        .Muted => .None,
         .Secondary => .Some(color_elevated()),
         .Primary => .Some(color_accent()),
         .Warn => .Some(color_warn()),
@@ -574,6 +1359,7 @@ fn button_style(mut v: ui.View<GuiMsg>, tone: Tone, pad: ui.Insets) -> ui.StyleI
     }
     let hover: ui.Color = match tone {
         .Ghost => color_hover(),
+        .Muted => color_hover(),
         .Secondary => color_hover(),
         .Primary => color_accent_hover(),
         .Warn => color_warn_hover(),
@@ -582,6 +1368,7 @@ fn button_style(mut v: ui.View<GuiMsg>, tone: Tone, pad: ui.Insets) -> ui.StyleI
     }
     let pressed: ui.Color = match tone {
         .Ghost => color_elevated(),
+        .Muted => color_elevated(),
         .Secondary => color_border(),
         .Primary => color_accent_hover(),
         .Warn => color_warn_hover(),
@@ -617,6 +1404,8 @@ fn draw_button(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, tone: To
         if icon.len() > 0 { lucide_icon(mut v, "i-$key", icon, ICON_BTN, ink) }
         if !icon_only { v.label_styled(label, text_style(mut v, ink)) }
     }
+    // An unavailable control says so, to a screen reader as well as to the eye.
+    if tone is .Disabled { v.describe(ui.DISABLED, "") }
 }
 
 /// A 32 px button that hugs its label. Used in headers, dialogs and welcome.
@@ -637,10 +1426,36 @@ fn action_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, tone: Ton
     v.on_click(move msg)
 }
 
-/// A 28 px square icon button for row actions (stage, unstage, discard, clear).
-fn icon_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, tone: Tone, move msg: GuiMsg) {
+/// A square icon button for row actions (stage, unstage, discard, clear). The glyph
+/// alone is not a name, so `name` is what a screen reader announces.
+fn icon_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, tone: Tone, move msg: GuiMsg) {
     draw_button(mut v, key, icon, "", tone, .Compact, .Hug, .Center)
+    v.describe_label(name)
     v.on_click(move msg)
+}
+
+/// An icon with a 9 pt label under it. The header's git verbs are not guessable from
+/// their glyphs, so the name is drawn as well as announced.
+fn nav_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, tone: Tone, move msg: GuiMsg) {
+    draw_nav(mut v, key, icon, name, tone)
+    v.on_click(move msg)
+}
+
+/// The same button, unavailable: no click, and it says so.
+fn nav_off(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str) {
+    draw_nav(mut v, key, icon, name, .Disabled)
+    v.describe(ui.DISABLED, "")
+}
+
+fn draw_nav(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, tone: Tone) {
+    let ink = tone_ink(tone)
+    let st = button_style(mut v, tone, pad_xy(SPACE_1, 0.0))
+    let label = tiny_style(mut v, ink)
+    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
+        lucide_icon(mut v, "i-$key", icon, ICON_ROW, ink)
+        v.label_styled(name, label)
+    }
+    v.describe_label(name)
 }
 
 /// A full-width list row that acts like a button (folders, branches).
@@ -651,7 +1466,9 @@ fn list_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, move msg: G
 
 /// A button that is unavailable right now. It is muted and ignores clicks.
 fn disabled_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, fit: Fit) {
-    draw_button(mut v, key, icon, label, .Disabled, .Control, fit, .Center)
+    // A label-less button is an icon button, so it takes the compact height.
+    let size = if label.len() == 0 { Size.Compact } else { Size.Control }
+    draw_button(mut v, key, icon, label, .Disabled, size, fit, .Center)
 }
 
 /// A count in a small pill, e.g. "Changes 3".
@@ -667,12 +1484,40 @@ fn count_pill(mut v: ui.View<GuiMsg>, key: str, count: str) {
     }
 }
 
+/// What an empty pane says: the glyph, the state, and the way forward.
+priv struct EmptyState {
+    icon: str
+    title: str
+    hint: str
+}
+
+/// A panel with nothing in it: an icon, what the state is, and what to do next,
+/// centred in the space. An empty state pinned to the corner reads like a row that
+/// failed to load.
+fn empty_state(mut v: ui.View<GuiMsg>, key: str, state: EmptyState) {
+    let st = v.style(ui.Style { ..ui.Style.plain() })
+    v.col(key, ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
+        lucide_icon(mut v, "$key-ic", state.icon, 28.0, color_muted())
+        v.label_styled(state.title, title_style(mut v, color_text()))
+        if state.hint.len() > 0 {
+            v.label_styled(state.hint, text_style(mut v, color_muted()))
+        }
+    }
+    if state.hint.len() > 0 {
+        v.describe_label("${state.title} ${state.hint}")
+    } else {
+        v.describe_label(state.title)
+    }
+}
+
 /// A full-width notice: the message on a tinted band.
 fn notice(mut v: ui.View<GuiMsg>, key: str, text: str, ink: ui.Color, tint: ui.Color) {
     let st = v.style(ui.Style { bg: .Some(tint), pad: pad_xy(SPACE_4, SPACE_2), ..ui.Style.plain() })
     v.row(key, ui.Box { w: .Fill, h: .Hug, align: ui.Align.Center, style: st }) { mut v =>
         v.label_styled(text, text_style(mut v, ink))
     }
+    // A notice appears on its own, so it has to be announced rather than waited for.
+    v.describe_live_polite()
 }
 
 /// An empty list row: one line in muted text, at the same height as a file row.
@@ -689,27 +1534,21 @@ fn divider(mut v: ui.View<GuiMsg>, key: str) {
     v.row(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 16.0 }, style: st }) { _v => }
 }
 
+/// A 1 pt vertical rule, full height: the seam between two columns of the workbench.
+fn vrule(mut v: ui.View<GuiMsg>, key: str) {
+    let st = tint_style(mut v, color_border())
+    v.row(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: st }) { _v => }
+}
+
 /// Grows to fill the free space in a bar, which pushes the controls after it to the right.
 fn spacer(mut v: ui.View<GuiMsg>, key: str) {
     v.row(key, ui.Box { w: .Fill, h: .Hug }) { _v => }
 }
 
-/// Height of a list that shows `n` rows, capped at `max_rows`. An empty list is one row tall.
-fn list_height(n: u64, max_rows: u64) -> f32 {
-    let rows = if n > max_rows { max_rows } else { n }
-    let h: f32 = 0.0
-    let i: u64 = 0
-    while i < rows {
-        h += ROW_H
-        i += 1
-    }
-    if h < ROW_H { ROW_H } else { h }
-}
-
-/// Whether file `i` belongs to one section (staged or not) and matches the filter.
+/// Whether file `i` belongs to one section, staged or not.
 fn in_section(app: GuiApp, i: u64, staged: bool) -> bool {
     let is_staged = app.status.files[i].section is .Staged
-    is_staged == staged && file_matches(app.status.files[i].path, app.file_query)
+    is_staged == staged
 }
 
 fn draw_file_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
@@ -727,10 +1566,13 @@ fn draw_file_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
         radius: RADIUS,
         ..ui.Style.plain()
     })
+    let path = app.status.files[index].path.clone()
     v.row(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center, style: row_style }) { mut v =>
-        lucide_icon(mut v, "f-$index", "file", ICON_ROW, kind_color(kind))
-        v.text("k-$index", kind_letter(kind), text_style(mut v, kind_color(kind)))
-        // The file name comes first; the folder follows in muted text.
+        // The status letter is the gutter, in its own column, so names line up whatever
+        // the status is. A file icon beside it said the same thing twice.
+        v.row("k-$index", ui.Box { w: .Fixed { pt: ICON_ROW }, h: .Hug, justify: ui.Justify.Center }) { mut v =>
+            v.text("kt-$index", kind_letter(kind), text_style(mut v, kind_color(kind)))
+        }
         if selected {
             v.text("p-$index", basename(app.status.files[index].path), single_line_title_style(mut v, color_text()))
         } else {
@@ -739,14 +1581,100 @@ fn draw_file_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
         if folder != "." {
             v.text("dir-$index", folder, single_line_style(mut v, color_muted()))
         }
+        spacer(mut v, "row-gap-$index")
         if staged {
-            icon_btn(mut v, "u-$index", "minus", .Ghost, .UnstageOne { index: index })
+            icon_btn(mut v, "u-$index", "minus", "Unstage ${app.status.files[index].path}", .Muted, .UnstageOne { index: index })
         } else {
-            icon_btn(mut v, "s-$index", "plus", .Ghost, .StageOne { index: index })
-            icon_btn(mut v, "d-$index", "trash-2", .Danger, .DiscardAsk { index: index })
+            icon_btn(mut v, "s-$index", "plus", "Stage ${app.status.files[index].path}", .Muted, .StageOne { index: index })
+            // Discard is destructive and rarely wanted, so it appears on the selected row
+            // only. Two buttons on every row cost the file name its last characters.
+            if selected {
+                icon_btn(mut v, "d-$index", "trash-2", "Discard changes in ${app.status.files[index].path}", .Danger, .DiscardAsk { index: index })
+            }
         }
     }
+    v.describe_label("${kind_letter(kind)} $path")
+    v.describe(if selected { ui.SELECTED } else { 0u8 }, "")
     v.on_click(.Select { index: index })
+}
+
+fn draw_tree_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
+    let path = app.tree_rows[index].path.clone()
+    let name = app.tree_rows[index].name.clone()
+    let depth = app.tree_rows[index].depth
+    let dir = app.tree_rows[index].dir
+    let open = app.tree_rows[index].open
+    let editing = match app.editor {
+        .Some(ed) => ed.path == path,
+        .None => false,
+    }
+    let bg = if editing { color_elevated() } else { color_surface() }
+    // Indentation by repeated addition: no numeric cast, and the depth is small.
+    let left = SPACE_2
+    let step: u64 = 0
+    while step < depth {
+        left += TREE_INDENT
+        step += 1
+    }
+    let row_style = v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(color_hover()),
+        pad: ui.Insets { left: left, top: 0.0, right: SPACE_1, bottom: 0.0, specified: true },
+        radius: RADIUS,
+        ..ui.Style.plain()
+    })
+    let key = "tree-$index"
+    // A directory is expanded or not, and the row stands for the whole path, not one
+    // word of it.
+    let expanded = dir && open
+    v.row(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center, style: row_style }) { mut v =>
+        if dir {
+            lucide_icon(mut v, "$key-chev", if open { "chevron-down" } else { "chevron-right" }, ICON_ROW, color_muted())
+            lucide_icon(mut v, "$key-folder", if open { "folder-open" } else { "folder" }, ICON_ROW, color_muted())
+            v.text("$key-name", name, single_line_style(mut v, color_text()))
+        } else {
+            // A file keeps the chevron's width so names line up with folders.
+            v.row("$key-indent", ui.Box { w: .Fixed { pt: ICON_ROW }, h: .Hug }) { _v => }
+            lucide_icon(mut v, "$key-file", "file", ICON_ROW, color_muted())
+            if editing {
+                v.text("$key-name", name, single_line_title_style(mut v, color_text()))
+            } else {
+                v.text("$key-name", name, single_line_style(mut v, color_text()))
+            }
+            match app.tree_rows[index].kind {
+                .Some(kind) => { v.text("$key-kind", kind_letter(kind), text_style(mut v, kind_color(kind))) },
+                .None => {},
+            }
+        }
+    }
+    v.describe_label(path)
+    if dir {
+        v.describe(if expanded { ui.EXPANDED } else { 0u8 }, "")
+        v.on_click(.ToggleTreeDir { path: path.clone() })
+    } else {
+        v.describe(if editing { ui.SELECTED } else { 0u8 }, "")
+        v.on_click(.TreeFileOpen { path: path.clone() })
+    }
+}
+
+/// The Files section: every file Git knows about, folded.
+fn draw_file_tree(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    v.row("files-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+        let count = "${app.tree_files.len()}"
+        fold_head(mut v, "files", "Files", count, app.files_open, .ToggleFiles)
+    }
+    if !app.files_open { return }
+    v.scroll("tree-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if app.tree_rows.len() == 0 {
+            empty_row(mut v, "tree-empty", "No files")
+        }
+        for i in 0..app.tree_rows.len() {
+            draw_tree_row(app, mut v, i)
+        }
+        if app.tree_truncated {
+            empty_row(mut v, "tree-more", "More files than the tree lists. Open a folder to reach the rest.")
+        }
+    }
 }
 
 /// A section title that folds its list. Clicking the title toggles the list.
@@ -758,66 +1686,142 @@ fn fold_head(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: boo
         v.label_styled(title, title_style(mut v, color_text()))
         count_pill(mut v, "${key}-count", count)
     }
+    // The count is in the pill; a screen reader hears the section, not a bare number.
+    v.describe_label("$title, $count files")
+    v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
     v.on_click(move msg)
 }
 
+/// The left column: a filter, then every section in one scroll, then the commit box.
+/// The sections scroll together — one `Fill` inside the column — so a long tree or a
+/// long change list scrolls instead of pushing the commit box off the window.
+/// The left column: an activity bar, then the panel of the tab it selects.
 fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    // Closed, the strip stays: it is the way back, and it is one icon wide.
+    let width = if app.sidebar_open { SIDEBAR_W } else { ACTIVITY_W }
+    v.row("panes", ui.Box { w: .Fixed { pt: width }, h: .Fill, gap: 0.0 }) { mut v =>
+        draw_activity(app, mut v)
+        // Closed, the strip is canvas like the code panel beside it, so the two need
+        // a seam; open, the panel's own surface is the seam.
+        if !app.sidebar_open { vrule(mut v, "panes-rule") }
+        if app.sidebar_open {
+            match app.sidebar_tab {
+                .Explorer => draw_explorer(app, mut v),
+                .SourceControl => draw_source_control(app, mut v),
+            }
+        }
+    }
+}
+
+/// The two tabs, icon only. The strip is canvas and the panels are surface, so the
+/// bar reads as its own column without a border; the active tab is the only one
+/// with a background.
+fn draw_activity(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let strip = v.style(ui.Style {
+        bg: .Some(color_canvas()),
+        color: .Some(color_text()),
+        pad: pad_all(SPACE_1),
+        ..ui.Style.plain()
+    })
+    v.col("activity", ui.Box { w: .Fixed { pt: ACTIVITY_W }, h: .Fill, gap: SPACE_1, style: strip }) { mut v =>
+        // The git tab carries the change count, so the strip says how much work is
+        // waiting without the panel being open.
+        let changes = app.status.staged_count + app.status.unstaged_count
+        tab_btn(mut v, "tab-explorer", "folder", "Explorer", app.sidebar_open && app.sidebar_tab is .Explorer, 0u64, .ShowTab { tab: .Explorer })
+        tab_btn(mut v, "tab-scm", "git-branch", "Source Control", app.sidebar_open && app.sidebar_tab is .SourceControl, changes, .ShowTab { tab: .SourceControl })
+    }
+}
+
+/// One activity-bar tab.
+fn tab_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, active: bool, count: u64, move msg: GuiMsg) {
+    let bg = if active { color_elevated() } else { ui.Color.clear() }
+    let ink = if active { color_text() } else { color_muted() }
+    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(color_hover()), radius: RADIUS, ..ui.Style.plain() })
+    v.col(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ACTIVITY_TAB }, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
+        lucide_icon(mut v, "${key}-ic", icon, ICON_MARK, ink)
+        // A count under the icon, the way an editor badges its source-control view.
+        if count > 0u64 { tab_count(mut v, "${key}-n", count, ink) }
+    }
+    v.describe_label(name)
+    v.describe(if active { ui.SELECTED } else { 0u8 }, "")
+    v.on_click(move msg)
+}
+
+/// The smallest text in the app: a count on an activity tab, a label under a nav icon.
+fn tiny_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(fg),
+        font: ui.Font.sized(9.0, ui.FACE_SEMIBOLD),
+        ..ui.Style.plain()
+    })
+}
+
+/// The smallest text in the app: a count on an activity tab.
+fn tab_count(mut v: ui.View<GuiMsg>, key: str, count: u64, fg: ui.Color) {
+    let st = tiny_style(mut v, fg)
+    v.row(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.label_styled("$count", st)
+    }
+}
+
+/// Explorer: the repository's file tree, and nothing else.
+fn draw_explorer(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let panel = fill(mut v, color_surface(), color_text())
-    let filtering = app.file_query.trim().len() > 0
+    v.col("explorer", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, style: panel }) { mut v =>
+        draw_file_tree(app, mut v)
+    }
+}
+
+/// Source Control: the commit box, then the change lists. The lists scroll together
+/// under it, so a long change list scrolls instead of pushing the box away.
+fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let panel = fill(mut v, color_surface(), color_text())
     let staged_n: u64 = 0
     let changes_n: u64 = 0
     for i in 0..app.status.files.len() {
         if in_section(app, i, true) { staged_n += 1 }
         if in_section(app, i, false) { changes_n += 1 }
     }
-    let search_style = field_style(mut v)
     let message_style = field_style(mut v)
-    v.col("sidebar", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: SPACE_3, style: panel }) { mut v =>
-        v.row("filter", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: CTRL_H }, gap: SPACE_1, align: ui.Align.Center }) { mut v =>
-            v.field("file-search", "Filter files", app.file_query, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: CTRL_H }, style: search_style }, { move text => GuiMsg.FileQueryEdited { text: text } })
-            if app.file_query.len() > 0 { icon_btn(mut v, "search-clear", "x", .Ghost, .ClearFileQuery) }
-        }
-        // Stage all and Unstage all act on the whole list, so they are hidden while a filter narrows it.
-        v.row("staged-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
-            fold_head(mut v, "staged", "Staged", "${app.status.staged_count}", app.staged_open, .ToggleStaged)
-            if !filtering && app.status.staged_count > 0 { action_btn(mut v, "unstage-all", "minus", "Unstage all", .Ghost, .UnstageAll) }
-        }
-        if app.staged_open {
-            v.scroll("staged-list", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: list_height(staged_n, STAGED_MAX_ROWS) } }) { mut v =>
-                if staged_n == 0 { empty_row(mut v, "staged-empty", if filtering { "No matches" } else { "Nothing staged" }) }
-                for i in 0..app.status.files.len() {
-                    if in_section(app, i, true) { draw_file_row(app, mut v, i) }
-                }
-            }
-        }
-        v.row("changes-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
-            fold_head(mut v, "changes", "Changes", "${app.status.unstaged_count}", app.changes_open, .ToggleChanges)
-            if !filtering && app.status.unstaged_count > 0 { action_btn(mut v, "stage-all", "plus", "Stage all", .Ghost, .StageAll) }
-        }
-        if app.changes_open {
-            v.scroll("changes-list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                if changes_n == 0 { empty_row(mut v, "changes-empty", if filtering { "No matches" } else { "No changes" }) }
-                for i in 0..app.status.files.len() {
-                    if in_section(app, i, false) { draw_file_row(app, mut v, i) }
-                }
-            }
-        }
-        v.row("commit-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, align: ui.Align.Center }) { mut v =>
-            v.label_styled("Commit", title_style(mut v, color_text()))
-        }
-        v.field("commit", "Summary, then a blank line and details", app.commit, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: 96.0 }, style: message_style }, { move text => GuiMsg.CommitEdited { text: text } })
+    v.col("scm", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, style: panel }) { mut v =>
+        // The message and the buttons first, then the lists: committing is what the
+        // tab is for, and VS Code puts the box there too.
+        v.field("commit", "Message (Ctrl+Enter to commit)", app.commit, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: COMMIT_H }, style: message_style }, { move text => GuiMsg.CommitEdited { text: text } })
+        v.describe_label("Commit message, Ctrl+Enter to commit")
         v.row("commit-row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
             let label = if app.amend { "Amend commit" } else { "Commit" }
             // Commit needs staged changes, or an amend to rewrite.
             if app.amend || app.status.staged_count > 0 {
-                button_wide(mut v, "commit", "check", label, .Primary, .Commit)
+                button_wide(mut v, "commit-btn", "check", label, .Primary, .Commit)
             } else {
-                disabled_btn(mut v, "commit", "check", label, .Fill)
+                disabled_btn(mut v, "commit-btn", "check", label, .Fill)
             }
             if app.amend {
                 button(mut v, "amend", "pencil", "Amend", .Warn, .ToggleAmend)
             } else {
                 button(mut v, "amend", "pencil", "Amend", .Secondary, .ToggleAmend)
+            }
+        }
+        v.scroll("scm-sections", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("staged-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+                fold_head(mut v, "staged", "Staged", "${app.status.staged_count}", app.staged_open, .ToggleStaged)
+                if app.status.staged_count > 0 { action_btn(mut v, "unstage-all", "minus", "Unstage all", .Ghost, .UnstageAll) }
+            }
+            if app.staged_open {
+                if staged_n == 0 { empty_row(mut v, "staged-empty", "Nothing staged") }
+                for i in 0..app.status.files.len() {
+                    if in_section(app, i, true) { draw_file_row(app, mut v, i) }
+                }
+            }
+            v.row("changes-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+                fold_head(mut v, "changes", "Changes", "${app.status.unstaged_count}", app.changes_open, .ToggleChanges)
+                if app.status.unstaged_count > 0 { action_btn(mut v, "stage-all", "plus", "Stage all", .Ghost, .StageAll) }
+            }
+            if app.changes_open {
+                if changes_n == 0 { empty_row(mut v, "changes-empty", "No changes") }
+                for i in 0..app.status.files.len() {
+                    if in_section(app, i, false) { draw_file_row(app, mut v, i) }
+                }
             }
         }
     }
@@ -855,6 +1859,34 @@ fn inline_text(row: DiffRow) -> str {
 /// loaded diff is never cut short here; anything beyond it is reported, not hidden.
 pub const DIFF_ROW_LIMIT: u64 = 2000
 
+/// Whether the hunk buttons can act on this diff.
+///
+/// Only a changed tracked file can take a hunk: a new file has no index entry to
+/// patch piecewise, a binary or truncated diff is a preview (a partial hunk would
+/// silently stage less than it shows), and a deleted or renamed path is a whole
+/// -file change. The file-level buttons cover every one of those cases.
+fn hunk_actions_enabled(app: GuiApp) -> bool {
+    if !app.status.open || app.diff.path.len() == 0 { return false }
+    if app.diff.is_binary || app.diff.truncated || app.diff.too_large { return false }
+    app.diff.kind is .Modified
+}
+
+/// One hunk header line, with the button that moves that hunk in or out of the
+/// index. Everything else in the diff stays read-only text.
+fn hunk_line(app: GuiApp, mut v: ui.View<GuiMsg>, key: str, text: str, index: u64) {
+    let band = tint_style(mut v, line_tint(.Hunk))
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, align: ui.Align.Center, style: band }) { mut v =>
+        v.text_box("${key}-t", text, .Fill, .Hug, mono_style(mut v, color_accent()))
+        if hunk_actions_enabled(app) {
+            if app.diff.staged {
+                action_btn(mut v, "${key}-hunk", "minus", "Unstage hunk", .Ghost, .HunkApply { index: index })
+            } else {
+                action_btn(mut v, "${key}-hunk", "plus", "Stage hunk", .Ghost, .HunkApply { index: index })
+            }
+        }
+    }
+}
+
 /// One full-width diff line on its band.
 fn diff_line(mut v: ui.View<GuiMsg>, key: str, text: str, kind: DiffRowKind) {
     let band = tint_style(mut v, line_tint(kind))
@@ -871,54 +1903,81 @@ fn side_cell(mut v: ui.View<GuiMsg>, key: str, text: str, tint: ui.Color, ink: u
     }
 }
 
-fn draw_diff_rows(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    // Rows are read in place. This runs for every visible row on every frame.
+/// Inline rows, up to the row cap. Returns how many were drawn.
+fn draw_rows_inline(app: GuiApp, mut v: ui.View<GuiMsg>) -> u64 {
     let shown: u64 = 0
-    let total = app.diff_rows.len()
-    let next: u64 = 0
-    if app.side_by_side {
-        let i: u64 = 0
-        while i < total {
-            if shown >= DIFF_ROW_LIMIT { break }
-            let kind = app.diff_rows[i].kind
-            if kind is .Hunk || kind is .Header {
-                diff_line(mut v, "d-$shown", app.diff_rows[i].text, kind)
-                shown += 1
-                i += 1
-                continue
-            }
-            let paired = kind is .Del && i + 1 < total && app.diff_rows[i + 1].kind is .Add
-            v.row_ix(shown, ui.Box { w: .Fill, gap: GAP }) { mut v =>
-                if paired {
-                    let left = inline_text(app.diff_rows[i])
-                    let right = inline_text(app.diff_rows[i + 1])
-                    side_cell(mut v, "L-$shown", left, color_del_tint(), color_bad())
-                    side_cell(mut v, "R-$shown", right, color_add_tint(), color_ok())
-                } else {
-                    let left = if kind is .Add { "" } else { inline_text(app.diff_rows[i]) }
-                    let right = if kind is .Del { "" } else { inline_text(app.diff_rows[i]) }
-                    let left_tint = if kind is .Add { color_canvas() } else { line_tint(kind) }
-                    let right_tint = if kind is .Del { color_canvas() } else { line_tint(kind) }
-                    side_cell(mut v, "L-$shown", left, left_tint, row_color(kind))
-                    side_cell(mut v, "R-$shown", right, right_tint, row_color(kind))
-                }
-            }
-            shown += 1
-            i += if paired { 2 } else { 1 }
+    // Hunks are numbered in drawn order, which is the order `hunk_patch` counts.
+    let hunks: u64 = 0
+    let i: u64 = 0
+    while i < app.diff_rows.len() {
+        if shown >= DIFF_ROW_LIMIT { break }
+        let kind = app.diff_rows[i].kind
+        if kind is .Hunk {
+            hunk_line(app, mut v, "d-$shown", app.diff_rows[i].text, hunks)
+            hunks += 1
+        } else {
+            diff_line(mut v, "d-$shown", inline_text(app.diff_rows[i]), kind)
         }
-        next = i
-    } else {
-        let i: u64 = 0
-        while i < total {
-            if shown >= DIFF_ROW_LIMIT { break }
-            diff_line(mut v, "d-$shown", inline_text(app.diff_rows[i]), app.diff_rows[i].kind)
+        shown += 1
+        i += 1
+    }
+    shown
+}
+
+/// Side-by-side rows, up to the row cap. Returns how many were drawn.
+fn draw_rows_paired(app: GuiApp, mut v: ui.View<GuiMsg>) -> u64 {
+    let shown: u64 = 0
+    let hunks: u64 = 0
+    let total = app.diff_rows.len()
+    let i: u64 = 0
+    while i < total {
+        if shown >= DIFF_ROW_LIMIT { break }
+        let kind = app.diff_rows[i].kind
+        if kind is .Hunk {
+            hunk_line(app, mut v, "d-$shown", app.diff_rows[i].text, hunks)
+            hunks += 1
             shown += 1
             i += 1
+            continue
         }
-        next = i
+        if kind is .Header {
+            diff_line(mut v, "d-$shown", app.diff_rows[i].text, kind)
+            shown += 1
+            i += 1
+            continue
+        }
+        let paired = kind is .Del && i + 1 < total && app.diff_rows[i + 1].kind is .Add
+        v.row_ix(shown, ui.Box { w: .Fill, gap: GAP }) { mut v =>
+            if paired {
+                let left = inline_text(app.diff_rows[i])
+                let right = inline_text(app.diff_rows[i + 1])
+                side_cell(mut v, "L-$shown", left, color_del_tint(), color_bad())
+                side_cell(mut v, "R-$shown", right, color_add_tint(), color_ok())
+            } else {
+                let left = if kind is .Add { "" } else { inline_text(app.diff_rows[i]) }
+                let right = if kind is .Del { "" } else { inline_text(app.diff_rows[i]) }
+                let left_tint = if kind is .Add { color_canvas() } else { line_tint(kind) }
+                let right_tint = if kind is .Del { color_canvas() } else { line_tint(kind) }
+                side_cell(mut v, "L-$shown", left, left_tint, row_color(kind))
+                side_cell(mut v, "R-$shown", right, right_tint, row_color(kind))
+            }
+        }
+        shown += 1
+        i += if paired { 2 } else { 1 }
     }
-    if next < total {
-        notice(mut v, "rows-note", "Showing the first $next of $total rows. The rest is not shown.", color_warn(), color_warn_tint())
+    shown
+}
+
+fn draw_diff_rows(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    // Rows are read in place. This runs for every visible row on every frame.
+    let shown = if app.side_by_side {
+        draw_rows_paired(app, mut v)
+    } else {
+        draw_rows_inline(app, mut v)
+    }
+    let total = app.diff_rows.len()
+    if shown < total {
+        notice(mut v, "rows-note", "Showing the first $shown of $total rows. The rest is not shown.", color_warn(), color_warn_tint())
     }
     if total == 0 && !app.diff.truncated && !app.diff.too_large {
         v.label_styled("No text changes.", text_style(mut v, color_muted()))
@@ -926,21 +1985,22 @@ fn draw_diff_rows(app: GuiApp, mut v: ui.View<GuiMsg>) {
 }
 
 fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    let panel = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), pad: pad_all(SPACE_4), ..ui.Style.plain() })
-    v.col("diff", ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, style: panel }) { mut v =>
+    let panel = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), pad: pad_all(SPACE_3), ..ui.Style.plain() })
+    v.col("diff", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, style: panel }) { mut v =>
+        if app.status.open && app.editor_mode && app.editor is .Some(_) {
+            draw_editor_panel(app, mut v)
+            return
+        }
         if !app.status.open {
-            v.label_styled("Open a repository to review changes.", text_style(mut v, color_muted()))
+            empty_state(mut v, "no-repo", EmptyState { icon: "folder-open", title: "No repository is open", hint: "Open one with Ctrl+O." })
             return
         }
         if app.status.files.len() == 0 {
-            v.row("clean", ui.Box { w: .Hug, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
-                lucide_icon(mut v, "clean-ic", "circle-check", ICON_MARK, color_ok())
-                v.label_styled("Working tree is clean.", text_style(mut v, color_muted()))
-            }
+            empty_state(mut v, "clean", EmptyState { icon: "circle-check", title: "Working tree is clean", hint: "Nothing to review, commit or push." })
             return
         }
         if app.selected >= app.status.files.len() {
-            v.label_styled("Select a file to see its diff.", text_style(mut v, color_muted()))
+            empty_state(mut v, "diff-noselect", EmptyState { icon: "file", title: "No file is selected", hint: "Pick a change on the left to see its diff." })
             return
         }
         let file = app.status.files[app.selected].clone()
@@ -950,6 +2010,10 @@ fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.label_styled(name, single_line_title_style(mut v, color_text()))
             if folder != "." {
                 v.label_styled(folder, single_line_style(mut v, color_muted()))
+            }
+            spacer(mut v, "title-gap")
+            if rel_path_ok(file.path) {
+                action_btn(mut v, "diff-edit-file", "pencil", "Edit", .Secondary, .EditorOpenSelected)
             }
         }
         v.row("diff-meta", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
@@ -977,20 +2041,173 @@ fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
+/// The editor's text area: the same surface, edge and radius as a field, in the
+/// monospace face, with no trimming so a caret can sit at the end of a line.
+fn editor_style(mut v: ui.View<GuiMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(color_canvas()),
+        color: .Some(color_text()),
+        font: ui.Font { face: ui.FACE_MONO, explicit_face: true, line_height: EDITOR_LINE_H },
+        radius: RADIUS,
+        border_w: 1.0,
+        border: .Some(color_border()),
+        pad: pad_xy(SPACE_3, SPACE_2),
+        ..ui.Style.plain()
+    })
+}
+
+fn save_state_color(state: SaveState) -> ui.Color {
+    match state {
+        .Saved => color_ok(),
+        .Unsaved => color_warn(),
+        .Saving => color_muted(),
+        .Failed => color_bad(),
+    }
+}
+
+/// The editor header: one row, because the file is what the panel is for. The name
+/// is the title, the folder is muted and clipped after it, and the actions sit at
+/// the right — the save state stays words, never an icon on its own.
+fn draw_editor_header(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
+    v.row("ed-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+        v.label_styled(basename(ed.path), single_line_title_style(mut v, color_text()))
+        let folder = dirname(ed.path)
+        if folder != "." {
+            v.label_styled(folder, single_line_style(mut v, color_muted()))
+        }
+        spacer(mut v, "ed-head-gap")
+        v.label_styled(save_state_label(ed.save_state), text_style(mut v, save_state_color(ed.save_state)))
+        if ed.autosave {
+            action_btn(mut v, "ed-auto", "check", "Auto-save", .Ghost, .EditorToggleAutosave)
+        } else {
+            action_btn(mut v, "ed-auto", "", "Auto-save off", .Ghost, .EditorToggleAutosave)
+        }
+        // Text, not glyphs: "reload", "find" and "diff" are not guessable from an icon,
+        // and this row has the width for the words.
+        action_btn(mut v, "ed-reload", "refresh-cw", "Reload", .Ghost, .EditorReload)
+        if app.find_open {
+            action_btn(mut v, "ed-find", "search", "Find", .Secondary, .FindClose)
+        } else {
+            action_btn(mut v, "ed-find", "search", "Find", .Ghost, .FindOpen)
+        }
+        action_btn(mut v, "ed-diff", "columns-2", "Diff", .Ghost, .EditorModeDiff)
+        if ed.dirty {
+            action_btn(mut v, "ed-save", "arrow-down-to-line", "Save", .Primary, .EditorSave)
+        } else {
+            draw_button(mut v, "ed-save", "arrow-down-to-line", "Save", .Disabled, .Compact, .Hug, .Center)
+        }
+        icon_btn(mut v, "ed-close", "x", "Close ${basename(ed.path)}", .Ghost, .EditorClose)
+    }
+}
+
+/// Edit mode: the document fills the diff panel. `pkg/ui` scrolls the editor's
+/// own text to keep the caret visible; it does not yet route wheel events in.
+/// The in-file search row and its matches. Both only read state: the scan runs in
+/// the update path, so a frame never walks the document.
+fn draw_find_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let st = field_style(mut v)
+    v.row("find", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+        // The bar is the right-hand group only, against the buttons it belongs with.
+        spacer(mut v, "find-gap")
+        lucide_icon(mut v, "find-ic", "search", ICON_ROW, color_muted())
+        // A fixed width: a field that fills the panel reads as a form, not as a find bar.
+        v.field("find-query", "Find in this file", app.find_query, ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: ui.Sizing.Fixed { pt: COMPACT_H }, style: st }, { move text => GuiMsg.FindQueryEdited { text: text } })
+        v.describe_label("Find in this file, Enter for the next match")
+        // Enter belongs to the field while it is focused, so the step is bound there.
+        v.on_key(.Enter, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .FindStep { forward: true })
+        v.on_click(.FindEngaged)
+        // The count is the whole answer: "3 of 16". No list, and no snippet — `pkg/ui`
+        // paints one selection range and no decorations, so the editor itself is the
+        // highlight, and the arrows are the way through the rest.
+        v.label_styled(find_count(app), text_style(mut v, color_muted()))
+        icon_btn(mut v, "find-prev", "chevron-up", "Previous match", .Ghost, .FindStep { forward: false })
+        icon_btn(mut v, "find-next", "chevron-down", "Next match", .Ghost, .FindStep { forward: true })
+        icon_btn(mut v, "find-close", "x", "Close find", .Ghost, .FindClose)
+    }
+}
+
+/// Where the caret is among the matches, in as few words as possible.
+fn find_count(app: GuiApp) -> str {
+    if app.find_query.len() == 0 { return "" }
+    let n = app.find_hits.len()
+    if n == 0u64 { return "No matches" }
+    if n >= FIND_LIMIT { return "first $FIND_LIMIT" }
+    "${app.find_index + 1u64} of $n"
+}
+
+/// Height of the match list: up to five rows, the rest scroll.
+fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    // No padding of its own: the diff panel's margin is the only one, so the code
+    // starts as close to the edge as the editor's own text inset allows.
+    let panel = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), ..ui.Style.plain() })
+    v.col("editor-panel", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, style: panel }) { mut v =>
+        match app.editor {
+            .Some(ed) => {
+                draw_editor_header(app, ed, mut v)
+                if app.find_open { draw_find_bar(app, mut v) }
+                if !(ed.conflict is .None) {
+                    notice(mut v, "ed-conflict", ed.error, color_warn(), color_warn_tint())
+                    v.row("ed-conflict-actions", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+                        action_btn(mut v, "ed-conflict-reload", "refresh-cw", "Reload from disk", .Secondary, .EditorReload)
+                        action_btn(mut v, "ed-conflict-write", "arrow-up-from-line", "Overwrite", .Warn, .EditorOverwrite)
+                        action_btn(mut v, "ed-conflict-cancel", "", "Cancel", .Ghost, .EditorCancelConflict)
+                    }
+                } else if ed.error.len() > 0 {
+                    notice(mut v, "ed-error", ed.error, color_bad(), color_del_tint())
+                }
+                let st = editor_style(mut v)
+                // The editor is exactly the panel's height and scrolls itself to
+                // keep the caret in view, so typing never walks off screen.
+                let spec = ui.EditorSpec { w: .Fill, h: .Fill, font: .None, style: st }
+                v.editor("ed-text", basename(ed.path), ed.doc, ed.pane, spec) { move change => GuiMsg.EditorChanged { change: move change } }
+                // The editor does not route the wheel in, so the app does: a notch or
+                // a trackpad step moves the pane's scroll by its own point delta, and
+                // the node's rect is the viewport the clamp needs. The click is a
+                // separate handler, so the field keeps its own press and caret.
+                v.on_input_masked(ui.InputMask.of(.Wheel), { move ev => editor_input(ev) })
+                v.on_click(.EditorEngaged)
+            },
+            .None => {
+                empty_state(mut v, "ed-empty", EmptyState { icon: "file", title: "No file is open", hint: "Pick one in the Explorer tab." })
+            },
+        }
+    }
+}
+
+/// The whole window. A stack, so a dialog draws over the workbench instead of
+/// taking its space: a dialog is a `Fill` child, and two `Fill` siblings in a
+/// column split the free height, which used to squeeze the sidebar and push the
+/// status bar up the window.
 pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let root = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), ..ui.Style.plain() })
-    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        draw_workbench(app, mut v)
+        draw_dialogs(app, mut v)
+    }
+}
+
+/// The window: keys, the header, notices, the two panes and the status bar.
+/// This is the column that shares its height, so nothing here can overlay.
+fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    v.col("workbench", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         // On Linux, Blood maps Ctrl to `cmd` and the Super key to `ctrl`.
         v.key(.Char { ch: 'r' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Refresh)
-        v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .OpenRepo)
         v.key(.Enter, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Commit)
+        v.key(.Char { ch: 's' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorSave)
+        v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .FindOpen)
+        v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .OpenRepo)
+        v.key(.Char { ch: 'w' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorClose)
+        v.key(.Char { ch: 'b' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .ToggleSidebar)
+        v.key(.Char { ch: 'q' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Quit)
         // Shift+/ types '?', so bind the character; Ctrl+/ is cmd on Linux.
         v.key(.Char { ch: '?' }, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .Help)
         v.key(.Char { ch: '?' }, ui.Mods { cmd: false, shift: true, opt: false, ctrl: false }, .Help)
         v.key(.Char { ch: '/' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Help)
         v.key(.Escape, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .CloseDialog)
 
-        // Header: where you are (left) and how to open another repository (right).
+        // One bar: where you are, the repository's git verbs as icons, then the
+        // actions that open or close a repository. A second bar of verbs cost 40 pt
+        // of height across the whole window for four words.
         v.row("header", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, gap: SPACE_2, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
             lucide_icon(mut v, "app-ic", "git-commit-horizontal", ICON_MARK, color_accent())
             if app.status.open {
@@ -1002,34 +2219,30 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 v.label_styled("Git Client", title_style(mut v, color_text()))
             }
             spacer(mut v, "header-gap")
+            if app.status.open {
+                nav_btn(mut v, "refresh", "refresh-cw", "Refresh", .Ghost, .Refresh)
+                divider(mut v, "sep-actions")
+                if app.status.remotes.len() > 0 {
+                    nav_btn(mut v, "fetch", "download", "Fetch", .Ghost, .Fetch)
+                } else {
+                    nav_off(mut v, "fetch", "download", "Fetch")
+                }
+                if app.status.pull.allowed {
+                    nav_btn(mut v, "pull", "arrow-down", "Pull", .Ghost, .Pull)
+                } else {
+                    nav_off(mut v, "pull", "arrow-down", "Pull")
+                }
+                if app.status.push.allowed {
+                    nav_btn(mut v, "push", "arrow-up", "Push", .Ghost, .Push)
+                } else {
+                    nav_off(mut v, "push", "arrow-up", "Push")
+                }
+                nav_btn(mut v, "undo-commit", "rotate-ccw", "Undo", .Ghost, .UndoCommitAsk)
+                divider(mut v, "sep-repo")
+            }
             button(mut v, "open", "folder-open", "Open", .Secondary, .OpenRepo)
             button(mut v, "clone", "copy", "Clone", .Secondary, .ClonePrompt)
             if app.status.open { button(mut v, "close-repo", "x", "Close", .Ghost, .CloseRepo) }
-        }
-
-        // Action bar: the repository's sync actions, all the same tone.
-        if app.status.open {
-            v.row("actions", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ACTIONBAR_H }, gap: SPACE_1, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
-                button(mut v, "refresh", "refresh-cw", "Refresh", .Ghost, .Refresh)
-                divider(mut v, "sep-actions")
-                if app.status.remotes.len() > 0 {
-                    button(mut v, "fetch", "download", "Fetch", .Ghost, .Fetch)
-                } else {
-                    disabled_btn(mut v, "fetch", "download", "Fetch", .Hug)
-                }
-                if app.status.pull.allowed {
-                    button(mut v, "pull", "arrow-down", "Pull", .Ghost, .Pull)
-                } else {
-                    disabled_btn(mut v, "pull", "arrow-down", "Pull", .Hug)
-                }
-                if app.status.push.allowed {
-                    button(mut v, "push", "arrow-up", "Push", .Ghost, .Push)
-                } else {
-                    disabled_btn(mut v, "push", "arrow-up", "Push", .Hug)
-                }
-                divider(mut v, "sep-undo")
-                button(mut v, "undo-commit", "rotate-ccw", "Undo commit", .Ghost, .UndoCommitAsk)
-            }
         }
 
         if app.status.error.len() > 0 {
@@ -1060,106 +2273,154 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
             }
         }
 
-        // Status bar: repository facts on the left, the last result and the key hint on the right.
-        v.row("status", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: STATUS_H }, gap: SPACE_3, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
-            if app.status.open {
-                v.label_styled(branch_label(app.status.branch), text_style(mut v, color_text()))
-                v.label_styled("${app.status.staged_count} staged", text_style(mut v, color_muted()))
-                v.label_styled("${app.status.unstaged_count} unstaged", text_style(mut v, color_muted()))
-                if !app.status.pull.allowed && app.status.pull.reason.len() > 0 {
-                    v.label_styled("Pull: ${app.status.pull.reason}", single_line_style(mut v, color_muted()))
-                }
-                if !app.status.push.allowed && app.status.push.reason.len() > 0 {
-                    v.label_styled("Push: ${app.status.push.reason}", single_line_style(mut v, color_muted()))
-                } else if app.status.push.default_branch.len() > 0 {
-                    v.label_styled("Default: ${app.status.push.default_branch}", single_line_style(mut v, color_muted()))
-                }
-            } else if !app.status.git_available {
-                v.label_styled("Git is not installed", text_style(mut v, color_bad()))
-            } else {
-                v.label_styled("No repository", text_style(mut v, color_muted()))
+        draw_status_bar(app, mut v)
+    }
+}
+
+/// The dialogs that draw over the workbench, in the root stack.
+fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    if app.dialog is .Help {
+        ui.kit.dialog(mut v, "help", true, "Keyboard shortcuts", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+            v.label("Ctrl+R   Refresh")
+            v.label("Ctrl+O   Open repository")
+            v.label("Ctrl+Enter   Commit")
+            v.label("Ctrl+S   Save the open file")
+            v.label("Ctrl+F   Find in the open file, Enter for the next match")
+            v.label("Ctrl+B   Show or hide the sidebar")
+            v.label("Ctrl+Z / Ctrl+Shift+Z   Undo / redo in the editor")
+            v.label("Ctrl+W   Close the open file")
+            v.label("Ctrl+Q   Quit")
+            v.label("? or Ctrl+/   Keyboard shortcuts")
+            v.label("Esc   Close the find bar, then a dialog")
+            v.row("help-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "help-close", "", "Close", .Primary, .CloseDialog)
             }
-            if app.toast.len() > 0 {
+        }
+    }
+    if app.dialog is .ConfirmDiscard {
+        ui.kit.dialog(mut v, "discard", true, "Discard changes", ui.tokens.Theme.Dark, .ConfirmNo) { mut v =>
+            if app.discard_index < app.status.files.len() {
+                v.label("Discard changes to ${app.status.files[app.discard_index].path}? This cannot be undone.")
+            } else {
+                v.label("Discard the selected change? This cannot be undone.")
+            }
+            v.row("discard-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "discard-no", "", "Cancel", .Secondary, .ConfirmNo)
+                button(mut v, "discard-yes", "trash-2", "Discard", .Danger, .ConfirmYes)
+            }
+        }
+    }
+    if app.dialog is .Open {
+        ui.kit.dialog(mut v, "open", true, "Choose a folder", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+            v.label_styled(app.folder_path, text_style(mut v, color_muted()))
+            button(mut v, "up", "arrow-up", "Up one level", .Ghost, .FolderUp)
+            v.scroll("folders", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 220.0 } }) { mut v =>
+                for i in 0..app.folders.len() {
+                    list_btn(mut v, "dir-$i", "folder", app.folders[i].name, .FolderEnter { index: i })
+                }
+            }
+            v.field("open-path", "Path", app.open_path, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.OpenPathEdited { text: text } })
+            v.row("open-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "open-cancel", "", "Cancel", .Secondary, .CloseDialog)
+                button(mut v, "open-ok", "folder-open", "Open folder", .Primary, .FolderSelect)
+            }
+        }
+    }
+    if app.dialog is .Clone {
+        ui.kit.dialog(mut v, "clone", true, "Clone repository", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+            v.field("clone-url", "Repository URL", app.clone_url, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.CloneUrlEdited { text: text } })
+            v.field("clone-dest", "Destination", app.clone_dest, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.CloneDestEdited { text: text } })
+            v.row("clone-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "clone-cancel", "", "Cancel", .Secondary, .CloseDialog)
+                button(mut v, "clone-ok", "copy", "Clone", .Primary, .DoClone)
+            }
+        }
+    }
+    if app.dialog is .UndoCommit {
+        ui.kit.dialog(mut v, "undo-commit", true, "Undo last commit", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+            v.label("The commit is removed. Its changes stay staged, and its message goes back into the commit box.")
+            // With no commits ahead of the upstream, this commit is already on the remote.
+            if app.status.branch.upstream.len() > 0 && app.status.branch.ahead == 0 {
+                notice(mut v, "undo-pushed", "This commit is already on the remote. Undoing it needs a force push to update the remote.", color_warn(), color_warn_tint())
+            }
+            v.row("undo-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "undo-cancel", "", "Cancel", .Secondary, .CloseDialog)
+                button(mut v, "undo-yes", "rotate-ccw", "Undo commit", .Warn, .UndoCommitYes)
+            }
+        }
+    }
+    if app.dialog is .Branches {
+        ui.kit.dialog(mut v, "branches", true, "Branches", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+            for i in 0..app.branches.len() {
+                let icon = if app.branches[i].current { "check" } else { "git-branch" }
+                list_btn(mut v, "br-$i", icon, app.branches[i].name, .BranchPick { index: i })
+            }
+            v.field("new-branch", "New branch", app.branch_name, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.BranchEdited { text: text } })
+            v.row("branch-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "br-create", "plus", "Create branch", .Primary, .BranchCreate)
+            }
+        }
+    }
+    draw_editor_overlays(app, mut v)
+}
+
+/// Status bar: repository facts on the left, the last result and the key hint on the right.
+fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    v.row("status", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: STATUS_H }, gap: SPACE_3, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
+        if app.status.open {
+            // The branch is the one piece of state that belongs in the status bar: it
+            // says where the work is going, not what it is doing.
+            let branch = v.style(ui.Style {
+                bg: .Some(color_elevated()),
+                radius: RADIUS,
+                pad: pad_xy(SPACE_2, 0.0),
+                ..ui.Style.plain()
+            })
+            v.row("status-branch", ui.Box { w: .Hug, h: ui.Sizing.Fixed { pt: BADGE_H }, gap: SPACE_1, align: ui.Align.Center, style: branch }) { mut v =>
+                lucide_icon(mut v, "status-branch-ic", "git-branch", ICON_ROW, color_muted())
+                v.label_styled(branch_label(app.status.branch), text_style(mut v, color_text()))
+                if app.status.branch.has_ahead { v.label_styled("${app.status.branch.ahead}↑", text_style(mut v, color_ok())) }
+                if app.status.branch.has_behind { v.label_styled("${app.status.branch.behind}↓", text_style(mut v, color_warn())) }
+            }
+            v.label_styled("${app.status.staged_count} staged", text_style(mut v, color_muted()))
+            v.label_styled("${app.status.unstaged_count} unstaged", text_style(mut v, color_muted()))
+            // A blocked action explains itself here, in one clause, not in the toolbar.
+            if !app.status.pull.allowed && app.status.pull.reason.len() > 0 {
+                v.label_styled("Pull: ${app.status.pull.reason}", single_line_style(mut v, color_muted()))
+            }
+            if !app.status.push.allowed && app.status.push.reason.len() > 0 {
+                v.label_styled("Push: ${app.status.push.reason}", single_line_style(mut v, color_muted()))
+            } else if app.status.push.default_branch.len() > 0 {
+                v.label_styled("Default: ${app.status.push.default_branch}", single_line_style(mut v, color_muted()))
+            }
+        } else if !app.status.git_available {
+            v.label_styled("Git is not installed", text_style(mut v, color_bad()))
+        } else {
+            v.label_styled("No repository", text_style(mut v, color_muted()))
+        }
+        if app.toast.len() > 0 {
+            v.row("toast", ui.Box { w: .Hug, h: .Hug, align: ui.Align.Center }) { mut v =>
                 v.label_styled(app.toast, text_style(mut v, if app.toast_error { color_bad() } else { color_ok() }))
             }
-            spacer(mut v, "status-gap")
-            v.label_styled("Ctrl+O open  ·  ? shortcuts", text_style(mut v, color_muted()))
+            v.describe_live_polite()
         }
+        spacer(mut v, "status-gap")
+        if app.status.open {
+            v.label_styled("Ctrl+B sidebar  ·  Ctrl+F find  ·  ? shortcuts", text_style(mut v, color_muted()))
+        } else {
+            v.label_styled("Ctrl+O open  ·  ? for shortcuts", text_style(mut v, color_muted()))
+        }
+    }
+}
 
-        if app.dialog is .Help {
-            ui.kit.dialog(mut v, "help", true, "Keyboard shortcuts", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-                v.label("Ctrl+R   Refresh")
-                v.label("Ctrl+O   Open repository")
-                v.label("Ctrl+Enter   Commit")
-                v.label("? or Ctrl+/   Keyboard shortcuts")
-                v.label("Esc   Close a dialog")
-                v.row("help-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                    button(mut v, "help-close", "", "Close", .Primary, .CloseDialog)
-                }
-            }
-        }
-        if app.dialog is .ConfirmDiscard {
-            ui.kit.dialog(mut v, "discard", true, "Discard changes", ui.tokens.Theme.Dark, .ConfirmNo) { mut v =>
-                if app.discard_index < app.status.files.len() {
-                    v.label("Discard changes to ${app.status.files[app.discard_index].path}? This cannot be undone.")
-                } else {
-                    v.label("Discard the selected change? This cannot be undone.")
-                }
-                v.row("discard-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                    button(mut v, "discard-no", "", "Cancel", .Secondary, .ConfirmNo)
-                    button(mut v, "discard-yes", "trash-2", "Discard", .Danger, .ConfirmYes)
-                }
-            }
-        }
-        if app.dialog is .Open {
-            ui.kit.dialog(mut v, "open", true, "Choose a folder", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-                v.label_styled(app.folder_path, text_style(mut v, color_muted()))
-                button(mut v, "up", "arrow-up", "Up one level", .Ghost, .FolderUp)
-                v.scroll("folders", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 220.0 } }) { mut v =>
-                    for i in 0..app.folders.len() {
-                        list_btn(mut v, "dir-$i", "folder", app.folders[i].name, .FolderEnter { index: i })
-                    }
-                }
-                v.field("open-path", "Path", app.open_path, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.OpenPathEdited { text: text } })
-                v.row("open-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                    button(mut v, "open-cancel", "", "Cancel", .Secondary, .CloseDialog)
-                    button(mut v, "open-ok", "folder-open", "Open folder", .Primary, .FolderSelect)
-                }
-            }
-        }
-        if app.dialog is .Clone {
-            ui.kit.dialog(mut v, "clone", true, "Clone repository", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-                v.field("clone-url", "Repository URL", app.clone_url, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.CloneUrlEdited { text: text } })
-                v.field("clone-dest", "Destination", app.clone_dest, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.CloneDestEdited { text: text } })
-                v.row("clone-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                    button(mut v, "clone-cancel", "", "Cancel", .Secondary, .CloseDialog)
-                    button(mut v, "clone-ok", "copy", "Clone", .Primary, .DoClone)
-                }
-            }
-        }
-        if app.dialog is .UndoCommit {
-            ui.kit.dialog(mut v, "undo-commit", true, "Undo last commit", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-                v.label("The commit is removed. Its changes stay staged, and its message goes back into the commit box.")
-                // With no commits ahead of the upstream, this commit is already on the remote.
-                if app.status.branch.upstream.len() > 0 && app.status.branch.ahead == 0 {
-                    notice(mut v, "undo-pushed", "This commit is already on the remote. Undoing it needs a force push to update the remote.", color_warn(), color_warn_tint())
-                }
-                v.row("undo-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                    button(mut v, "undo-cancel", "", "Cancel", .Secondary, .CloseDialog)
-                    button(mut v, "undo-yes", "rotate-ccw", "Undo commit", .Warn, .UndoCommitYes)
-                }
-            }
-        }
-        if app.dialog is .Branches {
-            ui.kit.dialog(mut v, "branches", true, "Branches", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-                for i in 0..app.branches.len() {
-                    let icon = if app.branches[i].current { "check" } else { "git-branch" }
-                    list_btn(mut v, "br-$i", icon, app.branches[i].name, .BranchPick { index: i })
-                }
-                v.field("new-branch", "New branch", app.branch_name, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.BranchEdited { text: text } })
-                v.row("branch-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                    button(mut v, "br-create", "plus", "Create branch", .Primary, .BranchCreate)
-                }
+fn draw_editor_overlays(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    if app.dialog is .EditorUnsaved {
+        ui.kit.dialog(mut v, "unsaved", true, "Unsaved changes", ui.tokens.Theme.Dark, .EditorCancelPending) { mut v =>
+            v.label(editor_guard_message(app))
+            v.row("unsaved-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "unsaved-cancel", "", "Cancel", .Secondary, .EditorCancelPending)
+                button(mut v, "unsaved-discard", "trash-2", "Discard", .Danger, .EditorDiscardAndContinue)
+                button(mut v, "unsaved-save", "arrow-down-to-line", "Save", .Primary, .EditorSaveAndContinue)
             }
         }
     }

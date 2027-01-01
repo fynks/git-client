@@ -5,12 +5,27 @@ name: CI
 # The release workflow calls this one, so a release is always a tested build.
 #
 # Every external download is pinned to an exact version and checked against a
-# published SHA-256 digest, and the installed compiler version is asserted.
+# published SHA-256 digest. The runner image is `ubuntu-26.04`, which ships Clang
+# 20, 21 and 22: the compiler comes from the image (newest that is at least 19,
+# which is what `pkg/ui` needs) instead of from an apt package whose version the
+# image's mirror may have dropped.
 
+# A change that cannot alter the binary — documentation, the licence, screenshots —
+# does not start a run: an Ubuntu image, a Clang, a Blood toolchain and three caches
+# are a lot of minutes for a corrected sentence. A pull request that touches only
+# these files therefore shows no CI check at all, which is the intent.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
   workflow_dispatch:
   workflow_call:
 
@@ -32,7 +47,7 @@ env:
 
 jobs:
   build-test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -40,6 +55,32 @@ jobs:
         with:
           # Full history: Bandage audit needs the merge base. The repository is small.
           fetch-depth: 0
+
+      - name: Pick the image's Clang
+        run: |
+          set -euo pipefail
+          # `pkg/ui` needs Clang 19 or newer and the image ships several, so take
+          # the newest one that is present. `BLOOD_CC` is how Blood picks the
+          # compiler; the `clang` symlink on the image is not touched.
+          cc=""
+          for major in 22 21 20 19; do
+            if [ -x "/usr/bin/clang-$major" ]; then cc="/usr/bin/clang-$major"; break; fi
+          done
+          if [ -z "$cc" ]; then cc="$(command -v clang || true)"; fi
+          if [ -z "$cc" ]; then echo "No clang on this image"; exit 1; fi
+          version="$("$cc" --version | head -1)"
+          major="$(echo "$version" | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p')"
+          echo "clang: $cc"
+          echo "$version"
+          if [ -z "$major" ] || [ "$major" -lt 19 ]; then
+            echo "pkg/ui needs Clang 19 or newer, this is: $version"; exit 1
+          fi
+          echo "BLOOD_CC=$cc" >> "$GITHUB_ENV"
+          echo "CLANG_MAJOR=$major" >> "$GITHUB_ENV"
+          # Visible in the run's annotations, so the compiler a build used is a fact
+          # in the run rather than a guess from the image's notes.
+          echo "::notice title=Clang::${cc}: ${version}"
+          echo "::notice title=Image::${ImageOS:-unknown} ${ImageVersion:-unknown}"
 
       # The pinned downloads are keyed by their digests, so a cache entry can only
       # ever hold the bytes that the checksum steps below accept.
@@ -55,9 +96,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/blood
-          key: blood-build-${{ env.BLOOD_VERSION }}-${{ hashFiles('**/*.blood', 'package.lock') }}
+          key: blood-build-${{ runner.os }}-${{ env.CLANG_MAJOR }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('**/*.blood', 'package.lock') }}
           restore-keys: |
-            blood-build-${{ env.BLOOD_VERSION }}-
+            blood-build-${{ runner.os }}-${{ env.CLANG_MAJOR }}-${{ env.BLOOD_VERSION }}-
 
       - name: Install Blood
         run: |
@@ -76,18 +117,16 @@ jobs:
           sudo ln -sfn "$toolchain/blood" /usr/local/bin/blood
           blood --json --version | jq -er '.version' | grep -Fx "${BLOOD_VERSION}"
 
-      - name: Cache the apt packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/apt-cache
-          key: apt-noble-${{ hashFiles('.github/workflows/ci.yml') }}
-
       - name: Install the Linux window libraries
         run: |
           set -euo pipefail
+          # The index is refreshed first, every run. A stale index names package
+          # versions the mirror has since replaced, and the install then dies on
+          # `404 Not Found` for the old .deb (`uuid-dev`, `libblkid-dev`, `libmount-dev`
+          # and friends). `unzip`, `xvfb` and `jq` are on the image already.
           sudo apt-get update -qq
-          mkdir -p /tmp/apt-cache/partial
-          sudo apt-get -o Dir::Cache::Archives=/tmp/apt-cache -o APT::Sandbox::User=root install -y -qq --no-install-recommends clang-19 unzip xvfb \
+          sudo apt-get install -y -qq --no-install-recommends \
+            -o Acquire::Retries=3 \
             libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
             libvulkan1 mesa-vulkan-drivers
@@ -103,14 +142,6 @@ jobs:
           sudo mkdir -p /usr/local/include/webgpu /usr/local/lib
           sudo cp /tmp/wgpu/include/webgpu/*.h /usr/local/include/webgpu/
           sudo cp /tmp/wgpu/lib/libwgpu_native.a /usr/local/lib/
-          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
-
-      # apt leaves root-owned lock files in its cache; the cache step must read them.
-      - name: Prepare the apt cache for saving
-        if: always()
-        run: |
-          sudo rm -f /tmp/apt-cache/lock /tmp/apt-cache/partial/* 2>/dev/null || true
-          sudo chown -R "$(id -u):$(id -g)" /tmp/apt-cache 2>/dev/null || true
 
       - name: Fetch locked packages
         run: |
@@ -149,7 +180,10 @@ jobs:
       - name: Test
         run: |
           set -o pipefail
-          blood test --timeout 60 2>&1 | tee /tmp/test.log
+          blood test --timeout 60 --slowest 10 2>&1 | tee /tmp/test.log
+          # The suite's size belongs in the run, not in a document that drifts.
+          summary=$(grep -o 'picked=[0-9]* executed=[0-9]* passed=[0-9]*' /tmp/test.log | tail -1)
+          echo "::notice title=Tests::${summary:-unknown}"
 
       - name: Build
         run: |

@@ -101,6 +101,47 @@ pub fn parse_diff(diff: str) -> Vec<DiffRow> {
     rows
 }
 
+/// The patch for one hunk of `diff`: the file header Git wrote, then that hunk
+/// alone, so `git apply --cached` can stage or unstage just this change.
+///
+/// `index` counts hunks from 0 in the order `parse_diff` shows them. `None`
+/// means the diff has fewer hunks, so a stale button cannot patch the wrong one.
+/// A patch needs the header (`diff --git`, mode lines, `---`/`+++`), because that
+/// is where the paths and the new-file/deleted-file state live.
+pub fn hunk_patch(diff: str, index: u64) -> Option<str> {
+    let header: str = ""
+    let body: str = ""
+    let seen: u64 = 0
+    let in_hunk = false
+    let in_target = false
+    for line in diff.split("\n") {
+        if line.len() == 0 { continue }
+        if line.starts_with("@@") {
+            if in_target { break }
+            if !in_hunk { in_hunk = true }
+            if seen == index {
+                in_target = true
+                body.push(line)
+                body.push("\n")
+            } else {
+                seen += 1
+            }
+            continue
+        }
+        if !in_hunk {
+            header.push(line)
+            header.push("\n")
+        } else if in_target {
+            body.push(line)
+            body.push("\n")
+        }
+    }
+    if !in_target { return .None }
+    let out = header.clone()
+    out.push(body)
+    .Some(out)
+}
+
 priv fn sample_untracked(repo_path: str, file_path: str) -> (bool, u64) needs { std.sys.Fs } {
     let path = std.path.join(repo_path, file_path)
     let st = match try std.sys.Fs.lstat(path) {
