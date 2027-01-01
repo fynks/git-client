@@ -71,7 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang-19 unzip xvfb \
+          sudo apt-get install -y -qq clang-19 patchelf unzip xvfb \
             libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
             libvulkan1 mesa-vulkan-drivers
@@ -131,7 +131,12 @@ jobs:
           ./bin/git-client --healthcheck
           ./bin/git-client --help
           # The binary loads the wgpu-native library at run time, so it ships beside it.
+          # $ORIGIN makes the loader look in the binary's own folder, so the unpacked
+          # artifact runs from wherever it is downloaded.
           cp /usr/local/lib/libwgpu_native.so bin/
+          patchelf --set-rpath '$ORIGIN' bin/git-client
+          ldd bin/git-client
+          ldd bin/git-client | grep -q "/bin/libwgpu_native.so" || { echo "libwgpu_native.so does not resolve beside the binary"; exit 1; }
           (cd bin && sha256sum git-client libwgpu_native.so > SHA256SUMS)
 
       - name: Headless GUI smoke test
