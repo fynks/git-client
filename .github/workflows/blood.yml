@@ -41,6 +41,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Bandage audit compares against the merge base, so pull requests need the history.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
 
       # The pinned downloads are keyed by their digests, so a cache entry can only
       # ever hold the bytes that the checksum steps below accept.
@@ -134,6 +137,8 @@ jobs:
 
       - name: Bandage
         working-directory: blood
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           tgz=/tmp/blood-cache/bandage-${BANDAGE_VERSION}.tar.gz
@@ -141,6 +146,8 @@ jobs:
           echo "${BANDAGE_SHA256}  ${tgz}" | sha256sum --check -
           tar -xzf "$tgz" -C /tmp
           /tmp/bandage lint --fail-on warn
+          # On a pull request, audit reports only what the change made worse.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then /tmp/bandage audit; fi
 
       - name: Test
         working-directory: blood
