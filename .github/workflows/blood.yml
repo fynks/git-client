@@ -88,7 +88,7 @@ jobs:
           python3 - <<'PY'
           import glob
           for path in sorted(glob.glob('/tmp/*.log')):
-              text = open(path, encoding='utf-8', errors='replace').read()[-6000:]
+              text = open(path, encoding='utf-8', errors='replace').read()[:30000]
               text = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
               print('::error title=' + path + '::' + text)
           PY
