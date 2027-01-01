@@ -160,8 +160,10 @@ test "stale auto-saves are rejected and the picker stays bounded" {
 
         let ed = open_editor_file(dir, "notes.txt", 7u64)?
         let rev = ed.doc.rev()
-        assert !autosave_eligible(ed, 7u64, rev)
+        assert !autosave_eligible(ed, 7u64, rev)          // nothing changed yet
         ed.dirty = true
+        assert !autosave_eligible(ed, 7u64, rev)          // still the saved revision
+        ed.saved_rev = rev + 1u64                         // an edit landed
         assert autosave_eligible(ed, 7u64, rev)
         assert !autosave_eligible(ed, 8u64, rev)          // another document
         assert !autosave_eligible(ed, 7u64, rev + 1u64)   // a newer revision

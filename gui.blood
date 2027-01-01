@@ -49,7 +49,6 @@ pub enum GuiMsg {
     EditorOverwrite
     EditorCancelConflict
     EditorClose
-    EditorModeEdit
     EditorModeDiff
     EditorOpenSelected
     EditorOpenPicker
@@ -309,15 +308,6 @@ fn enter_edit_mode(mut app: GuiApp) needs { std.sys.Fs } {
     request_editor_open(mut app, path)
 }
 
-fn open_selected_in_editor(mut app: GuiApp) needs { std.sys.Fs } {
-    if app.selected >= app.status.files.len() {
-        gui_note(mut app, true, "Select a file first.")
-        return
-    }
-    let path = app.status.files[app.selected].path.clone()
-    request_editor_open(mut app, path)
-}
-
 fn open_file_picker(mut app: GuiApp) needs { std.sys.Fs } {
     if !app.status.open {
         gui_note(mut app, true, "Open a repository first.")
@@ -405,17 +395,14 @@ fn toggle_editor_autosave(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) {
     match app.editor.take() {
         .Some(ed) => {
             ed.autosave = !ed.autosave
-            if ed.autosave && ed.dirty && ed.conflict is .None && ed.autosave_due == 0u64 {
-                let due = ed.doc.rev()
-                let generation = ed.generation
-                ed.autosave_due = due
-                app.editor = .Some(ed)
-                cmds.after(std.time.millis(AUTOSAVE_DELAY_MS), .EditorAutosave { generation: generation, rev: due })
-                return
-            }
             let on = ed.autosave
-            app.editor = .Some(ed)
-            gui_note(mut app, false, if on { "Auto-save on." } else { "Auto-save off." })
+            // Turning auto-save on with unsaved text saves on the next tick.
+            if on && ed.dirty && ed.conflict is .None && ed.autosave_due == 0u64 {
+                arm_autosave(mut app, move ed, mut cmds)
+            } else {
+                app.editor = .Some(ed)
+                gui_note(mut app, false, if on { "Auto-save on." } else { "Auto-save off." })
+            }
         },
         .None => {},
     }
@@ -583,62 +570,115 @@ fn run_git_dialog(program: str, args: Vec<str>) -> Option<str> needs { std.sys.E
     .Some(out.stdout.trim().clone())
 }
 
+/// Puts `ed` back and arms the one delayed auto-save for its live revision.
+fn arm_autosave(mut app: GuiApp, move ed: EditorState, mut cmds: ui.Cmds<GuiMsg>) {
+    let due = ed.doc.rev()
+    let generation = ed.generation
+    ed.autosave_due = due
+    app.editor = .Some(ed)
+    cmds.after(std.time.millis(AUTOSAVE_DELAY_MS), .EditorAutosave { generation: generation, rev: due })
+}
+
+/// Applies one edit from the shared document and, when the revision advanced,
+/// marks the buffer unsaved and arms the debounce for the newest revision.
+fn apply_editor_change(mut app: GuiApp, move change: ui.EditorChange, mut cmds: ui.Cmds<GuiMsg>) {
+    match app.editor.take() {
+        .Some(ed) => {
+            let before = ed.doc.rev()
+            let _delta = ed.doc.apply_change(change)
+            if ed.doc.rev() == before {
+                app.editor = .Some(ed)
+                return
+            }
+            ed.dirty = true
+            ed.save_state = .Unsaved
+            ed.error = ""
+            // One in-flight timer, always for the newest revision.
+            if ed.autosave && ed.autosave_due == 0u64 && ed.conflict is .None {
+                arm_autosave(mut app, move ed, mut cmds)
+            } else {
+                app.editor = .Some(ed)
+            }
+        },
+        .None => {},
+    }
+}
+
+/// Esc: the file picker first, then a dialog, then the sidebar filter.
+fn dismiss_overlays(mut app: GuiApp) {
+    if app.picker_open {
+        app.picker_open = false
+        return
+    }
+    if app.dialog is .EditorUnsaved { app.pending = .None }
+    if app.dialog is .None && app.file_query.len() > 0 { app.file_query = "" }
+    app.dialog = .None
+}
+
+/// Opens a repository, asking first when the editor holds unsaved text.
+fn open_repo_guarded(mut app: GuiApp, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if editor_dirty(app.editor) {
+        ask_editor_guard(mut app, .OpenRepo { path: path.clone() })
+    } else {
+        open_repo_now(mut app, path)
+    }
+}
+
+/// Closes the open file, asking first when the buffer is unsaved.
+fn close_editor_guarded(mut app: GuiApp) {
+    if editor_dirty(app.editor) {
+        ask_editor_guard(mut app, .CloseEditor)
+    } else {
+        close_editor(mut app)
+    }
+}
+
+/// Closes the repository, asking first when the editor holds unsaved text.
+fn close_repo_guarded(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if editor_dirty(app.editor) {
+        ask_editor_guard(mut app, .CloseRepo)
+    } else {
+        close_repo_now(mut app)
+    }
+}
+
+/// Re-reads Git state and re-checks the open file without touching the buffer.
+fn refresh_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    reload_gui(mut app)
+    check_editor_external(mut app)
+}
+
+/// Back to the patch view: the editor stays open and keeps its text.
+fn leave_edit_mode(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    app.editor_mode = false
+    if app.status.open { load_gui_diff(mut app) }
+}
+
+/// Re-filters the picker over the borrowed file list, so a keystroke copies
+/// only the matches.
+fn refilter_picker(mut app: GuiApp, text: str) {
+    app.picker_query = text
+    let matches = filter_repo_files(app.picker_files, app.picker_query, PICKER_ROW_LIMIT)
+    app.picker_matches = matches
+}
+
 pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     // Any new action clears the last notice, so a message never stays on screen.
     app.toast = ""
     match move msg {
-        .EditorChanged { change } => {
-            match app.editor.take() {
-                .Some(ed) => {
-                    let before = ed.doc.rev()
-                    let _delta = ed.doc.apply_change(change)
-                    if ed.doc.rev() != before {
-                        ed.dirty = true
-                        ed.save_state = .Unsaved
-                        ed.error = ""
-                        // One in-flight timer, always for the newest revision.
-                        if ed.autosave && ed.autosave_due == 0u64 && ed.conflict is .None {
-                            let due = ed.doc.rev()
-                            let generation = ed.generation
-                            ed.autosave_due = due
-                            app.editor = .Some(ed)
-                            cmds.after(std.time.millis(AUTOSAVE_DELAY_MS), .EditorAutosave { generation: generation, rev: due })
-                        } else {
-                            app.editor = .Some(ed)
-                        }
-                    } else {
-                        app.editor = .Some(ed)
-                    }
-                },
-                .None => {},
-            }
-        },
+        .EditorChanged { change } => apply_editor_change(mut app, move change, mut cmds),
         .EditorSave => save_open_editor(mut app),
         .EditorAutosave { generation, rev } => autosave_open_editor(mut app, generation, rev, mut cmds),
         .EditorToggleAutosave => toggle_editor_autosave(mut app, mut cmds),
         .EditorReload => reload_open_editor(mut app),
         .EditorOverwrite => overwrite_open_editor(mut app),
         .EditorCancelConflict => cancel_editor_conflict(mut app),
-        .EditorClose => {
-            if editor_dirty(app.editor) {
-                ask_editor_guard(mut app, .CloseEditor)
-            } else {
-                close_editor(mut app)
-            }
-        },
-        .EditorModeEdit => enter_edit_mode(mut app),
-        .EditorModeDiff => {
-            app.editor_mode = false
-            if app.status.open { load_gui_diff(mut app) }
-        },
-        .EditorOpenSelected => open_selected_in_editor(mut app),
+        .EditorClose => close_editor_guarded(mut app),
+        .EditorModeDiff => leave_edit_mode(mut app),
+        .EditorOpenSelected => enter_edit_mode(mut app),
         .EditorOpenPicker => open_file_picker(mut app),
         .EditorPickerClose => app.picker_open = false,
-        .EditorPickerQueryEdited { text } => {
-            app.picker_query = text
-            let matches = filter_repo_files(app.picker_files, app.picker_query, PICKER_ROW_LIMIT)
-            app.picker_matches = matches
-        },
+        .EditorPickerQueryEdited { text } => refilter_picker(mut app, text),
         .EditorPickerPick { index } => pick_editor_file(mut app, index),
         .EditorSaveAndContinue => save_then_continue(mut app),
         .EditorDiscardAndContinue => {
@@ -650,11 +690,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             app.dialog = .None
         },
         .Quit => cmds.quit(),
-        .Refresh => {
-            reload_gui(mut app)
-            // The buffer survives a refresh, so this checks the file instead of asking.
-            check_editor_external(mut app)
-        },
+        .Refresh => refresh_gui(mut app),
         .SetDiffMode { side } => app.side_by_side = side,
         .ToggleStaged => app.staged_open = !app.staged_open,
         .ToggleChanges => app.changes_open = !app.changes_open,
@@ -664,23 +700,8 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             app.dialog = .Branches
             if app.status.open { app.branches = list_branches(app.status.repo_path) }
         },
-        .CloseDialog => {
-            // Esc closes the picker, then a dialog, then the file filter.
-            if app.picker_open {
-                app.picker_open = false
-                return
-            }
-            if app.dialog is .EditorUnsaved { app.pending = .None }
-            if app.dialog is .None && app.file_query.len() > 0 { app.file_query = "" }
-            app.dialog = .None
-        },
-        .CloseRepo => {
-            if editor_dirty(app.editor) {
-                ask_editor_guard(mut app, .CloseRepo)
-            } else {
-                close_repo_now(mut app)
-            }
-        },
+        .CloseDialog => dismiss_overlays(mut app),
+        .CloseRepo => close_repo_guarded(mut app),
         .CommitEdited { text } => app.commit = text,
         .FileQueryEdited { text } => app.file_query = text,
         .ClearFileQuery => app.file_query = "",
@@ -692,13 +713,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             let start = if app.status.repo_path.len() > 0 { app.status.repo_path.clone() } else { app.status.home.clone() }
             match native_folder(start) {
                 .Some(picked) => {
-                    if picked.len() > 0 {
-                        if editor_dirty(app.editor) {
-                            ask_editor_guard(mut app, .OpenRepo { path: picked })
-                        } else {
-                            open_repo_now(mut app, picked)
-                        }
-                    }
+                    if picked.len() > 0 { open_repo_guarded(mut app, picked) }
                 },
                 .None => {
                     app.dialog = .Open
@@ -725,12 +740,8 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .FolderSelect => {
             let typed = app.open_path.trim().clone()
             let chosen = if typed.len() == 0 { app.folder_path.clone() } else { typed }
-            if editor_dirty(app.editor) {
-                app.dialog = .None
-                ask_editor_guard(mut app, .OpenRepo { path: chosen })
-            } else {
-                open_repo_now(mut app, chosen)
-            }
+            app.dialog = .None
+            open_repo_guarded(mut app, chosen)
         },
         .Select { index } => {
             app.selected = index
@@ -1643,35 +1654,7 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
             }
         }
 
-        // Status bar: repository facts on the left, the last result and the key hint on the right.
-        v.row("status", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: STATUS_H }, gap: SPACE_3, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
-            if app.status.open {
-                v.label_styled(branch_label(app.status.branch), text_style(mut v, color_text()))
-                v.label_styled("${app.status.staged_count} staged", text_style(mut v, color_muted()))
-                v.label_styled("${app.status.unstaged_count} unstaged", text_style(mut v, color_muted()))
-                if !app.status.pull.allowed && app.status.pull.reason.len() > 0 {
-                    v.label_styled("Pull: ${app.status.pull.reason}", single_line_style(mut v, color_muted()))
-                }
-                if !app.status.push.allowed && app.status.push.reason.len() > 0 {
-                    v.label_styled("Push: ${app.status.push.reason}", single_line_style(mut v, color_muted()))
-                } else if app.status.push.default_branch.len() > 0 {
-                    v.label_styled("Default: ${app.status.push.default_branch}", single_line_style(mut v, color_muted()))
-                }
-            } else if !app.status.git_available {
-                v.label_styled("Git is not installed", text_style(mut v, color_bad()))
-            } else {
-                v.label_styled("No repository", text_style(mut v, color_muted()))
-            }
-            if app.toast.len() > 0 {
-                v.label_styled(app.toast, text_style(mut v, if app.toast_error { color_bad() } else { color_ok() }))
-            }
-            spacer(mut v, "status-gap")
-            if app.status.open {
-                v.label_styled("Ctrl+O open  ·  Ctrl+P file  ·  ? shortcuts", text_style(mut v, color_muted()))
-            } else {
-                v.label_styled("Ctrl+O open  ·  ? shortcuts", text_style(mut v, color_muted()))
-            }
-        }
+        draw_status_bar(app, mut v)
 
         if app.dialog is .Help {
             ui.kit.dialog(mut v, "help", true, "Keyboard shortcuts", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
@@ -1752,30 +1735,67 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 }
             }
         }
-        if app.picker_open {
-            ui.kit.dialog(mut v, "picker", true, "Open a file", ui.tokens.Theme.Dark, .EditorPickerClose) { mut v =>
-                v.field("picker-query", "Filter by path", app.picker_query, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.EditorPickerQueryEdited { text: text } })
-                v.scroll("picker-list", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 260.0 } }) { mut v =>
-                    if app.picker_matches.len() == 0 {
-                        empty_row(mut v, "picker-empty", "No matching files")
-                    }
-                    for i in 0..app.picker_matches.len() {
-                        list_btn(mut v, "pick-$i", "file", app.picker_matches[i], .EditorPickerPick { index: i })
-                    }
+        draw_editor_overlays(app, mut v)
+    }
+}
+
+/// Status bar: repository facts on the left, the last result and the key hint on the right.
+fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    v.row("status", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: STATUS_H }, gap: SPACE_3, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
+        if app.status.open {
+            v.label_styled(branch_label(app.status.branch), text_style(mut v, color_text()))
+            v.label_styled("${app.status.staged_count} staged", text_style(mut v, color_muted()))
+            v.label_styled("${app.status.unstaged_count} unstaged", text_style(mut v, color_muted()))
+            if !app.status.pull.allowed && app.status.pull.reason.len() > 0 {
+                v.label_styled("Pull: ${app.status.pull.reason}", single_line_style(mut v, color_muted()))
+            }
+            if !app.status.push.allowed && app.status.push.reason.len() > 0 {
+                v.label_styled("Push: ${app.status.push.reason}", single_line_style(mut v, color_muted()))
+            } else if app.status.push.default_branch.len() > 0 {
+                v.label_styled("Default: ${app.status.push.default_branch}", single_line_style(mut v, color_muted()))
+            }
+        } else if !app.status.git_available {
+            v.label_styled("Git is not installed", text_style(mut v, color_bad()))
+        } else {
+            v.label_styled("No repository", text_style(mut v, color_muted()))
+        }
+        if app.toast.len() > 0 {
+            v.label_styled(app.toast, text_style(mut v, if app.toast_error { color_bad() } else { color_ok() }))
+        }
+        spacer(mut v, "status-gap")
+        if app.status.open {
+            v.label_styled("Ctrl+O open  ·  Ctrl+P file  ·  ? shortcuts", text_style(mut v, color_muted()))
+        } else {
+            v.label_styled("Ctrl+O open  ·  ? shortcuts", text_style(mut v, color_muted()))
+        }
+    }
+}
+
+/// The two editor overlays: the file picker and the unsaved-changes guard.
+fn draw_editor_overlays(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    if app.picker_open {
+        ui.kit.dialog(mut v, "picker", true, "Open a file", ui.tokens.Theme.Dark, .EditorPickerClose) { mut v =>
+            v.field("picker-query", "Filter by path", app.picker_query, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.EditorPickerQueryEdited { text: text } })
+            v.scroll("picker-list", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 260.0 } }) { mut v =>
+                if app.picker_matches.len() == 0 {
+                    empty_row(mut v, "picker-empty", "No matching files")
                 }
-                v.row("picker-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                    button(mut v, "picker-cancel", "", "Cancel", .Secondary, .EditorPickerClose)
+                for i in 0..app.picker_matches.len() {
+                    list_btn(mut v, "pick-$i", "file", app.picker_matches[i], .EditorPickerPick { index: i })
                 }
             }
+            v.row("picker-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "picker-cancel", "", "Cancel", .Secondary, .EditorPickerClose)
+            }
         }
-        if app.dialog is .EditorUnsaved {
-            ui.kit.dialog(mut v, "unsaved", true, "Unsaved changes", ui.tokens.Theme.Dark, .EditorCancelPending) { mut v =>
-                v.label(editor_guard_message(app))
-                v.row("unsaved-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                    button(mut v, "unsaved-cancel", "", "Cancel", .Secondary, .EditorCancelPending)
-                    button(mut v, "unsaved-discard", "trash-2", "Discard", .Danger, .EditorDiscardAndContinue)
-                    button(mut v, "unsaved-save", "arrow-down-to-line", "Save", .Primary, .EditorSaveAndContinue)
-                }
+    }
+    if app.dialog is .EditorUnsaved {
+        ui.kit.dialog(mut v, "unsaved", true, "Unsaved changes", ui.tokens.Theme.Dark, .EditorCancelPending) { mut v =>
+            v.label(editor_guard_message(app))
+            v.row("unsaved-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "unsaved-cancel", "", "Cancel", .Secondary, .EditorCancelPending)
+                button(mut v, "unsaved-discard", "trash-2", "Discard", .Danger, .EditorDiscardAndContinue)
+                button(mut v, "unsaved-save", "arrow-down-to-line", "Save", .Primary, .EditorSaveAndContinue)
             }
         }
     }

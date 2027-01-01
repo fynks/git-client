@@ -353,17 +353,8 @@ pub fn save_editor_document(mut ed: EditorState, repo_root: str, kind: SaveKind)
     }
     // A save consumes the pending auto-save slot; the next edit re-arms it.
     ed.autosave_due = 0u64
-    // Containment is re-checked: the path must still be the same regular file.
-    let .Some(abs) = repo_file_path(repo_root, ed.path) else {
-        ed.save_state = .Failed
-        ed.error = "The file is no longer a regular file inside this repository."
-        return .Failed
-    }
-    if abs != ed.abs_path {
-        ed.save_state = .Failed
-        ed.error = "The file now resolves elsewhere. Reload or open it again."
-        return .Failed
-    }
+    // An outside change outranks everything: a deleted or replaced file is a
+    // conflict with an explicit way out, never a silent recreate.
     let external = external_state(ed)
     if !(external is .None) {
         ed.conflict = external
@@ -374,6 +365,17 @@ pub fn save_editor_document(mut ed: EditorState, repo_root: str, kind: SaveKind)
             "The file changed outside Git Client. Reload, overwrite or cancel."
         }
         return .Conflict
+    }
+    // Containment is re-checked: the path must still be the same regular file.
+    let .Some(abs) = repo_file_path(repo_root, ed.path) else {
+        ed.save_state = .Failed
+        ed.error = "The file is no longer a regular file inside this repository."
+        return .Failed
+    }
+    if abs != ed.abs_path {
+        ed.save_state = .Failed
+        ed.error = "The file now resolves elsewhere. Reload or open it again."
+        return .Failed
     }
     ed.save_state = .Saving
     ed.error = ""
