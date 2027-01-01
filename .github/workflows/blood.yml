@@ -153,7 +153,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p bin
-          blood build --release --lto=thin -o bin/git-client 2>&1 | tee /tmp/build.log
+          blood build --release --lto=thin --strip-blame -o bin/git-client 2>&1 | tee /tmp/build.log
+          ls -l bin/git-client
           ./bin/git-client --version
           ./bin/git-client --healthcheck
           ./bin/git-client --help
