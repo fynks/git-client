@@ -75,8 +75,9 @@ caret, selection or clipboard code was added to this repository.
 | this branch, after the one-bar chrome and the density pass (`53151337519`) | 4,047,008 | 4.047 MB | 3.860 MiB |
 | this branch, after the accessibility and nav-label pass (`53152722877`) | 4,049,364 | 4.049 MB | 3.862 MiB |
 | this branch, after the picker removal (`53153442971`) | 4,046,740 | 4.047 MB | 3.859 MiB |
-| this branch, after the centred empty states (`53154168478`) | 4,047,601 | **4.048 MB** | **3.860 MiB** |
-| delta (last row vs `main`) | +82,783 | **+0.083 MB (+2.09 %)** | +0.079 MiB |
+| this branch, after the centred empty states (`53154168478`) | 4,047,601 | 4.048 MB | 3.860 MiB |
+| this branch, after the one-row find bar (`53155484609`) | 4,046,514 | **4.047 MB** | **3.859 MiB** |
+| delta (last row vs `main`) | +81,696 | **+0.082 MB (+2.06 %)** | +0.078 MiB |
 
 These are the zipped CI artifacts, and the compiler is part of the number: Clang 22 builds a
 different binary from Clang 19, so the same source measures 4,014,503 bytes with one and
@@ -108,9 +109,10 @@ The four 26.04 runs are `53146426522` (1 m 39 s, cold objects), `53146711001` (1
 `53146931669` (1 m 45 s, 39 tests passing), `53147935195` (1 m 20 s, 42 tests passing) and
 `53148873149` (1 m 22 s, 43 tests passing), `53150115578` (1 m 39 s, 43 tests passing) and
 `53151337519` (1 m 24 s, 43 tests passing), `53152722877` (1 m 24 s, 43 tests passing) and
-`53153442971` (1 m 40 s, 41 tests passing) and `53154168478` (2 m 6 s, 43 tests passing). The span
-is the Test step, which links a native test binary on every run and took 22 s, 24 s, 49 s, 30 s,
-28 s, 42 s, 24 s, 25 s, 43 s and 42 s on the same sources.
+`53153442971` (1 m 40 s, 41 tests passing), `53154168478` (2 m 6 s, 43 tests passing) and
+`53155484609` (1 m 54 s, 43 tests passing). The span is the Test step, which links a native test
+binary on every run and took 22 s, 24 s, 49 s, 30 s, 28 s, 42 s, 24 s, 25 s, 43 s, 42 s and 17 s on
+the same sources.
 
 ### The Ubuntu 26.04 runner
 
