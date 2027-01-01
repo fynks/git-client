@@ -58,6 +58,12 @@ pub enum GuiMsg {
     FindQueryEdited { text: str }
     FindStep { forward: bool }
     FindPick { index: u64 }
+    /// A wheel or touchpad scroll over the file's text: `dy` points down, and the
+    /// editor's own height, which is the viewport the scroll is clamped to.
+    EditorScroll { dy: f32, view_h: f32 }
+    /// The pointer went down in the text, so the pane holds the keyboard.
+    EditorEngaged
+    ToggleSidebar
     EditorOpenSelected
     EditorOpenPicker
     EditorPickerClose
@@ -121,6 +127,12 @@ pub struct GuiApp {
     pub commit: str
     /// Which activity-bar tab the sidebar shows.
     pub sidebar_tab: SidebarTab
+    /// Whether the sidebar panel is showing. Clicking the tab already open closes it
+    /// and leaves the activity strip, so the code can have the whole width.
+    pub sidebar_open: bool
+    /// Whether the open file holds the keyboard. A wheel scroll has to clear it,
+    /// because a focused editor owns its own scroll and ignores the pane's.
+    pub editor_focused: bool
     pub branch_name: str
     pub clone_url: str
     pub clone_dest: str
@@ -180,6 +192,8 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         folder_path: "",
         commit: "",
         sidebar_tab: .SourceControl,
+        sidebar_open: true,
+        editor_focused: false,
         branch_name: "",
         clone_url: "",
         clone_dest: "",
@@ -773,6 +787,11 @@ fn refilter_picker(mut app: GuiApp, text: str) {
 
 /// Points the keyboard at the search field, so typing straight after `Ctrl+F`
 /// lands in the query and not in the open file.
+fn focus_editor(mut cmds: ui.Cmds<GuiMsg>) {
+    let key = ui.key("root").child("workbench").child("body").child("diff").child("editor-panel").child("ed-text")
+    cmds.focus(key)
+}
+
 fn focus_find(mut cmds: ui.Cmds<GuiMsg>) {
     let key = ui.key("root").child("workbench").child("body").child("diff").child("editor-panel").child("find").child("find-query")
     cmds.focus(key)
@@ -796,7 +815,21 @@ fn refresh_find(mut app: GuiApp) {
 
 /// Moves the caret onto one hit and selects it. That is what scrolls the editor
 /// there: `pkg/ui` keeps the caret in view and takes `scroll_y` only on focus.
-fn jump_to_hit(mut app: GuiApp, index: u64) {
+/// Wheel and press on the editor's text. A wheel step is consumed and becomes a
+/// scroll; a press is only reported, so the field keeps its own click and caret.
+fn editor_input(ev: ui.InputEvent) -> ui.Reply<GuiMsg> {
+    let h = ev.rect.h
+    match ev.kind {
+        .Wheel { dy, .. } => ui.Reply.Send(GuiMsg.EditorScroll { dy: dy, view_h: h }),
+        .Down { .. } => ui.Reply.Send(GuiMsg.EditorEngaged),
+        _ => ui.Reply.Pass,
+    }
+}
+
+/// Puts the caret on match `index`, selects it and scrolls it into view. The pane
+/// is given the keyboard as well: `pkg/ui` paints a selection only on a focused
+/// editor, so without the focus the line moves under an unhighlighted word.
+fn jump_to_hit(mut app: GuiApp, index: u64, grab: bool, mut cmds: ui.Cmds<GuiMsg>) {
     if index >= app.find_hits.len() { return }
     app.find_index = index
     let hit = app.find_hits[index]
@@ -811,10 +844,49 @@ fn jump_to_hit(mut app: GuiApp, index: u64) {
         },
         .None => {},
     }
+    // Typing a query must keep the keyboard: taking it would send the next
+    // character into the file instead of the field.
+    if grab {
+        app.editor_focused = true
+        focus_editor(mut cmds)
+    }
+}
+
+/// One wheel or touchpad step over the text. The editor takes its scroll from the
+/// pane, but only while it is not focused, so the focus is dropped first and the
+/// value is clamped to the document the way the editor would clamp it.
+fn scroll_editor(mut app: GuiApp, dy: f32, view_h: f32, mut cmds: ui.Cmds<GuiMsg>) {
+    if !(std.f32.is_finite(dy)) || !(std.f32.is_finite(view_h)) { return }
+    match app.editor.take() {
+        .Some(ed) => {
+            let lines = ed.doc.line_count()
+            let content = lines.to_f32() * EDITOR_LINE_H
+            let most = if content > view_h { content - view_h } else { 0.0 }
+            let from = match ed.doc.session(ed.pane) {
+                .Some(sess) => sess.scroll_y,
+                .None => 0.0,
+            }
+            let top = from + dy
+            if top < 0.0 { top = 0.0 }
+            if top > most { top = most }
+            let sel = match ed.doc.session(ed.pane) {
+                .Some(sess) => sess.selection,
+                .None => ui.doc.Selection { anchor: 0u64, caret: 0u64 },
+            }
+            let _moved = ed.doc.position(ed.pane, ed.doc.rev(), sel, top)
+            app.editor = .Some(ed)
+        },
+        .None => {},
+    }
+    // A focused editor keeps its own scroll and would ignore the write above.
+    if app.editor_focused {
+        app.editor_focused = false
+        cmds.focus(ui.Id.none())
+    }
 }
 
 /// Next or previous hit, wrapping at either end.
-fn step_find(mut app: GuiApp, forward: bool) {
+fn step_find(mut app: GuiApp, forward: bool, mut cmds: ui.Cmds<GuiMsg>) {
     let n = app.find_hits.len()
     if n == 0u64 { return }
     let next = if forward {
@@ -824,7 +896,7 @@ fn step_find(mut app: GuiApp, forward: bool) {
     } else {
         app.find_index - 1u64
     }
-    jump_to_hit(mut app, next)
+    jump_to_hit(mut app, next, true, mut cmds)
 }
 
 /// Drops the search when the document it was searching is replaced.
@@ -935,7 +1007,19 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             focus_change_for(mut app, path)
         },
         .HunkApply { index } => apply_hunk(mut app, index),
-        .ShowTab { tab } => app.sidebar_tab = tab,
+        // The tab already open closes the panel and leaves the strip: the code gets
+        // the width back without losing the way to reopen it.
+        .ShowTab { tab } => {
+            if app.sidebar_open && app.sidebar_tab is tab {
+                app.sidebar_open = false
+            } else {
+                app.sidebar_open = true
+                app.sidebar_tab = tab
+            }
+        },
+        .ToggleSidebar => app.sidebar_open = !app.sidebar_open,
+        .EditorScroll { dy, view_h } => scroll_editor(mut app, dy, view_h, mut cmds),
+        .EditorEngaged => app.editor_focused = true,
         .FindOpen => {
             // The bar lives inside the editor panel, so it only opens over one.
             if app.editor_mode && app.editor is .Some(_) {
@@ -949,10 +1033,10 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             app.find_query = text
             app.find_index = 0u64
             refresh_find(mut app)
-            if app.find_hits.len() > 0 { jump_to_hit(mut app, 0u64) }
+            if app.find_hits.len() > 0 { jump_to_hit(mut app, 0u64, false, mut cmds) }
         },
-        .FindStep { forward } => step_find(mut app, forward),
-        .FindPick { index } => jump_to_hit(mut app, index),
+        .FindStep { forward } => step_find(mut app, forward, mut cmds),
+        .FindPick { index } => jump_to_hit(mut app, index, true, mut cmds),
         .ToggleStaged => app.staged_open = !app.staged_open,
         .ToggleChanges => app.changes_open = !app.changes_open,
         .ToggleAmend => app.amend = !app.amend,
@@ -1170,13 +1254,13 @@ const CTRL_H: f32 = 32.0
 const COMPACT_H: f32 = 28.0
 const ROW_H: f32 = 28.0
 const BADGE_H: f32 = 18.0
-const TOOLBAR_H: f32 = 52.0
-const ACTIONBAR_H: f32 = 44.0
-const STATUS_H: f32 = 28.0
-const SIDEBAR_W: f32 = 320.0
+const TOOLBAR_H: f32 = 44.0
+const ACTIONBAR_H: f32 = 40.0
+const STATUS_H: f32 = 24.0
+const SIDEBAR_W: f32 = 288.0
 // The activity bar: a strip of tab icons, and the height of one tab.
-const ACTIVITY_W: f32 = 44.0
-const ACTIVITY_TAB: f32 = 36.0
+const ACTIVITY_W: f32 = 40.0
+const ACTIVITY_TAB: f32 = 32.0
 // Matches the find row lists before it scrolls.
 const FIND_ROWS: u64 = 5
 // Width of a find match's line-number column, so the snippets line up.
@@ -1203,7 +1287,7 @@ fn fill(mut v: ui.View<GuiMsg>, bg: ui.Color, fg: ui.Color) -> ui.StyleId {
 
 /// A full-width bar (header, action bar, status bar): side padding only; the caller sets the height.
 fn bar(mut v: ui.View<GuiMsg>, bg: ui.Color) -> ui.StyleId {
-    v.style(ui.Style { bg: .Some(bg), color: .Some(color_text()), pad: pad_xy(SPACE_4, 0.0), ..ui.Style.plain() })
+    v.style(ui.Style { bg: .Some(bg), color: .Some(color_text()), pad: pad_xy(SPACE_3, 0.0), ..ui.Style.plain() })
 }
 
 fn text_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
@@ -1576,11 +1660,15 @@ fn fold_head(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: boo
 /// long change list scrolls instead of pushing the commit box off the window.
 /// The left column: an activity bar, then the panel of the tab it selects.
 fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    v.row("panes", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: 0.0 }) { mut v =>
+    // Closed, the strip stays: it is the way back, and it is one icon wide.
+    let width = if app.sidebar_open { SIDEBAR_W } else { ACTIVITY_W }
+    v.row("panes", ui.Box { w: .Fixed { pt: width }, h: .Fill, gap: 0.0 }) { mut v =>
         draw_activity(app, mut v)
-        match app.sidebar_tab {
-            .Explorer => draw_explorer(app, mut v),
-            .SourceControl => draw_source_control(app, mut v),
+        if app.sidebar_open {
+            match app.sidebar_tab {
+                .Explorer => draw_explorer(app, mut v),
+                .SourceControl => draw_source_control(app, mut v),
+            }
         }
     }
 }
@@ -1596,8 +1684,8 @@ fn draw_activity(app: GuiApp, mut v: ui.View<GuiMsg>) {
         ..ui.Style.plain()
     })
     v.col("activity", ui.Box { w: .Fixed { pt: ACTIVITY_W }, h: .Fill, gap: SPACE_1, style: strip }) { mut v =>
-        tab_btn(mut v, "tab-explorer", "folder", app.sidebar_tab is .Explorer, .ShowTab { tab: .Explorer })
-        tab_btn(mut v, "tab-scm", "git-branch", app.sidebar_tab is .SourceControl, .ShowTab { tab: .SourceControl })
+        tab_btn(mut v, "tab-explorer", "folder", app.sidebar_open && app.sidebar_tab is .Explorer, .ShowTab { tab: .Explorer })
+        tab_btn(mut v, "tab-scm", "git-branch", app.sidebar_open && app.sidebar_tab is .SourceControl, .ShowTab { tab: .SourceControl })
     }
 }
 
@@ -1832,8 +1920,8 @@ fn draw_diff_rows(app: GuiApp, mut v: ui.View<GuiMsg>) {
 }
 
 fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    let panel = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), pad: pad_all(SPACE_4), ..ui.Style.plain() })
-    v.col("diff", ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, style: panel }) { mut v =>
+    let panel = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), pad: pad_all(SPACE_3), ..ui.Style.plain() })
+    v.col("diff", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, style: panel }) { mut v =>
         if app.status.open && app.editor_mode && app.editor is .Some(_) {
             draw_editor_panel(app, mut v)
             return
@@ -1922,11 +2010,11 @@ fn save_state_color(state: SaveState) -> ui.Color {
     }
 }
 
-/// The editor header, in the same two rows as the diff panel: the title row is
-/// the file's identity and its primary action, the meta row is everything
-/// secondary. The save state is always words, never an icon on its own.
+/// The editor header: one row, because the file is what the panel is for. The name
+/// is the title, the folder is muted and clipped after it, and the actions sit at
+/// the right — the save state stays words, never an icon on its own.
 fn draw_editor_header(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
-    v.row("ed-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Baseline }) { mut v =>
+    v.row("ed-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
         v.label_styled(basename(ed.path), single_line_title_style(mut v, color_text()))
         let folder = dirname(ed.path)
         if folder != "." {
@@ -1934,28 +2022,24 @@ fn draw_editor_header(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
         }
         spacer(mut v, "ed-head-gap")
         v.label_styled(save_state_label(ed.save_state), text_style(mut v, save_state_color(ed.save_state)))
+        if ed.autosave {
+            action_btn(mut v, "ed-auto", "check", "Auto-save", .Ghost, .EditorToggleAutosave)
+        } else {
+            action_btn(mut v, "ed-auto", "", "Auto-save off", .Ghost, .EditorToggleAutosave)
+        }
+        icon_btn(mut v, "ed-reload", "refresh-cw", .Ghost, .EditorReload)
+        if app.find_open {
+            icon_btn(mut v, "ed-find", "search", .Secondary, .FindClose)
+        } else {
+            icon_btn(mut v, "ed-find", "search", .Ghost, .FindOpen)
+        }
+        icon_btn(mut v, "ed-diff", "columns-2", .Ghost, .EditorModeDiff)
         if ed.dirty {
             action_btn(mut v, "ed-save", "arrow-down-to-line", "Save", .Primary, .EditorSave)
         } else {
             draw_button(mut v, "ed-save", "arrow-down-to-line", "Save", .Disabled, .Compact, .Hug, .Center)
         }
         icon_btn(mut v, "ed-close", "x", .Ghost, .EditorClose)
-    }
-    v.row("ed-meta", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
-        v.label_styled("${ed.doc.line_count()} lines", text_style(mut v, color_muted()))
-        if ed.autosave {
-            action_btn(mut v, "ed-auto", "check", "Auto-save on", .Ghost, .EditorToggleAutosave)
-        } else {
-            action_btn(mut v, "ed-auto", "", "Auto-save off", .Ghost, .EditorToggleAutosave)
-        }
-        action_btn(mut v, "ed-reload", "refresh-cw", "Reload", .Ghost, .EditorReload)
-        if app.find_open {
-            action_btn(mut v, "ed-find", "search", "Find", .Secondary, .FindClose)
-        } else {
-            action_btn(mut v, "ed-find", "search", "Find", .Ghost, .FindOpen)
-        }
-        spacer(mut v, "ed-meta-gap")
-        action_btn(mut v, "ed-diff", "columns-2", "Diff", .Ghost, .EditorModeDiff)
     }
 }
 
@@ -1965,10 +2049,12 @@ fn draw_editor_header(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
 /// the update path, so a frame never walks the document.
 fn draw_find_bar(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
     let st = field_style(mut v)
-    v.row("find", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: CTRL_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+    v.row("find", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
         lucide_icon(mut v, "find-ic", "search", ICON_ROW, color_muted())
         // A fixed width: a field that fills the panel reads as a form, not as a find bar.
-        v.field("find-query", "Find in this file", app.find_query, ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: ui.Sizing.Fixed { pt: CTRL_H }, style: st }, { move text => GuiMsg.FindQueryEdited { text: text } })
+        v.field("find-query", "Find in this file", app.find_query, ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: ui.Sizing.Fixed { pt: COMPACT_H }, style: st }, { move text => GuiMsg.FindQueryEdited { text: text } })
+        // Enter belongs to the field while it is focused, so the step is bound there.
+        v.on_key(.Enter, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .FindStep { forward: true })
         v.label_styled(find_count(app), text_style(mut v, color_muted()))
         spacer(mut v, "find-gap")
         icon_btn(mut v, "find-prev", "chevron-up", .Ghost, .FindStep { forward: false })
@@ -2028,8 +2114,10 @@ fn find_list_height(app: GuiApp) -> f32 {
 }
 
 fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    let panel = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), pad: pad_all(SPACE_4), ..ui.Style.plain() })
-    v.col("editor-panel", ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, style: panel }) { mut v =>
+    // No padding of its own: the diff panel's margin is the only one, so the code
+    // starts as close to the edge as the editor's own text inset allows.
+    let panel = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), ..ui.Style.plain() })
+    v.col("editor-panel", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, style: panel }) { mut v =>
         match app.editor {
             .Some(ed) => {
                 draw_editor_header(app, ed, mut v)
@@ -2049,6 +2137,11 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 // keep the caret in view, so typing never walks off screen.
                 let spec = ui.EditorSpec { w: .Fill, h: .Fill, font: .None, style: st }
                 v.editor("ed-text", basename(ed.path), ed.doc, ed.pane, spec) { move change => GuiMsg.EditorChanged { change: move change } }
+                // The editor does not route the wheel in, so the app does: a notch or
+                // a trackpad step moves the pane's scroll by its own point delta, and
+                // the node's rect is the viewport the clamp needs. A press is only
+                // noted, so the text keeps its click and its caret.
+                v.on_input_masked(ui.InputMask.of(.Wheel).with(.Down), { move ev => editor_input(ev) })
             },
             .None => {
                 v.row("ed-empty", ui.Box { w: .Fill, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
@@ -2086,6 +2179,7 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.key(.Char { ch: 'p' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorOpenPicker)
         v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .FindOpen)
         v.key(.Char { ch: 'w' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorClose)
+        v.key(.Char { ch: 'b' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .ToggleSidebar)
         v.key(.Char { ch: 'q' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Quit)
         // Shift+/ types '?', so bind the character; Ctrl+/ is cmd on Linux.
         v.key(.Char { ch: '?' }, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .Help)
@@ -2177,6 +2271,7 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.label("Ctrl+S   Save the open file")
             v.label("Ctrl+P   Open a file from this repository")
             v.label("Ctrl+F   Find in the open file, Enter for the next match")
+            v.label("Ctrl+B   Show or hide the sidebar")
             v.label("Ctrl+Z / Ctrl+Shift+Z   Undo / redo in the editor")
             v.label("Ctrl+W   Close the open file")
             v.label("Ctrl+Q   Quit")
