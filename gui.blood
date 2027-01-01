@@ -800,14 +800,14 @@ fn jump_to_hit(mut app: GuiApp, index: u64) {
     if index >= app.find_hits.len() { return }
     app.find_index = index
     let hit = app.find_hits[index]
+    // Two lines of context above the hit. `position` writes the pane's selection
+    // and scroll together, and the scroll is what the editor applies: a focused
+    // caret alone would leave the line wherever the view already was.
+    let top = if hit.line > 2u64 { (hit.line - 2u64).to_f32() * EDITOR_LINE_H } else { 0.0 }
     match app.editor.take() {
         .Some(ed) => {
-            let scroll = match ed.doc.session(ed.pane) {
-                .Some(sess) => sess.scroll_y,
-                .None => 0.0,
-            }
             let sel = ui.doc.Selection { anchor: hit.at, caret: hit.at + hit.span }
-            let _moved = ed.doc.position(ed.pane, ed.doc.rev(), sel, scroll)
+            let _moved = ed.doc.position(ed.pane, ed.doc.rev(), sel, top)
             app.editor = .Some(ed)
         },
         .None => {},
@@ -1177,9 +1177,14 @@ const STATUS_H: f32 = 28.0
 const SIDEBAR_W: f32 = 320.0
 // The activity bar: a strip of tab icons, and the height of one tab.
 const ACTIVITY_W: f32 = 44.0
-const ACTIVITY_TAB: f32 = 40.0
+const ACTIVITY_TAB: f32 = 36.0
 // Matches the find row lists before it scrolls.
 const FIND_ROWS: u64 = 5
+// Width of a find match's line-number column, so the snippets line up.
+const HIT_LINE_W: f32 = 36.0
+// The editor's line pitch in points. `editor_style` sets it on the font and the
+// find bar's scroll math reads it here, so the two cannot drift apart.
+const EDITOR_LINE_H: f32 = 20.0
 // The commit message box: a summary and a couple of detail lines, then it scrolls.
 const COMMIT_H: f32 = 64.0
 // Icon sizes by context: 14 in list rows, 16 in buttons, 18 for the app mark and empty states.
@@ -1518,6 +1523,7 @@ fn draw_tree_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
             v.text("$key-name", name, single_line_style(mut v, color_text()))
         } else {
             // A file keeps the chevron's width so names line up with folders.
+            v.row("$key-indent", ui.Box { w: .Fixed { pt: ICON_ROW }, h: .Hug }) { _v => }
             lucide_icon(mut v, "$key-file", "file", ICON_ROW, color_muted())
             if editing {
                 v.text("$key-name", name, single_line_title_style(mut v, color_text()))
@@ -1583,15 +1589,17 @@ fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
-/// The two tabs, icon only. The active one carries the raised background.
+/// The two tabs, icon only. The strip is canvas and the panels are surface, so the
+/// bar reads as its own column without a border; the active tab is the only one
+/// with a background.
 fn draw_activity(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let strip = v.style(ui.Style {
-        bg: .Some(color_surface()),
+        bg: .Some(color_canvas()),
         color: .Some(color_text()),
-        pad: pad_xy(SPACE_1, SPACE_2),
+        pad: pad_all(SPACE_1),
         ..ui.Style.plain()
     })
-    v.col("activity", ui.Box { w: .Fixed { pt: ACTIVITY_W }, h: .Fill, gap: SPACE_2, style: strip }) { mut v =>
+    v.col("activity", ui.Box { w: .Fixed { pt: ACTIVITY_W }, h: .Fill, gap: SPACE_1, style: strip }) { mut v =>
         tab_btn(mut v, "tab-explorer", "folder", app.sidebar_tab is .Explorer, .ShowTab { tab: .Explorer })
         tab_btn(mut v, "tab-scm", "git-branch", app.sidebar_tab is .SourceControl, .ShowTab { tab: .SourceControl })
     }
@@ -1601,7 +1609,7 @@ fn draw_activity(app: GuiApp, mut v: ui.View<GuiMsg>) {
 fn tab_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, active: bool, move msg: GuiMsg) {
     let bg = if active { color_elevated() } else { ui.Color.clear() }
     let ink = if active { color_text() } else { color_muted() }
-    let st = v.style(ui.Style { bg: .Some(bg), radius: RADIUS, ..ui.Style.plain() })
+    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(color_hover()), radius: RADIUS, ..ui.Style.plain() })
     v.row(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ACTIVITY_TAB }, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
         lucide_icon(mut v, "${key}-ic", icon, ICON_MARK, ink)
     }
@@ -1616,8 +1624,8 @@ fn draw_explorer(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
-/// Source Control: the change lists and the commit box. The lists scroll together
-/// above the box, so a long change list scrolls instead of pushing the box away.
+/// Source Control: the commit box, then the change lists. The lists scroll together
+/// under it, so a long change list scrolls instead of pushing the box away.
 fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let panel = fill(mut v, color_surface(), color_text())
     let staged_n: u64 = 0
@@ -1627,7 +1635,24 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
         if in_section(app, i, false) { changes_n += 1 }
     }
     let message_style = field_style(mut v)
-    v.col("scm", ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, style: panel }) { mut v =>
+    v.col("scm", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, style: panel }) { mut v =>
+        // The message and the buttons first, then the lists: committing is what the
+        // tab is for, and VS Code puts the box there too.
+        v.field("commit", "Commit message", app.commit, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: COMMIT_H }, style: message_style }, { move text => GuiMsg.CommitEdited { text: text } })
+        v.row("commit-row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
+            let label = if app.amend { "Amend commit" } else { "Commit" }
+            // Commit needs staged changes, or an amend to rewrite.
+            if app.amend || app.status.staged_count > 0 {
+                button_wide(mut v, "commit-btn", "check", label, .Primary, .Commit)
+            } else {
+                disabled_btn(mut v, "commit-btn", "check", label, .Fill)
+            }
+            if app.amend {
+                button(mut v, "amend", "pencil", "Amend", .Warn, .ToggleAmend)
+            } else {
+                button(mut v, "amend", "pencil", "Amend", .Secondary, .ToggleAmend)
+            }
+        }
         v.scroll("scm-sections", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.row("staged-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
                 fold_head(mut v, "staged", "Staged", "${app.status.staged_count}", app.staged_open, .ToggleStaged)
@@ -1648,24 +1673,6 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 for i in 0..app.status.files.len() {
                     if in_section(app, i, false) { draw_file_row(app, mut v, i) }
                 }
-            }
-        }
-        v.row("commit-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, align: ui.Align.Center }) { mut v =>
-            v.label_styled("Commit", title_style(mut v, color_text()))
-        }
-        v.field("commit", "Summary, then a blank line and details", app.commit, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: COMMIT_H }, style: message_style }, { move text => GuiMsg.CommitEdited { text: text } })
-        v.row("commit-row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
-            let label = if app.amend { "Amend commit" } else { "Commit" }
-            // Commit needs staged changes, or an amend to rewrite.
-            if app.amend || app.status.staged_count > 0 {
-                button_wide(mut v, "commit", "check", label, .Primary, .Commit)
-            } else {
-                disabled_btn(mut v, "commit", "check", label, .Fill)
-            }
-            if app.amend {
-                button(mut v, "amend", "pencil", "Amend", .Warn, .ToggleAmend)
-            } else {
-                button(mut v, "amend", "pencil", "Amend", .Secondary, .ToggleAmend)
             }
         }
     }
@@ -1901,7 +1908,7 @@ fn editor_style(mut v: ui.View<GuiMsg>) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(color_canvas()),
         color: .Some(color_text()),
-        font: ui.Font { face: ui.FACE_MONO, explicit_face: true },
+        font: ui.Font { face: ui.FACE_MONO, explicit_face: true, line_height: EDITOR_LINE_H },
         radius: RADIUS,
         border_w: 1.0,
         border: .Some(color_border()),
@@ -1922,7 +1929,7 @@ fn save_state_color(state: SaveState) -> ui.Color {
 /// The editor header, in the same two rows as the diff panel: the title row is
 /// the file's identity and its primary action, the meta row is everything
 /// secondary. The save state is always words, never an icon on its own.
-fn draw_editor_header(ed: EditorState, mut v: ui.View<GuiMsg>) {
+fn draw_editor_header(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
     v.row("ed-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Baseline }) { mut v =>
         v.label_styled(basename(ed.path), single_line_title_style(mut v, color_text()))
         let folder = dirname(ed.path)
@@ -1946,7 +1953,11 @@ fn draw_editor_header(ed: EditorState, mut v: ui.View<GuiMsg>) {
             action_btn(mut v, "ed-auto", "", "Auto-save off", .Ghost, .EditorToggleAutosave)
         }
         action_btn(mut v, "ed-reload", "refresh-cw", "Reload", .Ghost, .EditorReload)
-        action_btn(mut v, "ed-find", "search", "Find", .Ghost, .FindOpen)
+        if app.find_open {
+            action_btn(mut v, "ed-find", "search", "Find", .Secondary, .FindClose)
+        } else {
+            action_btn(mut v, "ed-find", "search", "Find", .Ghost, .FindOpen)
+        }
         spacer(mut v, "ed-meta-gap")
         action_btn(mut v, "ed-diff", "columns-2", "Diff", .Ghost, .EditorModeDiff)
     }
@@ -1960,23 +1971,49 @@ fn draw_find_bar(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
     let st = field_style(mut v)
     v.row("find", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: CTRL_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
         lucide_icon(mut v, "find-ic", "search", ICON_ROW, color_muted())
-        v.field("find-query", "Find in this file", app.find_query, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: CTRL_H }, style: st }, { move text => GuiMsg.FindQueryEdited { text: text } })
+        // A fixed width: a field that fills the panel reads as a form, not as a find bar.
+        v.field("find-query", "Find in this file", app.find_query, ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: ui.Sizing.Fixed { pt: CTRL_H }, style: st }, { move text => GuiMsg.FindQueryEdited { text: text } })
         v.label_styled(find_count(app), text_style(mut v, color_muted()))
+        spacer(mut v, "find-gap")
         icon_btn(mut v, "find-prev", "chevron-up", .Ghost, .FindStep { forward: false })
         icon_btn(mut v, "find-next", "chevron-down", .Ghost, .FindStep { forward: true })
         icon_btn(mut v, "find-close", "x", .Ghost, .FindClose)
     }
     if app.find_hits.len() > 0 {
         let text = ed.doc.text()
-        v.scroll("find-hits", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: find_list_height(app) } }) { mut v =>
+        let list = v.style(ui.Style {
+            bg: .Some(color_surface()),
+            radius: RADIUS,
+            pad: pad_xy(SPACE_1, SPACE_1),
+            ..ui.Style.plain()
+        })
+        v.scroll("find-hits", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: find_list_height(app) }, style: list }) { mut v =>
             for i in 0..app.find_hits.len() {
-                let hit = app.find_hits[i]
-                let snippet = line_text(text, hit.line_at)
-                let label = "${hit.line}   ${snippet}"
-                list_btn(mut v, "hit-$i", "search", label, .FindPick { index: i })
+                hit_row(app, text, i, mut v)
             }
         }
     }
+}
+
+/// One match: its line number, then the text of that line. The row the caret is on
+/// is tinted so the list and the editor agree.
+fn hit_row(app: GuiApp, text: str, index: u64, mut v: ui.View<GuiMsg>) {
+    let hit = app.find_hits[index]
+    let snippet = line_text(text, hit.line_at)
+    let bg = if app.find_index == index { color_hover() } else { color_surface() }
+    let st = v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(color_elevated()),
+        radius: RADIUS,
+        ..ui.Style.plain()
+    })
+    v.row("hit-$index", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center, style: st }) { mut v =>
+        v.row("hit-$index-line", ui.Box { w: .Fixed { pt: HIT_LINE_W }, h: .Hug, justify: ui.Justify.End }) { mut v =>
+            v.text("hit-$index-n", "${hit.line}", text_style(mut v, color_muted()))
+        }
+        v.text("hit-$index-text", snippet, single_line_style(mut v, color_text()))
+    }
+    v.on_click(.FindPick { index: index })
 }
 
 /// Where the caret is among the matches, in as few words as possible.
@@ -1991,7 +2028,7 @@ fn find_count(app: GuiApp) -> str {
 /// Height of the match list: up to five rows, the rest scroll.
 fn find_list_height(app: GuiApp) -> f32 {
     let rows = if app.find_hits.len() > FIND_ROWS { FIND_ROWS } else { app.find_hits.len() }
-    rows.to_f32() * CTRL_H
+    rows.to_f32() * COMPACT_H
 }
 
 fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
@@ -1999,7 +2036,7 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
     v.col("editor-panel", ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, style: panel }) { mut v =>
         match app.editor {
             .Some(ed) => {
-                draw_editor_header(ed, mut v)
+                draw_editor_header(app, ed, mut v)
                 if app.find_open { draw_find_bar(app, ed, mut v) }
                 if !(ed.conflict is .None) {
                     notice(mut v, "ed-conflict", ed.error, color_warn(), color_warn_tint())
