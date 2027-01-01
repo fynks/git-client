@@ -42,8 +42,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Bandage audit compares against the merge base, so pull requests need the history.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          # Full history: Bandage audit needs the merge base. The repository is small.
+          fetch-depth: 0
 
       # The pinned downloads are keyed by their digests, so a cache entry can only
       # ever hold the bytes that the checksum steps below accept.
