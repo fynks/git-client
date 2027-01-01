@@ -111,19 +111,6 @@ pub struct DiffRow {
     pub text: str
 }
 
-pub struct HistoryEntry {
-    pub hash: str
-    pub subject: str
-    pub author: str
-    pub when: str
-}
-
-pub struct StashEntry {
-    pub index: u64
-    pub name: str
-    pub subject: str
-}
-
 pub struct BranchEntry {
     pub name: str
     pub current: bool

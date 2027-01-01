@@ -159,9 +159,8 @@ test "stage, unstage, commit and diff against a temporary repository" {
         assert clean.staged_count == 0
         assert clean.unstaged_count == 0
 
-        let history = list_history(dir)
-        assert history.len() >= 2
-        assert history[0].subject == "Second"
+        let log = run_git(dir, ["log", "--format=%s"], .{ read_only: true, timeout_ms: 10000, max_bytes: 65536 })
+        assert log.stdout.starts_with("Second")
     }
 }
 
@@ -221,53 +220,6 @@ fn change_of(path: str, kind: ChangeKind, section: FileSection) -> FileChange {
     }
 }
 
-test "stash hides work and pop restores it" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("gc-stash-")?
-        defer std.r#test.TempDir.close_quiet(tmp)
-        let dir = tmp.path()
-        init_repo(dir)
-        std.sys.write_text(std.path.join(dir, "a.txt"), "a\n")?
-        git_ok(dir, ["add", "--all"])
-        git_ok(dir, ["commit", "--quiet", "--message", "Initial"])
-        std.sys.write_text(std.path.join(dir, "a.txt"), "b\n")?
-        stash_push(dir)?
-        let state = create_repo_state(dir)
-        assert status_of(mut state).files.len() == 0
-        assert list_stashes(dir).len() == 1
-        stash_apply_at(dir, 0, true)?
-        assert status_of(mut state).unstaged_count >= 1
-        assert list_stashes(dir).len() == 0
-    }
-}
-
-test "per-stash apply and drop address the named entry" {
-    provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("gc-stash-each-")?
-        defer std.r#test.TempDir.close_quiet(tmp)
-        let dir = tmp.path()
-        init_repo(dir)
-        std.sys.write_text(std.path.join(dir, "a.txt"), "a\n")?
-        git_ok(dir, ["add", "--all"])
-        git_ok(dir, ["commit", "--quiet", "--message", "Initial"])
-        std.sys.write_text(std.path.join(dir, "a.txt"), "first\n")?
-        stash_push(dir)?
-        std.sys.write_text(std.path.join(dir, "a.txt"), "second\n")?
-        stash_push(dir)?
-        assert list_stashes(dir).len() == 2
-        // stash@{0} is the newest entry; dropping index 1 leaves it alone.
-        stash_drop_at(dir, 1)?
-        let left = list_stashes(dir)
-        assert left.len() == 1
-        assert left[0].subject.contains("Git Client stash")
-        // Applying without dropping keeps the entry.
-        stash_apply_at(dir, 0, false)?
-        assert list_stashes(dir).len() == 1
-        let state = create_repo_state(dir)
-        assert status_of(mut state).unstaged_count >= 1
-    }
-}
-
 test "amend rewrites the last commit message" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("gc-amend-")?
@@ -278,9 +230,8 @@ test "amend rewrites the last commit message" {
         git_ok(dir, ["add", "--all"])
         git_ok(dir, ["commit", "--quiet", "--message", "First"])
         commit_message(dir, "Amended", true)?
-        let history = list_history(dir)
-        assert history.len() == 1
-        assert history[0].subject == "Amended"
+        let log = run_git(dir, ["log", "--format=%s"], .{ read_only: true, timeout_ms: 10000, max_bytes: 65536 })
+        assert log.stdout.trim() == "Amended"
     }
 }
 

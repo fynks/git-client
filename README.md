@@ -47,12 +47,11 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 | ------------------ | ------------------------------------------------- |
 | `Ctrl+R`           | Refresh                                           |
 | `Ctrl+O`           | Open a repository                                 |
-| `Ctrl+Shift+P`     | Command palette                                   |
 | `Ctrl+Enter`       | Commit the staged changes                         |
 | `?`                | Shortcut list                                     |
 | `Esc`              | Close a dialog                                    |
 
-Every other action is a button in the window: stage or unstage a file, discard a change (after a confirmation), fetch, pull (fast-forward only), push (default branch only), switch branches, show history, and apply, pop or drop a single stash entry (drop asks first).
+Every other action is a button in the window: stage or unstage a file, discard a change (after a confirmation), fetch, pull (fast-forward only), push (default branch only), and switch branches. Type in the filter above the file lists to narrow them by path; the bulk Stage all and Unstage all buttons are hidden while a filter is active.
 
 Diffs are loaded only for the selected file, and Git output is capped so a large tree cannot fill memory. A diff longer than the pane shows says how many rows it drew.
 

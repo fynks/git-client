@@ -1,5 +1,5 @@
-/// What a repository looks like: status, diffs, stage, commit, remotes, branches,
-/// stash and history. Git does the work.
+/// What a repository looks like: status, diffs, stage, commit, remotes and branches.
+/// Git does the work.
 namespace git_client
 
 pub struct RepoState {
@@ -474,58 +474,5 @@ pub fn switch_branch(repo: str, name: str) -> () needs { std.sys.Env, std.sys.Fs
 pub fn create_branch(repo: str, name: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
     if name.trim().len() == 0 { fail Fail { message: "A branch name is required.", code: "no_branch" } }
     ensure_ok("Creating the branch", ["switch"], run_git(repo, ["switch", "-c", name.trim().clone()], .{ timeout_ms: 30000 }))?
-}
-
-pub fn list_history(repo: str) -> Vec<HistoryEntry> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let logged = run_git(repo, ["log", "--date=short", "--pretty=format:%h%x09%an%x09%ad%x09%s", "-n", "80"], .{
-        read_only: true,
-        timeout_ms: 15000,
-        max_bytes: 1024 * 1024,
-    })
-    let out: Vec<HistoryEntry> = []
-    if !logged.ok { return out }
-    for line in logged.stdout.split("\n") {
-        if line.len() == 0 { continue }
-        let cols = line.split("\t")
-        if cols.len() < 4 { continue }
-        out.push(HistoryEntry {
-            hash: cols[0].clone(),
-            author: cols[1].clone(),
-            when: cols[2].clone(),
-            subject: cols[3].clone(),
-        })
-    }
-    out
-}
-
-pub fn list_stashes(repo: str) -> Vec<StashEntry> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let listed = run_git(repo, ["stash", "list"], .{ read_only: true, timeout_ms: 10000, max_bytes: 256 * 1024 })
-    let out: Vec<StashEntry> = []
-    if !listed.ok { return out }
-    let index: u64 = 0
-    for line in listed.stdout.split("\n") {
-        if line.trim().len() == 0 { continue }
-        out.push(StashEntry { index: index, name: "stash@{$index}", subject: line.clone() })
-        index += 1
-    }
-    out
-}
-
-pub fn stash_push(repo: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
-    ensure_ok("Stashing", ["stash"], run_git(repo, ["stash", "push", "-u", "-m", "Git Client stash"], .{ timeout_ms: 30000 }))?
-}
-
-/// Apply one stash entry by its index. With `drop`, the entry is removed once it
-/// applied cleanly (`stash pop`); otherwise it stays (`stash apply`).
-pub fn stash_apply_at(repo: str, index: u64, drop: bool) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
-    let name = "stash@{$index}"
-    let verb = if drop { "pop" } else { "apply" }
-    ensure_ok("Applying the stash", ["stash"], run_git(repo, ["stash", verb, name], .{ timeout_ms: 30000 }))?
-}
-
-/// Remove one stash entry without applying it.
-pub fn stash_drop_at(repo: str, index: u64) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
-    let name = "stash@{$index}"
-    ensure_ok("Dropping the stash", ["stash"], run_git(repo, ["stash", "drop", name], .{ timeout_ms: 10000 }))?
 }
 
