@@ -98,8 +98,9 @@ No `git` process, no document copy, no diff rebuild. Previously the same message
 body inline, so it re-tested the same conditions twice.
 
 **A save.** One owned copy of the buffer (`doc.text().to_owned()`), one serialization pass and
-one `git status` to refresh the sidebar. The serializers were rewritten to make one allocation
-for the whole file:
+one `git status` to refresh the sidebar. The text is serialized in place — `write_all` takes the
+`str` itself, so there is no intermediate `Bytes` copy — and the serializers were rewritten to
+make one allocation for the whole file:
 
 * LF without a BOM: no byte pass at all,
 * LF with a BOM: one string build,
@@ -149,12 +150,18 @@ save.
 * `EditorModeEdit` disappeared; the diff title row's `Edit` action goes through the same
   `enter_edit_mode` as the toggle, which is what always happened in practice.
 * The status bar names `Ctrl+P` whenever a repository is open.
+* `Ctrl+W` closes the file and `Ctrl+Q` quits, both through the unsaved-changes guard; `Ctrl+P`
+  now closes the picker when it is already open instead of walking the tree again.
 
 ## 8. What is still not done
 
 * No syntax highlighting, and `pkg/ui` does not route wheel or Page Up/Page Down into the
-  editor, so the editor is given a fixed content height inside the panel's scroll container.
-  Documented in `README.md` under *Known limitations*.
+  editor. The editor is therefore sized to the panel and follows the caret, so every line is
+  reachable by click and keyboard but not by wheel. Documented in `README.md` under
+  *Known limitations*.
+* Closing the window with the title-bar button exits without the unsaved-changes guard: the
+  window runner exposes no close hook (`run` has draw and update only). `Ctrl+Q` is guarded, and
+  auto-save bounds the exposure to the last 700 ms.
 * Saving is atomic and durable for explicit saves (fsync of file and directory) and fast
   (rename only) for auto-saves. There is no crash-recovery journal beyond that.
 * The test step now dominates CI. If that becomes annoying, the next step is to share one

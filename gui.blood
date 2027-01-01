@@ -82,6 +82,7 @@ pub enum EditorPending {
     CloseRepo
     OpenRepo { path: str }
     Clone
+    Quit
 }
 
 pub struct GuiApp {
@@ -309,6 +310,10 @@ fn enter_edit_mode(mut app: GuiApp) needs { std.sys.Fs } {
 }
 
 fn open_file_picker(mut app: GuiApp) needs { std.sys.Fs } {
+    if app.picker_open {
+        app.picker_open = false
+        return
+    }
     if !app.status.open {
         gui_note(mut app, true, "Open a repository first.")
         return
@@ -483,11 +488,11 @@ fn check_editor_external(mut app: GuiApp) needs { std.sys.Fs } {
 
 /// Save the buffer, then run the action the guard was holding back. A failed or
 /// conflicting save keeps the guard open so nothing is lost.
-fn save_then_continue(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn save_then_continue(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let repo = app.status.repo_path.clone()
     if repo.len() == 0 {
         app.dialog = .None
-        resume_editor_pending(mut app)
+        resume_editor_pending(mut app, mut cmds)
         return
     }
     match app.editor.take() {
@@ -499,19 +504,19 @@ fn save_then_continue(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.
                 .Saved | .Skipped => {
                     refresh_after_save(mut app)
                     app.dialog = .None
-                    resume_editor_pending(mut app)
+                    resume_editor_pending(mut app, mut cmds)
                 },
                 .Conflict | .Failed => gui_note(mut app, true, note),
             }
         },
         .None => {
             app.dialog = .None
-            resume_editor_pending(mut app)
+            resume_editor_pending(mut app, mut cmds)
         },
     }
 }
 
-fn resume_editor_pending(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn resume_editor_pending(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let pending = app.pending.clone()
     app.pending = .None
     match pending {
@@ -521,6 +526,7 @@ fn resume_editor_pending(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.s
         .CloseRepo => close_repo_now(mut app),
         .OpenRepo { path } => open_repo_now(mut app, path),
         .Clone => clone_now(mut app),
+        .Quit => cmds.quit(),
     }
 }
 
@@ -624,6 +630,16 @@ fn open_repo_guarded(mut app: GuiApp, path: str) needs { std.sys.Env, std.sys.Fs
     }
 }
 
+/// Quits, asking first when the buffer is unsaved. (Closing the window itself
+/// exits at once: the window runner has no close hook to intercept.)
+fn quit_guarded(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) {
+    if editor_dirty(app.editor) {
+        ask_editor_guard(mut app, .Quit)
+    } else {
+        cmds.quit()
+    }
+}
+
 /// Closes the open file, asking first when the buffer is unsaved.
 fn close_editor_guarded(mut app: GuiApp) {
     if editor_dirty(app.editor) {
@@ -650,6 +666,7 @@ fn refresh_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process
 
 /// Back to the patch view: the editor stays open and keeps its text.
 fn leave_edit_mode(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !app.editor_mode { return }
     app.editor_mode = false
     if app.status.open { load_gui_diff(mut app) }
 }
@@ -680,16 +697,16 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .EditorPickerClose => app.picker_open = false,
         .EditorPickerQueryEdited { text } => refilter_picker(mut app, text),
         .EditorPickerPick { index } => pick_editor_file(mut app, index),
-        .EditorSaveAndContinue => save_then_continue(mut app),
+        .EditorSaveAndContinue => save_then_continue(mut app, mut cmds),
         .EditorDiscardAndContinue => {
             app.dialog = .None
-            resume_editor_pending(mut app)
+            resume_editor_pending(mut app, mut cmds)
         },
         .EditorCancelPending => {
             app.pending = .None
             app.dialog = .None
         },
-        .Quit => cmds.quit(),
+        .Quit => quit_guarded(mut app, mut cmds),
         .Refresh => refresh_gui(mut app),
         .SetDiffMode { side } => app.side_by_side = side,
         .ToggleStaged => app.staged_open = !app.staged_open,
@@ -1496,11 +1513,11 @@ fn save_state_color(state: SaveState) -> ui.Color {
     }
 }
 
-/// The editor header, built from the same rows and buttons as the diff header:
-/// file name and folder on the left, then the spelled-out save state and the
-/// controls. The state is always words, never an icon on its own.
+/// The editor header, in the same two rows as the diff panel: the title row is
+/// the file's identity and its primary action, the meta row is everything
+/// secondary. The save state is always words, never an icon on its own.
 fn draw_editor_header(ed: EditorState, mut v: ui.View<GuiMsg>) {
-    v.row("ed-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+    v.row("ed-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Baseline }) { mut v =>
         v.label_styled(basename(ed.path), single_line_title_style(mut v, color_text()))
         let folder = dirname(ed.path)
         if folder != "." {
@@ -1513,21 +1530,23 @@ fn draw_editor_header(ed: EditorState, mut v: ui.View<GuiMsg>) {
         } else {
             draw_button(mut v, "ed-save", "arrow-down-to-line", "Save", .Disabled, .Compact, .Hug, .Center)
         }
+        icon_btn(mut v, "ed-close", "x", .Ghost, .EditorClose)
+    }
+    v.row("ed-meta", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+        v.label_styled("${ed.doc.line_count()} lines", text_style(mut v, color_muted()))
         if ed.autosave {
-            action_btn(mut v, "ed-auto", "", "Auto-save on", .Secondary, .EditorToggleAutosave)
+            action_btn(mut v, "ed-auto", "check", "Auto-save on", .Ghost, .EditorToggleAutosave)
         } else {
             action_btn(mut v, "ed-auto", "", "Auto-save off", .Ghost, .EditorToggleAutosave)
         }
-        divider(mut v, "ed-sep")
         action_btn(mut v, "ed-reload", "refresh-cw", "Reload", .Ghost, .EditorReload)
+        spacer(mut v, "ed-meta-gap")
         action_btn(mut v, "ed-diff", "columns-2", "Diff", .Ghost, .EditorModeDiff)
-        icon_btn(mut v, "ed-close", "x", .Ghost, .EditorClose)
     }
 }
 
-/// Edit mode: the document fills the diff panel, inside the panel's own scroll
-/// container. `pkg/ui` does not yet route wheel events into the editor, so the
-/// editor is given a fixed height for its content and the container scrolls.
+/// Edit mode: the document fills the diff panel. `pkg/ui` scrolls the editor's
+/// own text to keep the caret visible; it does not yet route wheel events in.
 fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let panel = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), pad: pad_all(SPACE_4), ..ui.Style.plain() })
     v.col("editor-panel", ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, style: panel }) { mut v =>
@@ -1544,23 +1563,16 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 } else if ed.error.len() > 0 {
                     notice(mut v, "ed-error", ed.error, color_bad(), color_del_tint())
                 }
-                let lines = ed.doc.line_count()
-                let bytes = ed.doc.len()
                 let st = editor_style(mut v)
-                let spec = ui.EditorSpec {
-                    w: .Fill,
-                    h: ui.Sizing.Fixed { pt: editor_body_height(lines, bytes) },
-                    font: .None,
-                    style: st,
-                }
-                v.scroll("ed-body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    v.editor("ed-text", basename(ed.path), ed.doc, ed.pane, spec) { move change => GuiMsg.EditorChanged { change: move change } }
-                }
+                // The editor is exactly the panel's height and scrolls itself to
+                // keep the caret in view, so typing never walks off screen.
+                let spec = ui.EditorSpec { w: .Fill, h: .Fill, font: .None, style: st }
+                v.editor("ed-text", basename(ed.path), ed.doc, ed.pane, spec) { move change => GuiMsg.EditorChanged { change: move change } }
             },
             .None => {
                 v.row("ed-empty", ui.Box { w: .Fill, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
                     lucide_icon(mut v, "ed-empty-ic", "file", ICON_MARK, color_muted())
-                    v.label_styled("No file is open. Open file, or pick one in the sidebar.", text_style(mut v, color_muted()))
+                    v.label_styled("No file is open. Press Ctrl+P to pick one.", text_style(mut v, color_muted()))
                     spacer(mut v, "ed-empty-gap")
                     button(mut v, "ed-empty-open", "folder-open", "Open file", .Secondary, .EditorOpenPicker)
                 }
@@ -1578,6 +1590,8 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.key(.Enter, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Commit)
         v.key(.Char { ch: 's' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorSave)
         v.key(.Char { ch: 'p' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorOpenPicker)
+        v.key(.Char { ch: 'w' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorClose)
+        v.key(.Char { ch: 'q' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Quit)
         // Shift+/ types '?', so bind the character; Ctrl+/ is cmd on Linux.
         v.key(.Char { ch: '?' }, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .Help)
         v.key(.Char { ch: '?' }, ui.Mods { cmd: false, shift: true, opt: false, ctrl: false }, .Help)
@@ -1664,6 +1678,8 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 v.label("Ctrl+S   Save the open file")
                 v.label("Ctrl+P   Open a file from this repository")
                 v.label("Ctrl+Z / Ctrl+Shift+Z   Undo / redo in the editor")
+                v.label("Ctrl+W   Close the open file")
+                v.label("Ctrl+Q   Quit")
                 v.label("? or Ctrl+/   Keyboard shortcuts")
                 v.label("Esc   Close a dialog")
                 v.row("help-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
@@ -1776,7 +1792,7 @@ fn draw_editor_overlays(app: GuiApp, mut v: ui.View<GuiMsg>) {
     if app.picker_open {
         ui.kit.dialog(mut v, "picker", true, "Open a file", ui.tokens.Theme.Dark, .EditorPickerClose) { mut v =>
             v.field("picker-query", "Filter by path", app.picker_query, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.EditorPickerQueryEdited { text: text } })
-            v.label_styled("Regular files only, ${PICKER_FILE_LIMIT} files at most, ${PICKER_ROW_LIMIT} matches shown. Type to narrow.", text_style(mut v, color_muted()))
+            v.label_styled("Regular files only · up to ${PICKER_FILE_LIMIT} files · ${PICKER_ROW_LIMIT} matches shown — type to narrow.", text_style(mut v, color_muted()))
             v.scroll("picker-list", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 260.0 } }) { mut v =>
                 if app.picker_matches.len() == 0 {
                     empty_row(mut v, "picker-empty", "No matching files")
