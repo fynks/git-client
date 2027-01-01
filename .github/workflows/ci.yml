@@ -169,6 +169,9 @@ jobs:
         run: |
           set -o pipefail
           blood test --timeout 60 --slowest 10 2>&1 | tee /tmp/test.log
+          # The suite's size belongs in the run, not in a document that drifts.
+          summary=$(grep -o 'picked=[0-9]* executed=[0-9]* passed=[0-9]*' /tmp/test.log | tail -1)
+          echo "::notice title=Tests::${summary:-unknown}"
 
       - name: Build
         run: |

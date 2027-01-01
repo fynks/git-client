@@ -2,7 +2,7 @@
 
 This is the second review of the editor work on `arena/0f1496b5-git-client`, after the
 performance pass, the design-system pass and the test trim. Everything below is measured
-from CI on this branch (last run `53144748779`, green) against the last `main` build
+from CI on this branch (last run `53146711001`, green, `ubuntu-26.04`, Clang 22.1.2) against the last `main` build
 (`53110642548`), or is a direct code-level comparison. Nothing here is estimated unless it says
 so. Section 5a is the second pass: the file tree and hunk staging, which came after the
 measurements in sections 3 and 4 and updates their numbers.
@@ -57,70 +57,79 @@ caret, selection or clipboard code was added to this repository.
 | build | bytes | MB (10⁶) | MiB (2²⁰) |
 | --- | --- | --- | --- |
 | `main` CI artifact (`53110642548`) | 3,964,818 | 3.965 MB | 3.781 MiB |
-| this branch CI artifact (`53144748779`) | 4,014,503 | **4.015 MB** | **3.828 MiB** |
-| delta | +49,685 | **+0.050 MB (+1.25 %)** | +0.047 MiB |
+| this branch, Clang 19 on `ubuntu-24.04` (`53144748779`) | 4,014,503 | 4.015 MB | 3.828 MiB |
+| this branch, Clang 22.1.2 on `ubuntu-26.04` (`53146711001`) | 4,036,765 | **4.037 MB** | **3.850 MiB** |
+| delta (last row vs `main`) | +71,947 | **+0.072 MB (+1.81 %)** | +0.068 MiB |
 
-The executable is still 4 MB: the editor widget, the document history, the file tree and the
-hunk staging cost about 1 % of it. Of the 49,685 bytes, the editor is 41,491 (measured before the
-tree landed) and the file tree plus hunk staging are the remaining 8,194. For reference the last
-release artifact of `main` measured 3,965,211 bytes (3.965 MB).
+These are the zipped CI artifacts, and the compiler is part of the number: Clang 22 builds a
+different binary from Clang 19, so the same source measures 4,014,503 bytes with one and
+4,036,765 with the other. The executable is still 4 MB: the editor widget, the document history,
+the file tree and the hunk staging cost under 2 % of it. Of the 49,685 bytes the Clang 19 build
+adds, the editor is 41,491 (measured before the tree landed) and the file tree plus hunk staging
+are the remaining 8,194. For reference the last release artifact of `main` measured 3,965,211
+bytes (3.965 MB).
 
 ## 4. CI wall time
 
-Same workflow, same runner class, warm object cache.
+Same workflow. The `main` column is five runs on `ubuntu-24.04` with Clang 19; the other two
+columns are the 26.04 runs described below.
 
-| step | `main` | this branch | delta |
+| step | `main` (`ubuntu-24.04`) | this branch, 26.04, cold | this branch, 26.04, warm |
 | --- | --- | --- | --- |
-| Check | 4 s | 3–5 s | 0 to +1 s |
-| Lint (`blood lint --dead`) | < 1 s | 1 s | 0 |
-| Bandage | < 1 s | < 1 s | 0 |
-| Test | 9 s | 16–40 s (object cache decides) | **+7 to +31 s** |
-| Build | 12 s | 8–12 s | −4 to 0 s |
-| Headless GUI smoke (Xvfb) | 12 s | 12 s | 0 |
-| Install the window libraries | 19–33 s | 23–31 s | 0 |
-| **job total** | **~1 m 37 s** | **1 m 35 s – 1 m 51 s** | **0, inside run-to-run noise** |
+| Pick the image's Clang | — | 2 s | 1 s |
+| Install the window libraries | 19–33 s | 12 s | 9 s |
+| Check | 4 s | 5 s | 4 s |
+| Lint (`blood lint --dead`) | < 1 s | < 1 s | < 1 s |
+| Bandage | < 1 s | < 1 s | < 1 s |
+| Test | 9 s | 24 s | 22 s |
+| Build | 12 s | 31 s | 6 s |
+| Headless GUI smoke (Xvfb) | 12 s | 12 s | 12 s |
+| Upload | 1 s | 1 s | 2 s |
+| **job total** | **~1 m 37 s** | **1 m 42 s** (`53146426522`) | **1 m 9 s** (`53146711001`) |
+
+"Cold" is the first run after the object-cache key changed (it names the compiler now), so its
+Build step linked everything; "warm" is the next run on the same sources.
 
 ### The Ubuntu 26.04 runner
 
-The obvious question is whether a newer image makes the apt step cheaper, since it is the
-second largest step. CI was run on `ubuntu-26.04` twice, with a probe step first:
+`runs-on` is `ubuntu-26.04`. The first measurement of that image was *not* faster — 1 m 39 s and
+1 m 53 s against 1 m 35 s – 1 m 51 s on 24.04 — so the workflow stayed on 24.04. It moved for a
+reason that is not the clock: **24.04's package mirror kept answering `404 Not Found` for the
+exact versions its own index names**
 
 ```
-os: Ubuntu 26.04.1 LTS
-apt lists: 102 entries                          <- 24.04 ships no usable index
-clang: Ubuntu clang version 21.1.8 (6ubuntu1)   <- 24.04 ships Clang 18
-clang-19: MISSING, but a candidate in the index
-unzip, xvfb, libvulkan1: installed
-libxcb1-dev, libxcb-randr0-dev, libxkbcommon(-x11)-dev, libwayland-dev,
-libfreetype-dev, libharfbuzz-dev, libfontconfig-dev, mesa-vulkan-drivers: MISSING
+E: Failed to fetch .../pool/main/u/util-linux/uuid-dev_2.39.3-9ubuntu6.6_amd64.deb 404 Not Found
+E: Failed to fetch .../pool/main/u/util-linux/libblkid-dev_2.39.3-9ubuntu6.6_amd64.deb 404 Not Found
+E: Failed to fetch .../pool/main/u/util-linux/libmount-dev_2.39.3-9ubuntu6.6_amd64.deb 404 Not Found
 ```
 
-So the answer to the apt question is yes: on 26.04 the index is populated, the install
-resolves against it, and the `apt-get update` round trip is skipped. The window libraries
-are still absent, though, so the install itself cannot go away. And the job is not faster:
+so the window-library step failed on a mirror that had already replaced those builds. Three
+things changed with the switch, and each one is a fact about this workflow rather than about the
+image:
 
-| image | apt step | Build (release link) | Test | job total |
-| --- | --- | --- | --- | --- |
-| `ubuntu-24.04` (5 runs) | 19–35 s | 6–12 s | 16–40 s | 1 m 35 s – 1 m 51 s |
-| `ubuntu-26.04` (1 run) | 29 s | 20 s | 21 s | 1 m 39 s |
-| `ubuntu-26.04`, no `clang-19`, image's Clang 21 (1 run) | 38 s | 24 s | 23 s | 1 m 53 s |
+* **The index is refreshed on every run and no `.deb` comes from a cache.** The archive cache is
+  gone, and with it the step that repaired its ownership. A cache of archives is a cache of
+  package versions, and a version the mirror has dropped can only 404.
+* **Clang comes from the image.** 26.04 ships 20.1.8, 21.1.8 and 22.1.2 (image `20261220.41.1`).
+  The workflow takes the newest present, asserts it is at least 19 (`pkg/ui`'s floor), exports
+  `BLOOD_CC`, and posts the result as a run annotation, so the compiler a build used is a fact
+  in the run:
 
-Read that table against itself before drawing a conclusion: the same workflow on the same
-image ranges over 16 s of job total (1 m 35 s to 1 m 51 s, `53126276507` and
-`53126495091`), and the apt step alone ranges 19–35 s, because apt and the runner's disk
-are what they are. **The only difference larger than that noise is the release link**: 20–24 s
-on 26.04 in both runs against 6–12 s on 24.04 in five. The Test step is the noisiest (16–40 s
-on 24.04 depending on whether its objects came back from the cache) and is not evidence either
-way.
+  ```
+  Clang: /usr/bin/clang-22: Ubuntu clang version 22.1.2 (1ubuntu1)
+  Image: ubuntu26 20261220.41.1
+  ```
 
-So: no gain from 26.04, and the step that should have got cheaper (the apt refresh) is worth
-less than what the link costs there. Two runs against five is thin, so this is reported as
-*no gain observed* with one consistent regression, not as a general claim that 26.04 is slow.
-`runs-on` stays `ubuntu-24.04`, and the apt script keeps the index-first order so that the
-same file is correct on either image. Dropping `clang-19` (the image already has Clang 21 and
-`pkg/ui` asks for "Clang 19 or newer") measured worse still, and a compiler that comes with
-the image changes with the image's weekly update, so `clang-19` stays installed and pinned
-with `update-alternatives`.
+  The pinned `clang-19` apt package and its `update-alternatives` link are gone: that install
+  was what made the apt step 29–38 s in the first measurements above.
+* **The object cache key names the compiler.** `blood-build-Linux-22-0.0.30-<sources>`: objects
+  built by Clang 19 on 24.04 are never reused by a Clang 22 build.
+
+Measured after the switch: **1 m 9 s** warm (`53146711001`) with a 9 s apt step, against
+1 m 35 s – 1 m 51 s and 19–35 s on 24.04. The first run after the key changed took 1 m 42 s
+(`53146426522`) because its Build step had no objects to reuse, which is the same cold-cache
+penalty every image pays. The earlier "26.04 is not faster" result stands as measured; it was
+measured with `clang-19` installed from apt inside the step that is now the cheapest one.
 
 ## 4a. Where the test time actually goes
 
@@ -161,13 +170,11 @@ five rather than becoming separate test functions.
 
 * `blood test --slowest 10` stays in the step: it costs nothing and turns this analysis into
   something the next person can read from the job log.
-* The apt step tries to install from the image's own package index first and only refreshes the
-  index when that cannot resolve. **No gain on 24.04**: that image ships no usable index, so the
-  fallback path runs every time. It does pay off on 26.04, which ships one — but 26.04 loses more
-  in the link than it gains there (see "The Ubuntu 26.04 runner" above). Left in because it is
-  correct on both images and costs nothing when the index works.
-* The apt cache key names the image (`apt-ubuntu-24.04-<workflow hash>`) instead of the codename:
-  a `.deb` cached against another Ubuntu release is not the archive the image asks for.
+* The apt step refreshes the index first, every run, and takes no `.deb` from a cache. It cost
+  9–12 s on 26.04 against 19–35 s on 24.04, and it is the step that used to 404 (see "The Ubuntu
+  26.04 runner" above).
+* The object-cache key names the runner OS and the Clang major as well as the Blood version, so
+  a compiler change cannot silently reuse objects compiled by another Clang.
 * `blood test --engine vm` was tried and dropped. The VM engine cannot run 11 of the 31 tests at
   all — `host effects require native execution`, which is every test that touches the filesystem
   or Git — and the tests it *can* run are slower there (about 250 ms each against 3 ms native).

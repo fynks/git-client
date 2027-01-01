@@ -50,6 +50,12 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
 ```
 
 - Lint treats advice as a failure. Fix these: `needless_clone`, `clone_in_loop`, `bool_param_flag` (use enums), dead code.
+- The runner is `ubuntu-26.04` and the compiler is the image's own Clang: the workflow takes the
+  newest of `/usr/bin/clang-{22,21,20,19}`, asserts major ≥ 19 and exports `BLOOD_CC`. Runs post
+  the compiler, the image and the test counts as `::notice` annotations, which is how you read them
+  back on a green run (`gh api repos/<owner>/<repo>/check-runs/<job id>/annotations`).
+- apt runs `update` first, every run, and takes no `.deb` from a cache: a stale index names
+  package versions the mirror has dropped, and the install then dies on `404 Not Found`.
 - Bandage runs in CI: `bandage lint --fail-on warn`, and `bandage audit` on pull requests (needs full history).
 
 ## Blood rules that bit us
