@@ -63,11 +63,49 @@ Same workflow, same runner class, warm object cache.
 | Check | 4 s | 3–5 s | 0 to +1 s |
 | Lint (`blood lint --dead`) | < 1 s | 1 s | 0 |
 | Bandage | < 1 s | < 1 s | 0 |
-| Test | 9 s | 19–27 s cold, 16–21 s warm | **+7 to +18 s** |
+| Test | 9 s | 16–40 s (object cache decides) | **+7 to +31 s** |
 | Build | 12 s | 8–12 s | −4 to 0 s |
 | Headless GUI smoke (Xvfb) | 12 s | 12 s | 0 |
 | Install the window libraries | 19–33 s | 23–31 s | 0 |
 | **job total** | **~1 m 37 s** | **~1 m 37 s** | **0** |
+
+### The Ubuntu 26.04 runner
+
+The obvious question is whether a newer image makes the apt step cheaper, since it is the
+second largest step. CI was run on `ubuntu-26.04` twice, with a probe step first:
+
+```
+os: Ubuntu 26.04.1 LTS
+apt lists: 102 entries                          <- 24.04 ships no usable index
+clang: Ubuntu clang version 21.1.8 (6ubuntu1)   <- 24.04 ships Clang 18
+clang-19: MISSING, but a candidate in the index
+unzip, xvfb, libvulkan1: installed
+libxcb1-dev, libxcb-randr0-dev, libxkbcommon(-x11)-dev, libwayland-dev,
+libfreetype-dev, libharfbuzz-dev, libfontconfig-dev, mesa-vulkan-drivers: MISSING
+```
+
+So the answer to the apt question is yes: on 26.04 the index is populated, the install
+resolves against it, and the `apt-get update` round trip is skipped. The window libraries
+are still absent, though, so the install itself cannot go away. And the job is not faster:
+
+| image | apt step | Build (release link) | Test | job total |
+| --- | --- | --- | --- | --- |
+| `ubuntu-24.04` (5 runs) | 19–31 s | 7–12 s | 16–40 s | 1 m 35 s – 1 m 37 s |
+| `ubuntu-26.04` (1 run) | 29 s | 20 s | 21 s | 1 m 39 s |
+| `ubuntu-26.04`, no `clang-19`, image's Clang 21 (1 run) | 38 s | 24 s | 23 s | 1 m 53 s |
+
+No gain, and the one step that did get cheaper to predict (the apt refresh disappears) is
+smaller than what the release link costs on that image: 20–24 s against 7–12 s with the
+same object cache. The Test step is too noisy to compare across images (16–40 s on 24.04
+depending on whether its objects came back from the cache), so it is not used as evidence.
+
+Two runs on 26.04 (runs `53125589687`, `53125878428`) against five on 24.04 (the last one,
+`53126276507`, 1 m 35 s with the apt step at 21 s) is thin, so this is reported as *no gain
+observed* rather than "26.04 is slower". `runs-on` stays `ubuntu-24.04`, and the apt script keeps the
+index-first order so that the same file is correct on either image. Dropping `clang-19`
+(the image already has Clang 21 and `pkg/ui` asks for "Clang 19 or newer") measured worse
+still, and a compiler that comes with the image changes with the image's weekly update, so
+`clang-19` stays installed and pinned with `update-alternatives`.
 
 ## 4a. Where the test time actually goes
 
@@ -108,10 +146,13 @@ five rather than becoming separate test functions.
 
 * `blood test --slowest 10` stays in the step: it costs nothing and turns this analysis into
   something the next person can read from the job log.
-* The apt step tried to install from the image's own package index first and only refresh the
-  index when that cannot resolve. **No measurable gain**: the 24.04 image ships no usable index,
-  so the fallback path runs every time. The archives themselves were already cached. Left in
-  because it is correct and costs nothing, but it is not a win and is not counted as one.
+* The apt step tries to install from the image's own package index first and only refreshes the
+  index when that cannot resolve. **No gain on 24.04**: that image ships no usable index, so the
+  fallback path runs every time. It does pay off on 26.04, which ships one — but 26.04 loses more
+  in the link than it gains there (see "The Ubuntu 26.04 runner" above). Left in because it is
+  correct on both images and costs nothing when the index works.
+* The apt cache key names the image (`apt-ubuntu-24.04-<workflow hash>`) instead of the codename:
+  a `.deb` cached against another Ubuntu release is not the archive the image asks for.
 * `blood test --engine vm` was tried and dropped. The VM engine cannot run 11 of the 31 tests at
   all — `host effects require native execution`, which is every test that touches the filesystem
   or Git — and the tests it *can* run are slower there (about 250 ms each against 3 ms native).
