@@ -628,14 +628,6 @@ fn editor_guard_message(app: GuiApp) -> str {
     if path.len() == 0 { "Save the open file before continuing?" } else { "Save changes to $path before continuing?" }
 }
 
-/// Whether a file path passes the sidebar filter: case-insensitive, any part of
-/// the path. An empty filter passes every file.
-pub fn file_matches(path: str, query: str) -> bool {
-    let needle = std.text.ascii_lower_str(query.trim())
-    if needle.len() == 0 { return true }
-    std.text.ascii_lower_str(path).contains(needle)
-}
-
 /// Ask the desktop for a folder. KDE first, then GTK.
 /// `None` means no picker could run, so the caller may use the in-app browser.
 /// `Some("")` means a picker ran and the user cancelled: do nothing.

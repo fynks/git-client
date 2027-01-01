@@ -539,14 +539,20 @@ pub fn save_state_label(state: SaveState) -> str {
 /// keystroke copies only the matches.
 pub fn filter_repo_files(files: Vec<str>, query: str, limit: u64) -> Vec<str> {
     let out: Vec<str> = []
-    let needle = std.text.ascii_lower_str(query.trim())
     let i: u64 = 0
     while i < files.len() {
         if out.len() >= limit { break }
-        if needle.len() == 0 || std.text.ascii_lower_str(files[i]).contains(needle) {
-            out.push(files[i].clone())
-        }
+        if file_matches(files[i], query) { out.push(files[i].clone()) }
         i += 1
     }
     out
 }
+
+/// Whether a path contains `query`, case-insensitively: how the `Ctrl+P` picker
+/// filters. A blank query passes every path.
+pub fn file_matches(path: str, query: str) -> bool {
+    let needle = std.text.ascii_lower_str(query.trim())
+    if needle.len() == 0 { return true }
+    std.text.ascii_lower_str(path).contains(needle)
+}
+
