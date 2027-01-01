@@ -1612,7 +1612,11 @@ fn draw_file_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
             icon_btn(mut v, "u-$index", "minus", "Unstage ${app.status.files[index].path}", .Muted, .UnstageOne { index: index })
         } else {
             icon_btn(mut v, "s-$index", "plus", "Stage ${app.status.files[index].path}", .Muted, .StageOne { index: index })
-            icon_btn(mut v, "d-$index", "trash-2", "Discard changes in ${app.status.files[index].path}", .Danger, .DiscardAsk { index: index })
+            // Discard is destructive and rarely wanted, so it appears on the selected row
+            // only. Two buttons on every row cost the file name its last characters.
+            if selected {
+                icon_btn(mut v, "d-$index", "trash-2", "Discard changes in ${app.status.files[index].path}", .Danger, .DiscardAsk { index: index })
+            }
         }
     }
     v.describe_label("${kind_letter(kind)} $path")
