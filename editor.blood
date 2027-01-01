@@ -68,6 +68,7 @@ pub enum SaveOutcome {
 /// Identity and timestamps of the file as opened or last saved. An atomic
 /// replacement changes the file id, so an external save is caught even when two
 /// writes land inside the same timestamp tick.
+@derive(Copy, Eq)
 pub struct FileStamp {
     pub id: Option<std.sys.FileId>
     pub size: u64
@@ -143,12 +144,12 @@ pub fn rel_path_ok(rel_path: str) -> bool {
 /// otherwise replace the link rather than write through it.
 pub fn repo_file_path(repo_root: str, rel_path: str) -> Option<str> needs { std.sys.Fs } {
     if !rel_path_ok(rel_path) { return .None }
-    let root = std.sys.Fs.resolve(repo_root) catch { _ => return .None }
+    let root = std.sys.Fs.resolve(repo_root) catch { std.sys.IoError { .. } => return .None }
     let candidate = std.path.join(root, rel_path.trim())
-    let resolved = std.sys.Fs.resolve(candidate) catch { _ => return .None }
+    let resolved = std.sys.Fs.resolve(candidate) catch { std.sys.IoError { .. } => return .None }
     let prefix = if root.ends_with("/") { root.clone() } else { "$root/" }
     if resolved != root && !resolved.starts_with(prefix) { return .None }
-    let st = std.sys.Fs.stat(candidate) catch { _ => return .None }
+    let st = std.sys.Fs.stat(candidate) catch { std.sys.IoError { .. } => return .None }
     if !(st.kind is .File) { return .None }
     .Some(candidate)
 }
@@ -212,7 +213,8 @@ pub fn normalize_to_lf(text: str) -> str {
         i += 1
     }
     // Only CR/LF bytes were rewritten, so this cannot fail; keep a safe default.
-    std.text.from_utf8(out) catch { _ => "" }
+    // Only ASCII CR and LF bytes are rewritten, so this cannot be invalid UTF-8.
+    std.text.from_utf8_lossy(out)
 }
 
 /// Serializes the LF buffer back to the file's own convention, with its BOM.
@@ -240,7 +242,8 @@ pub fn serialize_editor_text(text: str, newlines: NewlineStyle, bom: bool) -> st
         }
         i += 1
     }
-    std.text.from_utf8(out) catch { _ => "" }
+    // Only ASCII CR and LF bytes are rewritten, so this cannot be invalid UTF-8.
+    std.text.from_utf8_lossy(out)
 }
 
 /// Fixed height for the editor inside the panel's scroll container. Extra room
@@ -333,7 +336,7 @@ pub fn autosave_eligible(ed: EditorState, generation: u64, rev: u64) -> bool {
 
 /// Checks the working-tree file for changes since it was opened or last saved.
 pub fn external_state(ed: EditorState) -> EditorConflict needs { std.sys.Fs } {
-    let st = std.sys.Fs.stat(ed.abs_path) catch { _ => return .ExternalDelete }
+    let st = std.sys.Fs.stat(ed.abs_path) catch { std.sys.IoError { .. } => return .ExternalDelete }
     if !(st.kind is .File) { return .ExternalDelete }
     if same_stamp(ed.stamp, stamp_of(st)) { .None } else { .ExternalChange }
 }
@@ -385,7 +388,7 @@ pub fn save_editor_document(mut ed: EditorState, repo_root: str, kind: SaveKind)
         return .Failed
     }
     let mode = ed.stamp.mode
-    let staged = std.sys.AtomicFile.create(abs, mode) catch { _ => {
+    let staged = std.sys.AtomicFile.create(abs, mode) catch { std.sys.IoError { .. } => {
         ed.save_state = .Failed
         ed.error = "Save failed: no temporary file could be created next to the original."
         return .Failed
@@ -421,7 +424,7 @@ pub fn save_editor_document(mut ed: EditorState, repo_root: str, kind: SaveKind)
         ed.error = "Save failed: the file could not be replaced. The previous contents are intact."
         return .Failed
     }
-    let fresh = std.sys.Fs.stat(ed.abs_path) catch { _ => {
+    let fresh = std.sys.Fs.stat(ed.abs_path) catch { std.sys.IoError { .. } => {
         ed.saved_rev = ed.doc.rev()
         ed.dirty = false
         ed.save_state = .Failed
@@ -441,7 +444,7 @@ pub fn save_editor_document(mut ed: EditorState, repo_root: str, kind: SaveKind)
 /// metadata and write the buffer over it.
 pub fn overwrite_editor_document(mut ed: EditorState, repo_root: str) -> SaveOutcome
     needs { std.sys.Fs } {
-    let st = std.sys.Fs.stat(ed.abs_path) catch { _ => return .Failed }
+    let st = std.sys.Fs.stat(ed.abs_path) catch { std.sys.IoError { .. } => return .Failed }
     if st.kind is .File {
         // Adopt the new identity and times, but keep the mode the file already had.
         let keep_mode = ed.stamp.mode
@@ -467,7 +470,7 @@ pub fn save_state_label(state: SaveState) -> str {
 /// Symbolic links are skipped and `.git` is never entered.
 pub fn list_repo_files(repo_root: str, limit: u64) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
-    let root = std.sys.Fs.resolve(repo_root) catch { _ => return out }
+    let root = std.sys.Fs.resolve(repo_root) catch { std.sys.IoError { .. } => return out }
     let prefix = if root.ends_with("/") { root.clone() } else { "$root/" }
     let stack: Vec<(str, u64)> = []
     stack.push((root, 0u64))
