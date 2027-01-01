@@ -44,47 +44,77 @@ caret, selection or clipboard code was added to this repository.
 
 ## 3. Binary size
 
-| build | bytes |
-| --- | --- |
-| `main` CI artifact (`53110642548`) | 3,964,818 |
-| this branch CI artifact (`53122307759`) | 4,006,349 |
-| delta | **+41,531 (+1.05 %)** |
+| build | bytes | MB (10⁶) | MiB (2²⁰) |
+| --- | --- | --- | --- |
+| `main` CI artifact (`53110642548`) | 3,964,818 | 3.965 MB | 3.781 MiB |
+| this branch CI artifact (`53123813402`) | 4,006,423 | **4.006 MB** | **3.821 MiB** |
+| delta | +41,605 | **+0.042 MB (+1.05 %)** | +0.040 MiB |
 
-For reference the last release artifact of `main` measured 3,965,211 bytes, so the branch costs
-about 1 % of the executable, almost all of it the editor widget and the doc/history code it
-pulls in.
+The executable is still 4 MB: the editor widget, the document history and the authority/registry
+code cost about 1 % of it. For reference the last release artifact of `main` measured 3,965,211
+bytes (3.965 MB).
 
 ## 4. CI wall time
 
-Same workflow, warm caches, same runner class.
+Same workflow, same runner class, warm object cache.
 
 | step | `main` | this branch | delta |
 | --- | --- | --- | --- |
 | Check | 4 s | 3–5 s | 0 to +1 s |
 | Lint (`blood lint --dead`) | < 1 s | 1 s | 0 |
 | Bandage | < 1 s | < 1 s | 0 |
-| Test | 9 s | 16–32 s | **+7 to +23 s** |
-| Build | 12 s | 8–16 s | −4 to +4 s |
+| Test | 9 s | 19–27 s cold, 16–21 s warm | **+7 to +18 s** |
+| Build | 12 s | 8–12 s | −4 to 0 s |
 | Headless GUI smoke (Xvfb) | 12 s | 12 s | 0 |
+| Install the window libraries | 19–33 s | 19–31 s | 0 |
 
-The ranges are three consecutive green-ish runs on the same runner class: the object cache is
-shared, so the first run after adding a module pays for the link and the later ones do not.
+## 4a. Where the test time actually goes
 
-The build and smoke costs are what 1.4 k lines of GUI code costs. The test jump is not the
-assertions themselves: `blood test` compiles and links a native binary per test module, and the
-branch adds a module (`editor_tests.blood`) with 31 tests in total across the repo. The suite
-was already trimmed hard — an earlier draft had 18 editor tests; the five kept are the ones
-that can fail independently:
+CI now prints `slowest tests` (`blood test --slowest 10`), which settles the question:
 
-1. line endings and a BOM survive loading and saving,
-2. paths outside the repository are refused,
-3. a non-text, oversized or missing file is refused with a reason,
-4. a save keeps the mode and never overwrites an external change,
-5. stale auto-saves are rejected and the picker stays bounded.
+```
+ok listed=0 picked=31 executed=31 passed=31
+slowest tests:
+  35 ms  stage, unstage, commit and diff against a temporary repository
+  27 ms  branches can be created and switched
+  ...
+   3 ms  a save keeps the mode and never overwrites an external change
+```
 
-Everything else (pure helpers such as `file_matches`, `save_state_label`, `detect_newlines`)
-is covered as assertions inside those five rather than as separate test functions, which keeps
-the link count down.
+**All 31 tests together execute in about 160 ms.** The rest of the 16–27 s step is compiling and
+linking the native test binary, and Blood says so itself:
+`test verdict cache disabled for .: native link inputs could not be proved`.
+
+That has three consequences, and two of them contradict what an earlier draft of this file
+claimed:
+
+1. **Cutting tests does not cut CI time.** The editor suite was trimmed from 18 tests to 5 for
+   readability and because the rest were duplicating each other; it saved about 0 s of CI.
+2. **Merging the four test modules into one makes it worse**, not better. Measured with cold test
+   objects: four modules 19 s, one module 27 s. `blood test` links one binary per test module, and
+   one big link costs more than four smaller ones. The experiment was reverted; the modules stay.
+3. **The only real lever is the linked graph**, which is `pkg/ui` plus this package. It is not
+   something this branch can shrink, so the step is left at what the code costs and the numbers
+   are published instead of guessed at.
+
+The suite itself: five editor tests, each able to fail on its own — line endings and a BOM
+round-trip; paths outside the repository are refused; non-text/oversized/missing files are
+refused with a reason; a save keeps the mode and never overwrites an external change; stale
+auto-saves are rejected and the picker stays bounded. Pure helpers are asserted inside those
+five rather than becoming separate test functions.
+
+## 4b. Other CI work
+
+* `blood test --slowest 10` stays in the step: it costs nothing and turns this analysis into
+  something the next person can read from the job log.
+* The apt step tried to install from the image's own package index first and only refresh the
+  index when that cannot resolve. **No measurable gain**: the 24.04 image ships no usable index,
+  so the fallback path runs every time. The archives themselves were already cached. Left in
+  because it is correct and costs nothing, but it is not a win and is not counted as one.
+* Not done on purpose: `blood check` stays a separate step (the test binary does not link
+  `main.blood`'s entry path, so it is not redundant); the smoke test stays at 12 s (it is the
+  only end-to-end check that the window opens); the three caches stay separate (merging them
+  would invalidate the immutable tooling cache whenever application code changes).
 
 ## 5. Hot paths
 
@@ -92,15 +122,21 @@ What a keystroke, a save and a picker filter now cost. These are code-level stat
 timings: the sandbox has no Blood toolchain, so per-frame numbers are measured only by the
 12 s headless smoke run passing, not by a profiler.
 
+**Opening a file.** Read (one buffer), `Bytes.into_str` (validate in place, **no copy**),
+`binary_bytes` (one pass), `detect_newlines` (one pass), `normalize_to_lf` (one SIMD `find_byte`,
+returns the same buffer when the file is already LF). A file without a BOM is therefore opened
+with zero copies; previously it was copied twice, up to 2 MiB of `memcpy` for a 1 MiB file. A BOM
+costs the one copy that strips it.
+
 **A keystroke in the editor.** `GuiMsg.EditorChanged` → `apply_editor_change` →
 `doc.apply_change` (the `pkg/ui` document, O(edit)) → set three fields → arm one timer.
 No `git` process, no document copy, no diff rebuild. Previously the same message arm held the
 body inline, so it re-tested the same conditions twice.
 
-**A save.** One owned copy of the buffer (`doc.text().to_owned()`), one serialization pass and
-one `git status` to refresh the sidebar. The text is serialized in place — `write_all` takes the
-`str` itself, so there is no intermediate `Bytes` copy — and the serializers were rewritten to
-make one allocation for the whole file:
+**A save.** One owned copy of the buffer (`doc.text().to_owned()`), one serialization pass, and
+one `git status` **only for explicit saves**. The text is serialized in place — `write_all` takes
+the `str` itself, so there is no intermediate `Bytes` copy — and the serializers were rewritten
+to make one allocation for the whole file:
 
 * LF without a BOM: no byte pass at all,
 * LF with a BOM: one string build,
@@ -108,7 +144,12 @@ make one allocation for the whole file:
   previous `split`/`join` that allocated once per line.
 
 `refresh_after_save` also replaced `reload_gui` on the four save paths: a save updates the Git
-status and only reloads the diff when the patch is actually on screen.
+status and only reloads the diff when the patch is actually on screen. **Auto-saves no longer run
+`git status` at all** — an auto-save fires on every typing pause, and a status subprocess plus a
+full status parse on each pause is a visible hitch; the header is updated from the save result
+instead, and the tree is refreshed when the patch comes back on screen (`leave_edit_mode` now
+calls `reload_gui`). Editing therefore costs one `git status` per explicit save, and none while
+typing.
 
 **Selecting a file while editing.** `.Select` no longer runs `git diff` while the editor fills
 the panel; leaving Edit mode loads the patch. Clicking through the sidebar in Edit mode is now
