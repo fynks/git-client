@@ -195,7 +195,7 @@ fn reload_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process 
 
 
 fn ask_editor_guard(mut app: GuiApp, pending: EditorPending) {
-    app.pending = pending
+    app.pending = pending.clone()
     app.dialog = .EditorUnsaved
 }
 

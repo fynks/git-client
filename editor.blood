@@ -267,7 +267,8 @@ pub fn open_editor_file(repo_root: str, rel_path: str, generation: u64) -> Edito
         fail Fail { message: "File is not valid UTF-8.", code: "invalid_utf8" }
     }
     let bom = text.starts_with(UTF8_BOM)
-    let body = if bom { text[UTF8_BOM.len()..text.len()] } else { text }
+    let start = if bom { UTF8_BOM.len() } else { 0u64 }
+    let body = text[start..text.len()].clone()
     let newlines = detect_newlines(body)
     let normalized = normalize_to_lf(body)
     let nb: [u8] = normalized
