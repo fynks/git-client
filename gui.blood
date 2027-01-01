@@ -1954,6 +1954,7 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
             }
         }
 
+        draw_status_bar(app, mut v)
     }
 }
 
