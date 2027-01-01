@@ -372,8 +372,10 @@ fn autosave_open_editor(mut app: GuiApp, generation: u64, rev: u64, mut cmds: ui
             if repo.len() > 0 && autosave_eligible(ed, generation, rev) {
                 match save_editor_document(mut ed, repo, .Auto) {
                     .Saved => {
+                        // Deliberately no `git status` here: an auto-save fires on every
+                        // typing pause, and the sidebar can catch up when the user looks
+                        // at the patch again. Only explicit saves refresh the tree.
                         app.editor = .Some(ed)
-                        refresh_after_save(mut app)
                     },
                     .Failed => {
                         let note = ed.error.clone()
@@ -664,11 +666,13 @@ fn refresh_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process
     check_editor_external(mut app)
 }
 
-/// Back to the patch view: the editor stays open and keeps its text.
+/// Back to the patch view: the editor stays open and keeps its text. This is
+/// where the tree catches up with any auto-saves made while editing, so the
+/// patch and the sidebar are fresh when they come back on screen.
 fn leave_edit_mode(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if !app.editor_mode { return }
     app.editor_mode = false
-    if app.status.open { load_gui_diff(mut app) }
+    if app.status.open { reload_gui(mut app) }
 }
 
 /// Re-filters the picker over the borrowed file list, so a keystroke copies

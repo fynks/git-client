@@ -1,0 +1,18 @@
+/// Checks for the desktop workbench's pure logic: the file filter and the diff
+/// row cap. Window drawing is covered by the headless smoke test in CI.
+namespace git_client
+
+test "an empty filter matches every file" {
+    assert file_matches("main.blood", "")
+    assert file_matches("main.blood", "   ")
+}
+
+test "the file filter ignores case and matches any part of the path" {
+    assert file_matches("GUI.blood", "gui")
+    assert file_matches("ui/gui.blood", "  UI/G ")
+    assert !file_matches("README.md", "gui")
+}
+
+test "the diff pane never draws fewer rows than the diff loader keeps" {
+    assert DIFF_ROW_LIMIT >= MAX_DIFF_LINES
+}

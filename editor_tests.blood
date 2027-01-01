@@ -1,0 +1,184 @@
+/// Editor tests: the text handling that must not surprise a user, the path
+/// checks that keep writes inside the repository, and the save safety rules.
+namespace git_client
+
+fn write_bytes(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let body = std.bytes.of_str(text)
+    std.sys.Fs.write_atomic(path, body.view_of())?
+}
+
+fn read_bytes(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 4u64 * EDITOR_MAX_BYTES)?
+    // The tests write valid UTF-8 only; this stays total so it cannot fail.
+    std.text.from_utf8_lossy(raw.view_of())
+}
+
+test "line endings and a BOM survive loading and saving" {
+    assert detect_newlines("a\r\nb\r\n") is .Crlf
+    assert detect_newlines("a\rb\r") is .Cr
+    assert detect_newlines("a\nb\n") is .Lf
+    assert normalize_to_lf("a\r\nb\r") == "a\nb\n"
+    assert serialize_editor_text("a\nb\n", .Crlf, true) == "\u{FEFF}a\r\nb\r\n"
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gc-editor-newlines-")?
+        defer std.r#test.TempDir.close_quiet(tmp)
+        let dir = tmp.path()
+        let original = "\u{FEFF}# title\r\nsecond\r\n"
+        write_bytes(std.path.join(dir, "crlf.md"), original)?
+
+        let ed = open_editor_file(dir, "crlf.md", 1u64)?
+        assert ed.bom && (ed.newlines is .Crlf)
+        assert ed.doc.text() == "# title\nsecond\n"
+        // Nothing to write until there is an edit.
+        assert save_editor_document(mut ed, dir, .Auto) is .Skipped
+        ed.dirty = true
+        assert save_editor_document(mut ed, dir, .Manual) is .Saved
+        let rewritten = read_bytes(std.path.join(dir, "crlf.md"))?
+        assert rewritten == original
+        assert !ed.dirty && (ed.save_state is .Saved)
+    }
+}
+
+test "paths outside the repository are refused" {
+    assert rel_path_ok("src/deep/file.blood")
+    assert !rel_path_ok("/etc/passwd")
+    assert !rel_path_ok("../outside.txt")
+    assert !rel_path_ok("./file.txt")
+    assert !rel_path_ok(".git/config")
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gc-editor-paths-")?
+        defer std.r#test.TempDir.close_quiet(tmp)
+        let dir = tmp.path()
+        write_bytes(std.path.join(dir, "notes.txt"), "inside\n")?
+        std.sys.Fs.symlink(std.path.join(dir, "notes.txt"), std.path.join(dir, "link.txt"))?
+        std.sys.Fs.symlink("/etc", std.path.join(dir, "etc-link"))?
+
+        assert repo_file_path(dir, "notes.txt") is .Some(_)
+        assert repo_file_path(dir, "../escape.txt") is .None
+        assert repo_file_path(dir, "missing.txt") is .None
+        // A link is never edited, and a link cannot carry a path out of the tree.
+        assert repo_file_path(dir, "link.txt") is .None
+        assert repo_file_path(dir, "etc-link/passwd") is .None
+    }
+}
+
+test "a non-text, oversized or missing file is refused with a reason" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gc-editor-refuse-")?
+        defer std.r#test.TempDir.close_quiet(tmp)
+        let dir = tmp.path()
+
+        let binary: Vec<u8> = []
+        binary.push_byte(65)
+        binary.push_byte(0)
+        std.sys.Fs.write_atomic(std.path.join(dir, "data.bin"), binary.view_of())?
+        let invalid: Vec<u8> = []
+        invalid.push_byte(255)
+        invalid.push_byte(254)
+        std.sys.Fs.write_atomic(std.path.join(dir, "bad.txt"), invalid.view_of())?
+
+        let chunk = std.bytes.of_str("abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789")
+        let huge: Vec<u8> = []
+        let i: u64 = 0
+        while i < 7290u64 {
+            huge.push_bytes(chunk.view_of())
+            i += 1
+        }
+        assert huge.len() > EDITOR_MAX_BYTES
+        std.sys.Fs.write_atomic(std.path.join(dir, "huge.txt"), huge.view_of())?
+
+        match try open_editor_file(dir, "data.bin", 2u64) {
+            .Err(e) => assert e.code == "binary",
+            .Ok(_) => assert false,
+        }
+        match try open_editor_file(dir, "bad.txt", 3u64) {
+            .Err(e) => assert e.code == "invalid_utf8",
+            .Ok(_) => assert false,
+        }
+        match try open_editor_file(dir, "huge.txt", 4u64) {
+            .Err(e) => assert e.code == "too_large",
+            .Ok(_) => assert false,
+        }
+        match try open_editor_file(dir, "missing.txt", 5u64) {
+            .Err(e) => assert e.code == "bad_path",
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "a save keeps the mode and never overwrites an external change" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gc-editor-save-")?
+        defer std.r#test.TempDir.close_quiet(tmp)
+        let dir = tmp.path()
+        let path = std.path.join(dir, "notes.txt")
+        write_bytes(path, "mine\n")?
+        let before = std.sys.Fs.stat(path)?
+
+        let ed = open_editor_file(dir, "notes.txt", 6u64)?
+        ed.dirty = true
+        assert save_editor_document(mut ed, dir, .Manual) is .Saved
+        let after = std.sys.Fs.stat(path)?
+        assert after.mode == before.mode
+
+        // Something else writes the file: the editor reports a conflict.
+        write_bytes(path, "theirs\n")?
+        ed.dirty = true
+        assert save_editor_document(mut ed, dir, .Auto) is .Conflict
+        assert ed.conflict is .ExternalChange
+        assert ed.dirty
+        let kept = read_bytes(path)?
+        assert kept == "theirs\n"
+
+        // Overwrite is the explicit way out.
+        assert overwrite_editor_document(mut ed, dir) is .Saved
+        assert !ed.dirty && (ed.conflict is .None)
+        let mine = read_bytes(path)?
+        assert mine == "mine\n"
+
+        // A deleted file is a conflict, not a silent recreate.
+        std.sys.Fs.remove(path)?
+        ed.dirty = true
+        assert external_state(ed) is .ExternalDelete
+        assert save_editor_document(mut ed, dir, .Auto) is .Conflict
+        assert !(std.sys.Fs.exists(path) ?? false)
+    }
+}
+
+test "stale auto-saves are rejected and the picker stays bounded" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gc-editor-state-")?
+        defer std.r#test.TempDir.close_quiet(tmp)
+        let dir = tmp.path()
+        write_bytes(std.path.join(dir, "notes.txt"), "text\n")?
+        std.sys.Fs.make_dir_all(std.path.join(dir, "src"))?
+        write_bytes(std.path.join(dir, "src/main.blood"), "fn main() {}\n")?
+        std.sys.Fs.make_dir_all(std.path.join(dir, ".git/objects"))?
+        write_bytes(std.path.join(dir, ".git/objects/blob"), "x\n")?
+
+        let ed = open_editor_file(dir, "notes.txt", 7u64)?
+        let rev = ed.doc.rev()
+        assert !autosave_eligible(ed, 7u64, rev)          // nothing changed yet
+        ed.dirty = true
+        assert !autosave_eligible(ed, 7u64, rev)          // still the saved revision
+        ed.saved_rev = rev + 1u64                         // an edit landed
+        assert autosave_eligible(ed, 7u64, rev)
+        assert !autosave_eligible(ed, 8u64, rev)          // another document
+        assert !autosave_eligible(ed, 7u64, rev + 1u64)   // a newer revision
+        ed.conflict = .ExternalChange
+        assert !autosave_eligible(ed, 7u64, rev)          // a conflict outranks it
+
+        let files = list_repo_files(dir, 100u64)
+        assert files.len() == 2
+        assert files[0] == "notes.txt"
+        assert files[1] == "src/main.blood"
+        assert list_repo_files(dir, 1u64).len() == 1
+
+        assert filter_repo_files(files, "BLOOD", 10u64).len() == 1
+        assert filter_repo_files(files, "nothing", 10u64).len() == 0
+        assert save_state_label(.Unsaved) == "Unsaved changes"
+        assert save_state_label(.Failed) == "Save failed"
+    }
+}

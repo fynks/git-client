@@ -85,12 +85,16 @@ jobs:
       - name: Install the Linux window libraries
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
           mkdir -p /tmp/apt-cache/partial
-          sudo apt-get -o Dir::Cache::Archives=/tmp/apt-cache -o APT::Sandbox::User=root install -y -qq --no-install-recommends clang-19 unzip xvfb \
-            libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
-            libvulkan1 mesa-vulkan-drivers
+          # The runner image usually ships a usable package index. Try the install
+          # straight away and only refresh the index when it cannot resolve: the
+          # refresh is a network round trip, the archives themselves are cached.
+          packages="clang-19 unzip xvfb libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers"
+          apt_install() {
+            sudo apt-get -o Dir::Cache::Archives=/tmp/apt-cache -o APT::Sandbox::User=root \
+              install -y -qq --no-install-recommends $packages
+          }
+          apt_install || { sudo apt-get update -qq && apt_install; }
           mkdir -p /tmp/blood-cache
           zip=/tmp/blood-cache/wgpu-${WGPU_VERSION}.zip
           [ -f "$zip" ] || curl -fsSL --retry 3 -o "$zip" "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/wgpu-linux-x86_64-release.zip"
