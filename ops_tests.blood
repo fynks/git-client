@@ -306,13 +306,38 @@ test "staging one hunk leaves the other in the working tree" {
         defer std.r#test.TempDir.close_quiet(tmp)
         let dir = tmp.path()
         init_repo(dir)
-        std.sys.write_text(std.path.join(dir, "lines.txt"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n")?
+        // Thirty lines, so two edits far apart stay in two hunks: closer edits
+        // would merge into one and there would be nothing to stage separately.
+        let base: str = ""
+        let n: u64 = 1
+        while n <= 30 {
+            base.push("line $n\n")
+            n += 1
+        }
+        std.sys.write_text(std.path.join(dir, "lines.txt"), base)?
         git_ok(dir, ["add", "--all"])
         git_ok(dir, ["commit", "--quiet", "--message", "Initial"])
-        // Two changes far enough apart to land in two hunks.
-        std.sys.write_text(std.path.join(dir, "lines.txt"), "one\nTWO\nthree\nfour\nfive\nsix\nseven\nEIGHT\n")?
+        let edited: str = ""
+        let k: u64 = 1
+        while k <= 30 {
+            if k == 2 {
+                edited.push("LINE 2\n")
+            } else if k == 28 {
+                edited.push("LINE 28\n")
+            } else {
+                edited.push("line $k\n")
+            }
+            k += 1
+        }
+        std.sys.write_text(std.path.join(dir, "lines.txt"), edited)?
 
         let work = diff_of(dir, "lines.txt", false, .Modified)?
+        let rows = parse_diff(work.diff)
+        let hunks: u64 = 0
+        for row in rows {
+            if row.kind is .Hunk { hunks += 1 }
+        }
+        assert hunks == 2
         let work_patch = match hunk_patch(work.diff, 0u64) {
             .Some(text) => text,
             .None => "",
@@ -322,11 +347,11 @@ test "staging one hunk leaves the other in the working tree" {
 
         // Only the first hunk reached the index.
         let staged = diff_of(dir, "lines.txt", true, .Modified)?
-        assert staged.diff.contains("TWO")
-        assert !staged.diff.contains("EIGHT")
+        assert staged.diff.contains("LINE 2")
+        assert !staged.diff.contains("LINE 28")
         let remaining = diff_of(dir, "lines.txt", false, .Modified)?
-        assert remaining.diff.contains("EIGHT")
-        assert !remaining.diff.contains("TWO")
+        assert remaining.diff.contains("LINE 28")
+        assert !remaining.diff.contains("LINE 2")
 
         // Unstaging that hunk puts the index back where it was.
         let staged_patch = match hunk_patch(staged.diff, 0u64) {

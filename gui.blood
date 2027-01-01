@@ -381,7 +381,7 @@ fn enter_edit_mode(mut app: GuiApp) needs { std.sys.Fs } {
     request_editor_open(mut app, path)
 }
 
-fn open_file_picker(mut app: GuiApp) needs { std.sys.Fs } {
+fn open_file_picker(mut app: GuiApp) {
     if app.picker_open {
         app.picker_open = false
         return
@@ -1624,69 +1624,81 @@ fn side_cell(mut v: ui.View<GuiMsg>, key: str, text: str, tint: ui.Color, ink: u
     }
 }
 
-fn draw_diff_rows(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    // Rows are read in place. This runs for every visible row on every frame.
+/// Inline rows, up to the row cap. Returns how many were drawn.
+fn draw_rows_inline(app: GuiApp, mut v: ui.View<GuiMsg>) -> u64 {
     let shown: u64 = 0
-    let total = app.diff_rows.len()
-    let next: u64 = 0
     // Hunks are numbered in drawn order, which is the order `hunk_patch` counts.
     let hunks: u64 = 0
-    if app.side_by_side {
-        let i: u64 = 0
-        while i < total {
-            if shown >= DIFF_ROW_LIMIT { break }
-            let kind = app.diff_rows[i].kind
-            if kind is .Hunk {
-                hunk_line(app, mut v, "d-$shown", app.diff_rows[i].text, hunks)
-                hunks += 1
-                shown += 1
-                i += 1
-                continue
-            }
-            if kind is .Header {
-                diff_line(mut v, "d-$shown", app.diff_rows[i].text, kind)
-                shown += 1
-                i += 1
-                continue
-            }
-            let paired = kind is .Del && i + 1 < total && app.diff_rows[i + 1].kind is .Add
-            v.row_ix(shown, ui.Box { w: .Fill, gap: GAP }) { mut v =>
-                if paired {
-                    let left = inline_text(app.diff_rows[i])
-                    let right = inline_text(app.diff_rows[i + 1])
-                    side_cell(mut v, "L-$shown", left, color_del_tint(), color_bad())
-                    side_cell(mut v, "R-$shown", right, color_add_tint(), color_ok())
-                } else {
-                    let left = if kind is .Add { "" } else { inline_text(app.diff_rows[i]) }
-                    let right = if kind is .Del { "" } else { inline_text(app.diff_rows[i]) }
-                    let left_tint = if kind is .Add { color_canvas() } else { line_tint(kind) }
-                    let right_tint = if kind is .Del { color_canvas() } else { line_tint(kind) }
-                    side_cell(mut v, "L-$shown", left, left_tint, row_color(kind))
-                    side_cell(mut v, "R-$shown", right, right_tint, row_color(kind))
-                }
-            }
-            shown += 1
-            i += if paired { 2 } else { 1 }
+    let i: u64 = 0
+    while i < app.diff_rows.len() {
+        if shown >= DIFF_ROW_LIMIT { break }
+        let kind = app.diff_rows[i].kind
+        if kind is .Hunk {
+            hunk_line(app, mut v, "d-$shown", app.diff_rows[i].text, hunks)
+            hunks += 1
+        } else {
+            diff_line(mut v, "d-$shown", inline_text(app.diff_rows[i]), kind)
         }
-        next = i
-    } else {
-        let i: u64 = 0
-        while i < total {
-            if shown >= DIFF_ROW_LIMIT { break }
-            let kind = app.diff_rows[i].kind
-            if kind is .Hunk {
-                hunk_line(app, mut v, "d-$shown", app.diff_rows[i].text, hunks)
-                hunks += 1
-            } else {
-                diff_line(mut v, "d-$shown", inline_text(app.diff_rows[i]), kind)
-            }
+        shown += 1
+        i += 1
+    }
+    shown
+}
+
+/// Side-by-side rows, up to the row cap. Returns how many were drawn.
+fn draw_rows_paired(app: GuiApp, mut v: ui.View<GuiMsg>) -> u64 {
+    let shown: u64 = 0
+    let hunks: u64 = 0
+    let total = app.diff_rows.len()
+    let i: u64 = 0
+    while i < total {
+        if shown >= DIFF_ROW_LIMIT { break }
+        let kind = app.diff_rows[i].kind
+        if kind is .Hunk {
+            hunk_line(app, mut v, "d-$shown", app.diff_rows[i].text, hunks)
+            hunks += 1
             shown += 1
             i += 1
+            continue
         }
-        next = i
+        if kind is .Header {
+            diff_line(mut v, "d-$shown", app.diff_rows[i].text, kind)
+            shown += 1
+            i += 1
+            continue
+        }
+        let paired = kind is .Del && i + 1 < total && app.diff_rows[i + 1].kind is .Add
+        v.row_ix(shown, ui.Box { w: .Fill, gap: GAP }) { mut v =>
+            if paired {
+                let left = inline_text(app.diff_rows[i])
+                let right = inline_text(app.diff_rows[i + 1])
+                side_cell(mut v, "L-$shown", left, color_del_tint(), color_bad())
+                side_cell(mut v, "R-$shown", right, color_add_tint(), color_ok())
+            } else {
+                let left = if kind is .Add { "" } else { inline_text(app.diff_rows[i]) }
+                let right = if kind is .Del { "" } else { inline_text(app.diff_rows[i]) }
+                let left_tint = if kind is .Add { color_canvas() } else { line_tint(kind) }
+                let right_tint = if kind is .Del { color_canvas() } else { line_tint(kind) }
+                side_cell(mut v, "L-$shown", left, left_tint, row_color(kind))
+                side_cell(mut v, "R-$shown", right, right_tint, row_color(kind))
+            }
+        }
+        shown += 1
+        i += if paired { 2 } else { 1 }
     }
-    if next < total {
-        notice(mut v, "rows-note", "Showing the first $next of $total rows. The rest is not shown.", color_warn(), color_warn_tint())
+    shown
+}
+
+fn draw_diff_rows(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    // Rows are read in place. This runs for every visible row on every frame.
+    let shown = if app.side_by_side {
+        draw_rows_paired(app, mut v)
+    } else {
+        draw_rows_inline(app, mut v)
+    }
+    let total = app.diff_rows.len()
+    if shown < total {
+        notice(mut v, "rows-note", "Showing the first $shown of $total rows. The rest is not shown.", color_warn(), color_warn_tint())
     }
     if total == 0 && !app.diff.truncated && !app.diff.too_large {
         v.label_styled("No text changes.", text_style(mut v, color_muted()))

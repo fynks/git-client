@@ -121,7 +121,7 @@ pub fn hunk_patch(diff: str, index: u64) -> Option<str> {
             if !in_hunk { in_hunk = true }
             if seen == index {
                 in_target = true
-                body.push(line.clone())
+                body.push(line)
                 body.push("\n")
             } else {
                 seen += 1
@@ -129,10 +129,10 @@ pub fn hunk_patch(diff: str, index: u64) -> Option<str> {
             continue
         }
         if !in_hunk {
-            header.push(line.clone())
+            header.push(line)
             header.push("\n")
         } else if in_target {
-            body.push(line.clone())
+            body.push(line)
             body.push("\n")
         }
     }

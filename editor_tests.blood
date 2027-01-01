@@ -214,23 +214,26 @@ test "the file tree folds folders and keeps files closed by default" {
     assert !closed.rows[1].open
     assert !closed.truncated
 
-    // `src` open: its two files, and `src/deep` still folded.
+    // `src` open: its two files, and `src/deep` still folded. The input is
+    // sorted, which `list_git_files` guarantees and the folding relies on.
+    let sorted: Vec<str> = ["README.md", "src/deep/tree.blood", "src/gui.blood", "src/main.blood"]
     let src: Vec<str> = ["src"]
-    let open_src = build_tree(files, src, none, 400u64)
-    assert open_src.rows.len() == 4
+    let open_src = build_tree(sorted, src, none, 400u64)
+    assert open_src.rows.len() == 5
     assert open_src.rows[1].open
     assert open_src.rows[2].path == "src/deep"
     assert open_src.rows[2].depth == 1
     assert !open_src.rows[2].open
-    assert open_src.rows[3].path == "src/main.blood"
+    assert open_src.rows[3].path == "src/gui.blood"
+    assert open_src.rows[4].path == "src/main.blood"
 
     // Both open: the deepest file sits two levels in.
     let both: Vec<str> = ["src", "src/deep"]
-    let all = build_tree(files, both, none, 400u64)
-    assert all.rows.len() == 5
+    let all = build_tree(sorted, both, none, 400u64)
+    assert all.rows.len() == 6
     assert all.rows[3].path == "src/deep/tree.blood"
     assert all.rows[3].depth == 2
-    assert all.rows[4].path == "src/main.blood"
+    assert all.rows[5].path == "src/main.blood"
 }
 
 test "the file tree carries the change Git reports, work tree first" {
