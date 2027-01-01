@@ -5,7 +5,7 @@
 /// the list (`git ls-files`), which is why `.gitignore` needs no parser here.
 namespace git_client
 
-/// Files read from Git for the tree and the `Ctrl+P` picker.
+/// Files read from Git for the tree.
 pub const TREE_FILE_LIMIT: u64 = 4000
 /// Rows drawn in the tree. Every row is a view per frame, so the list is bounded
 /// and the extra ones are reported instead of silently dropped.

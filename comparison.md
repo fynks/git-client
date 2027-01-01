@@ -2,7 +2,7 @@
 
 This is the second review of the editor work on `arena/0f1496b5-git-client`, after the
 performance pass, the design-system pass and the test trim. Everything below is measured
-from CI on this branch (last run `53152722877` at `f755f61`, green, `ubuntu-26.04`, Clang 22.1.2) against the
+from CI on this branch (last run `53153442971` at `4c5525b`, green, `ubuntu-26.04`, Clang 22.1.2) against the
 last `main` build (`53110642548`), or is a direct code-level comparison. Nothing here is estimated unless it says
 so. Section 5a is the second pass: the file tree and hunk staging, which came after the
 measurements in sections 3 and 4 and updates their numbers.
@@ -73,8 +73,9 @@ caret, selection or clipboard code was added to this repository.
 | this branch, after the sidebar and find polish (`53148873149`) | 4,043,618 | 4.044 MB | 3.856 MiB |
 | this branch, after the wheel and the sidebar toggle (`53150115578`) | 4,044,944 | 4.045 MB | 3.857 MiB |
 | this branch, after the one-bar chrome and the density pass (`53151337519`) | 4,047,008 | 4.047 MB | 3.860 MiB |
-| this branch, after the accessibility and nav-label pass (`53152722877`) | 4,049,364 | **4.049 MB** | **3.862 MiB** |
-| delta (last row vs `main`) | +84,546 | **+0.085 MB (+2.13 %)** | +0.081 MiB |
+| this branch, after the accessibility and nav-label pass (`53152722877`) | 4,049,364 | 4.049 MB | 3.862 MiB |
+| this branch, after the picker removal (`53153442971`) | 4,046,740 | **4.047 MB** | **3.859 MiB** |
+| delta (last row vs `main`) | +81,922 | **+0.082 MB (+2.07 %)** | +0.079 MiB |
 
 These are the zipped CI artifacts, and the compiler is part of the number: Clang 22 builds a
 different binary from Clang 19, so the same source measures 4,014,503 bytes with one and
@@ -105,9 +106,10 @@ is the three `ubuntu-26.04` runs described below.
 The four 26.04 runs are `53146426522` (1 m 39 s, cold objects), `53146711001` (1 m 6 s),
 `53146931669` (1 m 45 s, 39 tests passing), `53147935195` (1 m 20 s, 42 tests passing) and
 `53148873149` (1 m 22 s, 43 tests passing), `53150115578` (1 m 39 s, 43 tests passing) and
-`53151337519` (1 m 24 s, 43 tests passing) and `53152722877` (1 m 24 s, 43 tests passing). The
-span is the Test step, which links a native test binary on every run and took 22 s, 24 s, 49 s,
-30 s, 28 s, 42 s, 24 s and 25 s on the same sources.
+`53151337519` (1 m 24 s, 43 tests passing), `53152722877` (1 m 24 s, 43 tests passing) and
+`53153442971` (1 m 40 s, 41 tests passing). The span is the Test step, which links a native test
+binary on every run and took 22 s, 24 s, 49 s, 30 s, 28 s, 42 s, 24 s, 25 s and 43 s on the same
+sources.
 
 ### The Ubuntu 26.04 runner
 
@@ -187,13 +189,12 @@ claimed:
    something this branch can shrink, so the step is left at what the code costs and the numbers
    are published instead of guessed at.
 
-The suite itself: 43 tests in four modules — `ops_tests` 23, `editor_tests` 13, `gui_tests` 3,
-`icons_tests` 4 — and each can fail on its own. Twelve of them are the editor, the file tree and
-the in-file search: line
-endings and a BOM round-trip; paths outside the repository are refused; non-text, oversized and
+The suite itself: 41 tests in four modules — `ops_tests` 23, `editor_tests` 13, `gui_tests` 1,
+`icons_tests` 4 — and each can fail on its own. Thirteen of them are the editor, the file tree and
+the in-file search: line endings and a BOM round-trip; paths outside the repository are refused; non-text, oversized and
 missing files are refused with a reason; a save keeps the mode and never overwrites an external
-change; stale auto-saves are rejected; the fold, the change badge, the row cap and the filter of
-the tree; an expanded folder with no files left is forgotten; every match of a query with its
+change; stale auto-saves are rejected; the fold, the change badge, the row cap, and the parse and
+cap of Git's path list; an expanded folder with no files left is forgotten; every match of a query with its
 line and offset; the text of the line a match sits on; and the scroll that brings that line into
 view. Pure helpers are asserted inside
 those tests rather than becoming separate test functions.

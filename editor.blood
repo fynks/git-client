@@ -11,7 +11,6 @@ pub const EDITOR_MAX_BYTES: u64 = 1048576
 pub const EDITOR_MAX_LINES: u64 = 16000
 /// Debounce window: one write 700 ms after the last committed edit.
 pub const AUTOSAVE_DELAY_MS: i64 = 700
-/// Rows drawn in the picker: enough to scroll, small enough to stay cheap.
 /// Matches an in-file search keeps. Enough to navigate a file, bounded so a
 /// one-character query cannot walk a megabyte and hand back a hundred thousand rows.
 pub const FIND_LIMIT: u64 = 200
