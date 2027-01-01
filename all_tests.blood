@@ -1,14 +1,14 @@
-/// All tests for the desktop client, in one module.
-///
-/// `blood test` compiles and links a native binary per test module, and the tests
-/// themselves execute in about 160 ms: roughly 15 s of the CI test step is linking.
-/// Keeping every suite in one module therefore costs one link instead of four. The
-/// sections below are the former per-module files, in the same order.
+// All tests for the desktop client, in one module.
+//
+// `blood test` compiles and links a native binary per test module, and the tests
+// themselves execute in about 160 ms: roughly 15 s of the CI test step is linking.
+// Keeping every suite in one module therefore costs one link instead of four. The
+// sections below are the former per-module files, in the same order.
 namespace git_client
 
 // --- Editor: document state, bounded loading, atomic saving -------------------
-/// Editor tests: the text handling that must not surprise a user, the path
-/// checks that keep writes inside the repository, and the save safety rules.
+// Editor tests: the text handling that must not surprise a user, the path
+// checks that keep writes inside the repository, and the save safety rules.
 
 fn write_bytes(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let body = std.bytes.of_str(text)
@@ -192,8 +192,8 @@ test "stale auto-saves are rejected and the picker stays bounded" {
 }
 
 // --- Workbench: window-free logic -------------------------------------------
-/// Checks for the desktop workbench's pure logic: the file filter and the diff
-/// row cap. Window drawing is covered by the headless smoke test in CI.
+// Checks for the desktop workbench's pure logic: the file filter and the diff
+// row cap. Window drawing is covered by the headless smoke test in CI.
 
 test "an empty filter matches every file" {
     assert file_matches("main.blood", "")
@@ -211,7 +211,7 @@ test "the diff pane never draws fewer rows than the diff loader keeps" {
 }
 
 // --- Icons: Lucide geometry --------------------------------------------------
-/// Lucide path stroking.
+// Lucide path stroking.
 
 test "a Lucide plus icon strokes both bars" {
     let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 16.0, 16.0), 0)
@@ -232,7 +232,7 @@ test "an unknown icon draws nothing" {
 }
 
 // --- Operations, parsing and Git against temporary repositories --------------
-/// Git operations against temporary repositories, plus the pure parsers.
+// Git operations against temporary repositories, plus the pure parsers.
 
 fn git_ok(cwd: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let r = run_git(cwd, args, .{ timeout_ms: 15000, max_bytes: 1024 * 1024 })
