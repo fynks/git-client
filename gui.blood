@@ -2097,9 +2097,11 @@ fn draw_editor_header(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
 /// own text to keep the caret visible; it does not yet route wheel events in.
 /// The in-file search row and its matches. Both only read state: the scan runs in
 /// the update path, so a frame never walks the document.
-fn draw_find_bar(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
+fn draw_find_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let st = field_style(mut v)
     v.row("find", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+        // The bar is the right-hand group only, against the buttons it belongs with.
+        spacer(mut v, "find-gap")
         lucide_icon(mut v, "find-ic", "search", ICON_ROW, color_muted())
         // A fixed width: a field that fills the panel reads as a form, not as a find bar.
         v.field("find-query", "Find in this file", app.find_query, ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: ui.Sizing.Fixed { pt: COMPACT_H }, style: st }, { move text => GuiMsg.FindQueryEdited { text: text } })
@@ -2107,21 +2109,10 @@ fn draw_find_bar(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
         // Enter belongs to the field while it is focused, so the step is bound there.
         v.on_key(.Enter, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .FindStep { forward: true })
         v.on_click(.FindEngaged)
+        // The count is the whole answer: "3 of 16". No list, and no snippet — `pkg/ui`
+        // paints one selection range and no decorations, so the editor itself is the
+        // highlight, and the arrows are the way through the rest.
         v.label_styled(find_count(app), text_style(mut v, color_muted()))
-        // No list of matches: `pkg/ui` paints one selection range and no decorations, so
-        // the editor itself is the highlight and the bar names the line under the caret.
-        // The arrows are the way through the rest.
-        if app.find_index < app.find_hits.len() {
-            let hit = app.find_hits[app.find_index]
-            let text = ed.doc.text()
-            v.row("find-line", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
-                v.label_styled("${hit.line}", text_style(mut v, color_muted()))
-                v.text("find-snippet", line_text(text, hit.line_at), single_line_style(mut v, color_text()))
-                v.describe_label("Line ${hit.line}")
-            }
-        } else {
-            spacer(mut v, "find-gap")
-        }
         icon_btn(mut v, "find-prev", "chevron-up", "Previous match", .Ghost, .FindStep { forward: false })
         icon_btn(mut v, "find-next", "chevron-down", "Next match", .Ghost, .FindStep { forward: true })
         icon_btn(mut v, "find-close", "x", "Close find", .Ghost, .FindClose)
@@ -2146,7 +2137,7 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
         match app.editor {
             .Some(ed) => {
                 draw_editor_header(app, ed, mut v)
-                if app.find_open { draw_find_bar(app, ed, mut v) }
+                if app.find_open { draw_find_bar(app, mut v) }
                 if !(ed.conflict is .None) {
                     notice(mut v, "ed-conflict", ed.error, color_warn(), color_warn_tint())
                     v.row("ed-conflict-actions", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, align: ui.Align.Center }) { mut v =>

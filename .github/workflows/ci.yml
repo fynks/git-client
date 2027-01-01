@@ -10,10 +10,22 @@ name: CI
 # which is what `pkg/ui` needs) instead of from an apt package whose version the
 # image's mirror may have dropped.
 
+# A change that cannot alter the binary — documentation, the licence, screenshots —
+# does not start a run: an Ubuntu image, a Clang, a Blood toolchain and three caches
+# are a lot of minutes for a corrected sentence. A pull request that touches only
+# these files therefore shows no CI check at all, which is the intent.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
   workflow_dispatch:
   workflow_call:
 

@@ -18,7 +18,7 @@ measurements in sections 3 and 4 and updates their numbers.
 | Outside change | — | detected before the write; offered Reload / Overwrite / Cancel |
 | File types | — | regular UTF-8 files inside the repo, ≤ 1 MiB, symlinks refused |
 | Finding a file | filter over changed files | a foldable tree of every file Git knows, and folders that fold |
-| Finding text | — | `Ctrl+F` over the open file: `3 of 27`, the line under the caret and its text, arrows to walk the matches |
+| Finding text | — | `Ctrl+F` over the open file: a right-aligned query, `3 of 27`, arrows to walk the matches |
 | Sidebar | one column of lists, with a path filter above them | two tabs behind an activity bar: Explorer, Source Control |
 | Staging | whole file | whole file, or one hunk from its header row |
 

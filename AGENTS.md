@@ -101,9 +101,9 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
   into `find_hits`; `draw_find_bar` only reads them. `find_matches` is pure and tested.
 - **The find bar is one row, and the editor is the highlight.** `pkg/ui` 0.0.30 paints one
   selection range and has no decoration or multi-range API, so the app cannot tint every match
-  without re-implementing the editor's soft-wrap layout. The bar carries the count and the line
-  under the caret instead of a scrollable list of matches; the arrows and `Enter` move the
-  selection, which is the highlight.
+  without re-implementing the editor's soft-wrap layout. The bar is the query, the count
+  (`3 of 16`) and the three buttons, flush right and nothing else: no list and no snippet. The
+  arrows and `Enter` move the selection, which is the highlight.
 - **The app owns the wheel, and a focused editor owns its own scroll.** `pkg/ui` does not route
   the wheel into `View.editor`, so the editor node asks for `Wheel` and sends `EditorScroll` with
   the node's own rect height as the viewport; the update clamps and writes `pane.scroll_y`. A
