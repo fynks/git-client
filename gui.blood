@@ -1536,10 +1536,10 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 draw_editor_header(ed, mut v)
                 if !(ed.conflict is .None) {
                     notice(mut v, "ed-conflict", ed.error, color_warn(), color_warn_tint())
-                    v.row("ed-conflict-actions", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
-                        button(mut v, "ed-conflict-reload", "refresh-cw", "Reload from disk", .Secondary, .EditorReload)
-                        button(mut v, "ed-conflict-write", "arrow-up-from-line", "Overwrite", .Warn, .EditorOverwrite)
-                        button(mut v, "ed-conflict-cancel", "", "Cancel", .Ghost, .EditorCancelConflict)
+                    v.row("ed-conflict-actions", ui.Box { w: .Fill, h: ui.Hug, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+                        action_btn(mut v, "ed-conflict-reload", "refresh-cw", "Reload from disk", .Secondary, .EditorReload)
+                        action_btn(mut v, "ed-conflict-write", "arrow-up-from-line", "Overwrite", .Warn, .EditorOverwrite)
+                        action_btn(mut v, "ed-conflict-cancel", "", "Cancel", .Ghost, .EditorCancelConflict)
                     }
                 } else if ed.error.len() > 0 {
                     notice(mut v, "ed-error", ed.error, color_bad(), color_del_tint())
@@ -1776,6 +1776,7 @@ fn draw_editor_overlays(app: GuiApp, mut v: ui.View<GuiMsg>) {
     if app.picker_open {
         ui.kit.dialog(mut v, "picker", true, "Open a file", ui.tokens.Theme.Dark, .EditorPickerClose) { mut v =>
             v.field("picker-query", "Filter by path", app.picker_query, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.EditorPickerQueryEdited { text: text } })
+            v.label_styled("Regular files only, ${PICKER_FILE_LIMIT} files at most, ${PICKER_ROW_LIMIT} matches shown. Type to narrow.", text_style(mut v, color_muted()))
             v.scroll("picker-list", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 260.0 } }) { mut v =>
                 if app.picker_matches.len() == 0 {
                     empty_row(mut v, "picker-empty", "No matching files")
