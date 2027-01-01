@@ -103,17 +103,17 @@ priv fn sample_untracked(repo_path: str, file_path: str) -> (bool, u64) needs { 
         .Ok(v) => v,
         .Err(_) => return (false, 0),
     }
-    if !(st.kind is .File) || st.len() == 0 { return (false, 0) }
-    let take = if st.len() < BINARY_SAMPLE { st.len() } else { BINARY_SAMPLE }
+    if !(st.kind is .File) || st.len == 0 { return (false, 0) }
+    let take = if st.len < BINARY_SAMPLE { st.len } else { BINARY_SAMPLE }
     let bytes = match try std.sys.Fs.read_regular_bounded(path, take) {
         .Ok(v) => v,
-        .Err(_) => return (false, st.len()),
+        .Err(_) => return (false, st.len),
     }
     let view = bytes.view_of()
     for i in 0..view.len() {
-        if view[i] == 0 { return (true, st.len()) }
+        if view[i] == 0 { return (true, st.len) }
     }
-    (false, st.len())
+    (false, st.len)
 }
 
 pub struct LoadedDiff {

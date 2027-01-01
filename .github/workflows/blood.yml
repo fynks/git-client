@@ -10,7 +10,13 @@ name: Blood
 on:
   push:
     branches: [main]
+    paths:
+      - "blood/**"
+      - ".github/workflows/blood.yml"
   pull_request:
+    paths:
+      - "blood/**"
+      - ".github/workflows/blood.yml"
   workflow_dispatch:
 
 permissions:
@@ -23,8 +29,8 @@ concurrency:
 env:
   BLOOD_VERSION: "0.0.30"
   BLOOD_SHA256: "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
-  WGPU_VERSION: "v29.0.0.0"
-  WGPU_SHA256: "cf614af80f23c6364a13f6569e7ae4ca7367ebf6062e3d3d6e80e205264636b4"
+  WGPU_VERSION: "v29.0.1.1"
+  WGPU_SHA256: "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
   BANDAGE_VERSION: "v0.3.2"
   BANDAGE_SHA256: "4da31f48cc2dc969cf232aa2c87f689bb8029cabb8216953aed4f25d2b51c78a"
 
@@ -36,18 +42,28 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The pinned downloads are keyed by their digests, so a cache entry can only
+      # ever hold the bytes that the checksum steps below accept.
+      - name: Cache the pinned downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/blood-cache
+          key: blood-downloads-${{ env.BLOOD_SHA256 }}-${{ env.WGPU_SHA256 }}-${{ env.BANDAGE_SHA256 }}
+
       - name: Install Blood
         run: |
           set -euo pipefail
+          mkdir -p /tmp/blood-cache
+          archive=/tmp/blood-cache/blood-${BLOOD_VERSION}.tar.gz
           url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
-          curl -fsSL --retry 3 -o /tmp/blood.tar.gz "$url"
-          echo "${BLOOD_SHA256}  /tmp/blood.tar.gz" | sha256sum --check -
+          [ -f "$archive" ] || curl -fsSL --retry 3 -o "$archive" "$url"
+          echo "${BLOOD_SHA256}  ${archive}" | sha256sum --check -
           # The archive is flat (blood, std-store/, share/, ... at its root), so it
           # unpacks whole into a versioned directory; the compiler locates std-store
           # next to itself. Stripping a path component would leave the symlink dangling.
           toolchain=/usr/local/blood/v${BLOOD_VERSION}
           sudo mkdir -p "$toolchain"
-          sudo tar -xzf /tmp/blood.tar.gz -C "$toolchain"
+          sudo tar -xzf "$archive" -C "$toolchain"
           sudo ln -sfn "$toolchain/blood" /usr/local/bin/blood
           blood --json --version | jq -er '.version' | grep -Fx "${BLOOD_VERSION}"
 
@@ -59,9 +75,11 @@ jobs:
             libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
             libvulkan1 mesa-vulkan-drivers
-          curl -fsSL --retry 3 -o /tmp/wgpu.zip "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/wgpu-linux-x86_64-release.zip"
-          echo "${WGPU_SHA256}  /tmp/wgpu.zip" | sha256sum --check -
-          unzip -q /tmp/wgpu.zip -d /tmp/wgpu
+          mkdir -p /tmp/blood-cache
+          zip=/tmp/blood-cache/wgpu-${WGPU_VERSION}.zip
+          [ -f "$zip" ] || curl -fsSL --retry 3 -o "$zip" "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/wgpu-linux-x86_64-release.zip"
+          echo "${WGPU_SHA256}  ${zip}" | sha256sum --check -
+          unzip -q "$zip" -d /tmp/wgpu
           sudo mkdir -p /usr/local/include/webgpu /usr/local/lib
           sudo cp /tmp/wgpu/include/webgpu/*.h /usr/local/include/webgpu/
           sudo cp /tmp/wgpu/lib/libwgpu_native.so /usr/local/lib/
@@ -72,7 +90,6 @@ jobs:
         working-directory: blood
         run: |
           set -euo pipefail
-          blood --version
           blood pkg fetch
           git diff --exit-code -- package.lock
 
@@ -101,9 +118,10 @@ jobs:
         working-directory: blood
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 -o /tmp/bandage.tgz "https://github.com/anveld-dev/bandage/releases/download/${BANDAGE_VERSION}/bandage-linux-x86_64.tar.gz"
-          echo "${BANDAGE_SHA256}  /tmp/bandage.tgz" | sha256sum --check -
-          tar -xzf /tmp/bandage.tgz -C /tmp
+          tgz=/tmp/blood-cache/bandage-${BANDAGE_VERSION}.tar.gz
+          [ -f "$tgz" ] || curl -fsSL --retry 3 -o "$tgz" "https://github.com/anveld-dev/bandage/releases/download/${BANDAGE_VERSION}/bandage-linux-x86_64.tar.gz"
+          echo "${BANDAGE_SHA256}  ${tgz}" | sha256sum --check -
+          tar -xzf "$tgz" -C /tmp
           /tmp/bandage lint --fail-on warn
 
       - name: Test
