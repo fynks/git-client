@@ -79,6 +79,7 @@ caret, selection or clipboard code was added to this repository.
 | this branch, after the centred empty states (`53154168478`) | 4,047,601 | 4.048 MB | 3.860 MiB |
 | this branch, after the one-row find bar (`53155484609`) | 4,046,514 | 4.047 MB | 3.859 MiB |
 | this branch, after the right-aligned find bar (`53156680357`) | 4,045,466 | **4.045 MB** | **3.858 MiB** |
+| this branch, after pruning the suite to 6 tests (`53157630479`) | 4,045,466 | **4.045 MB** | **3.858 MiB** |
 | delta (last row vs `main`) | +80,648 | **+0.081 MB (+2.03 %)** | +0.077 MiB |
 
 These are the zipped CI artifacts, and the compiler is part of the number: Clang 22 builds a
@@ -112,9 +113,10 @@ The four 26.04 runs are `53146426522` (1 m 39 s, cold objects), `53146711001` (1
 `53148873149` (1 m 22 s, 43 tests passing), `53150115578` (1 m 39 s, 43 tests passing) and
 `53151337519` (1 m 24 s, 43 tests passing), `53152722877` (1 m 24 s, 43 tests passing) and
 `53153442971` (1 m 40 s, 41 tests passing), `53154168478` (2 m 6 s, 43 tests passing) and
-`53155484609` (1 m 54 s, 43 tests passing) and `53156680357` (2 m 38 s, 42 tests passing). The span
-is the Test step, which links a native test binary on every run and took 22 s, 24 s, 49 s, 30 s,
-28 s, 42 s, 24 s, 25 s, 43 s, 42 s, 17 s and 17 s on the same sources.
+`53155484609` (1 m 54 s, 43 tests passing), `53156680357` (2 m 38 s, 42 tests passing) and
+`53157630479` (1 m 11 s, 6 tests passing). The span is the Test step, which links a native test
+binary on every run and took 22 s, 24 s, 49 s, 30 s, 28 s, 42 s, 24 s, 25 s, 43 s, 42 s, 17 s, 17 s
+and **7 s** on the same sources — the 7 s is what two test modules cost instead of four.
 
 ### The Ubuntu 26.04 runner
 
@@ -191,8 +193,10 @@ compiling and linking the native test binary, and Blood says so itself:
 That has three consequences, and two of them contradict what an earlier draft of this file
 claimed:
 
-1. **Cutting tests does not cut CI time.** The editor suite was trimmed from 18 tests to 5 for
-   readability and because the rest were duplicating each other; it saved about 0 s of CI.
+1. **Cutting tests does not cut CI time; cutting modules does.** The editor suite was trimmed
+   from 18 tests to 5 for readability and it saved about 0 s: the 200 ms of execution is not the
+   step. Deleting the two test modules that only guarded the display is a different matter — four
+   modules cost 17 s, two cost 7 s, because `blood test` links one native binary per module.
 2. **Merging the four test modules into one makes it worse**, not better. Measured with cold test
    objects: four modules 19 s, one module 27 s. `blood test` links one binary per test module, and
    one big link costs more than four smaller ones. The experiment was reverted; the modules stay.
@@ -211,6 +215,9 @@ rather than something that only looks wrong:
 | `ops_tests` | stage, unstage, commit and diff against a temporary repository | the whole read-modify-write cycle, against real Git |
 | `ops_tests` | discard restores a tracked file and removes an untracked one | the one destructive button |
 | `ops_tests` | staging one hunk leaves the other in the working tree | hunk staging changes only its hunk |
+
+On run `53157630479` the whole job took **1 m 11 s** against 1 m 54 s for the 43-test tip, and the
+Test step **7 s** against 17 s: two links instead of four. The artifact did not move a byte.
 
 Everything else that was tested here — the status and diff parsers, the remote URL and symref
 parsing, the fold, the change badge, the row caps, the file list parsing, the in-file search, the
