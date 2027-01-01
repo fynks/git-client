@@ -88,6 +88,14 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
   30 pt, compact controls and list rows 26, and a row action uses `Tone.Muted` so it does not
   compete with the row's text. `draw_file_row` uses the status letter as its gutter column: an icon
   beside it said the same thing twice.
+- **Every icon has a name.** An icon-only button takes a `name` and calls `describe_label` with it;
+  the header's git verbs draw that name as 9 pt text under the glyph (`nav_btn`), because a
+  refresh arrow and a fetch arrow are not distinguishable at 14 pt. `draw_button` marks a disabled
+  tone with `describe(DISABLED, "")`, section heads report `EXPANDED`, change and tree rows report
+  `SELECTED`, a tree row names its whole path, and `notice`/the toast are polite live regions.
+  There is no tooltip API in `pkg/ui` 0.0.30, so a hover reveal is not available.
+- **A row has one action unless it is selected.** Two icon buttons on every change row cost the
+  file name its last characters at 288 pt; discard appears on the selected row only.
 - **A frame never scans the document.** In-file search runs in the update path (`refresh_find`)
   into `find_hits`; `draw_find_bar` only reads them. `find_matches` is pure and tested.
 - **The app owns the wheel, and a focused editor owns its own scroll.** `pkg/ui` does not route
