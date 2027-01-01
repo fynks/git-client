@@ -50,6 +50,16 @@ jobs:
           path: /tmp/blood-cache
           key: blood-downloads-${{ env.BLOOD_SHA256 }}-${{ env.WGPU_SHA256 }}-${{ env.BANDAGE_SHA256 }}
 
+      # Blood caches compiled objects and fetched packages under ~/.cache/blood. Restoring
+      # them makes check, test and build reuse work for unchanged modules.
+      - name: Cache the Blood build objects
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/blood
+          key: blood-build-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/**') }}
+          restore-keys: |
+            blood-build-${{ env.BLOOD_VERSION }}-
+
       - name: Install Blood
         run: |
           set -euo pipefail
@@ -67,11 +77,18 @@ jobs:
           sudo ln -sfn "$toolchain/blood" /usr/local/bin/blood
           blood --json --version | jq -er '.version' | grep -Fx "${BLOOD_VERSION}"
 
+      - name: Cache the apt packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/apt-cache
+          key: apt-noble-${{ hashFiles('.github/workflows/blood.yml') }}
+
       - name: Install the Linux window libraries
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang-19 unzip xvfb \
+          mkdir -p /tmp/apt-cache/partial
+          sudo apt-get -o Dir::Cache::Archives=/tmp/apt-cache -o APT::Sandbox::User=root install -y -qq --no-install-recommends clang-19 unzip xvfb \
             libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
             libvulkan1 mesa-vulkan-drivers
@@ -147,7 +164,7 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/gui-home
           set +e
-          timeout --signal=TERM 30 xvfb-run -a env HOME=/tmp/gui-home XDG_CONFIG_HOME=/tmp/gui-home/.config ./bin/git-client > /tmp/gui.log 2>&1
+          timeout --signal=TERM 12 xvfb-run -a env HOME=/tmp/gui-home XDG_CONFIG_HOME=/tmp/gui-home/.config ./bin/git-client > /tmp/gui.log 2>&1
           code=$?
           set -e
           cat /tmp/gui.log
