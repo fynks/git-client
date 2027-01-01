@@ -57,8 +57,12 @@ The release workflow reads the version from the tested executable. When the appl
 | `Ctrl+O`     | Open a repository            |
 | `Ctrl+R`     | Refresh                      |
 | `Ctrl+Enter` | Commit                       |
+| `Ctrl+S`     | Save the file open in the editor |
+| `Ctrl+P`     | Open a file from the repository |
+| `Ctrl+Z`     | Undo in the editor           |
+| `Ctrl+Shift+Z` | Redo in the editor         |
 | `?` or `Ctrl+/` | Keyboard shortcuts        |
-| `Esc`        | Close a dialog               |
+| `Esc`        | Close a dialog or the file picker |
 
 ## What it does
 
@@ -66,6 +70,7 @@ The release workflow reads the version from the tested executable. When the appl
 - **Filter:** type in the filter above the file lists to narrow them by path. Stage all and Unstage all are hidden while a filter is active.
 - **Commit:** write a message and commit. Amend the last commit, or undo it. Undo keeps the changes staged and puts the old message back in the box.
 - **Diff:** shows the selected file, inline or side by side. Large diffs are capped, and the window says how many rows it shows.
+- **Edit:** open the selected file, or any text file in the repository, with `Ctrl+P`. Blood's native editor fills the diff panel: typing, selection, clipboard, undo and redo all come from `pkg/ui`. `Ctrl+S` saves to the working tree; auto-save writes 700 ms after the last edit and can be switched off. The header always spells out the state: Saved, Unsaved changes, Saving, or Save failed. Files are opened only when they are regular UTF-8 files under the repository and at most 1 MiB; a symbolic link is refused. Line endings and a UTF-8 BOM are preserved, saves are atomic, and a file changed by something else is reported as a conflict instead of being overwritten. Unsaved edits are never dropped silently: switching files, closing the editor and closing the repository all ask first.
 - **Sync:** fetch, pull (fast-forward only), and push (default branch only).
 - **Branches:** list, switch, and create.
 - **Open and clone:** choose a folder with `kdialog` or `zenity`. Cancelling the dialog does nothing. The app's own folder browser opens only when neither is installed.
@@ -79,6 +84,7 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 | `main.blood`, `gui.blood` | Entry point, window, update and draw code |
 | `ops.blood`, `git.blood` | Git operations and command runner |
 | `model.blood`, `status.blood`, `diff.blood` | Data types, status parsing, diff parsing |
+| `editor.blood` | Editor document state, bounded loading, atomic saving |
 | `icons.blood`, `icons/` | Lucide icons, embedded as SVG |
 | `prefs.blood` | Stored preferences |
 | `*_tests.blood` | Tests, run by `blood test` |
@@ -101,6 +107,7 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 ## Known limitations
 
 - Linux only. macOS and Windows are not built or tested.
+- The editor is plain text: no syntax highlighting. `pkg/ui` does not route Page Up, Page Down or mouse-wheel events into its editor yet, so the editor is given a fixed height for its content inside the panel's own scroll container. IME composition works through the native shell, but the app cannot call `Scene.reconcile_document` from an app-level update, so a preedit in progress is settled by the next frame rather than remapped in place.
 - The diff view clips very long lines at the pane edge so they do not wrap into the gutter. Open the file in an editor to read a line beyond the visible width.
 - Blood is pre-alpha and changes between releases. Pin the version.
 

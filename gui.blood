@@ -41,6 +41,24 @@ pub enum GuiMsg {
     BranchPick { index: u64 }
     BranchCreate
     DoClone
+    EditorChanged { change: ui.EditorChange }
+    EditorSave
+    EditorAutosave { generation: u64, rev: u64 }
+    EditorToggleAutosave
+    EditorReload
+    EditorOverwrite
+    EditorCancelConflict
+    EditorClose
+    EditorModeEdit
+    EditorModeDiff
+    EditorOpenSelected
+    EditorOpenPicker
+    EditorPickerClose
+    EditorPickerQueryEdited { text: str }
+    EditorPickerPick { index: u64 }
+    EditorSaveAndContinue
+    EditorDiscardAndContinue
+    EditorCancelPending
     Quit
 }
 
@@ -53,6 +71,18 @@ pub enum GuiDialog {
     ConfirmDiscard
     Help
     UndoCommit
+    EditorUnsaved
+}
+
+/// The action the unsaved-changes guard is holding back, resumed once the user
+/// chooses Save or Discard. Nothing here can lose the buffer by itself.
+pub enum EditorPending {
+    None
+    OpenFile { path: str }
+    CloseEditor
+    CloseRepo
+    OpenRepo { path: str }
+    Clone
 }
 
 pub struct GuiApp {
@@ -79,6 +109,19 @@ pub struct GuiApp {
     pub clone_dest: str
     pub open_path: str
     pub discard_index: u64
+    /// The file open in the editor, if any. Its `ui.SharedDocument` is the only
+    /// editing buffer; nothing else copies the text.
+    pub editor: Option<EditorState>
+    /// Edit shows the editor in the diff panel; Diff shows the patch.
+    pub editor_mode: bool
+    /// Increments per opened document, so document identities never repeat.
+    pub editor_gen: u64
+    /// The action the unsaved-changes guard is holding back.
+    pub pending: EditorPending
+    pub picker_open: bool
+    pub picker_query: str
+    pub picker_files: Vec<str>
+    pub picker_matches: Vec<str>
 }
 
 pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -109,6 +152,14 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         clone_dest: "",
         open_path: "",
         discard_index: 0,
+        editor: .None,
+        editor_mode: false,
+        editor_gen: 0,
+        pending: .None,
+        picker_open: false,
+        picker_query: "",
+        picker_files: [],
+        picker_matches: [],
     }
     if app.status.open { load_gui_diff_boot(app) } else { app }
 }
@@ -140,6 +191,348 @@ fn reload_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process 
         app.diff = blank_diff()
         app.diff_rows.clear()
     }
+}
+
+
+fn ask_editor_guard(mut app: GuiApp, pending: EditorPending) {
+    app.pending = pending
+    app.dialog = .EditorUnsaved
+}
+
+/// Drops the document. Only the guard and a successful repository change call
+/// this: `ui.SharedDocument` owns the text, so nothing else keeps a copy.
+fn close_editor(mut app: GuiApp) {
+    app.editor = .None
+    app.editor_mode = false
+    app.picker_open = false
+}
+
+fn close_repo_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    app.status = close_repo(mut app.state)
+    app.selected = 0
+    app.diff = blank_diff()
+    app.diff_rows.clear()
+    close_editor(mut app)
+    gui_note(mut app, false, "Repository closed.")
+}
+
+fn open_repo_now(mut app: GuiApp, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match try open_repo(mut app.state, path) {
+        .Ok(st) => {
+            app.status = st
+            app.dialog = .None
+            app.selected = 0
+            close_editor(mut app)
+            load_gui_diff(mut app)
+            gui_note(mut app, false, "Repository opened.")
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+fn clone_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match try clone_repo(mut app.state, app.clone_url, app.clone_dest) {
+        .Ok(st) => {
+            app.status = st
+            app.dialog = .None
+            app.selected = 0
+            close_editor(mut app)
+            load_gui_diff(mut app)
+            gui_note(mut app, false, "Repository cloned.")
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+/// Loads `path` from the working tree into a fresh document identity. The
+/// repository is re-checked here, so the picker cannot hand us a stray path.
+fn open_editor_path(mut app: GuiApp, path: str) needs { std.sys.Fs } {
+    if !app.status.open {
+        gui_note(mut app, true, "Open a repository first.")
+        return
+    }
+    app.editor_gen += 1u64
+    match try open_editor_file(app.status.repo_path, path, app.editor_gen) {
+        .Ok(ed) => {
+            app.editor = .Some(ed)
+            app.editor_mode = true
+            app.picker_open = false
+            gui_note(mut app, false, "Editing $path")
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+/// Opens `path` unless another document with unsaved edits would be replaced.
+fn request_editor_open(mut app: GuiApp, path: str) needs { std.sys.Fs } {
+    if !app.status.open {
+        gui_note(mut app, true, "Open a repository first.")
+        return
+    }
+    if !rel_path_ok(path) {
+        gui_note(mut app, true, "That path is not a file inside this repository.")
+        return
+    }
+    let same = match app.editor {
+        .Some(ed) => ed.path == path,
+        .None => false,
+    }
+    if same {
+        app.editor_mode = true
+        return
+    }
+    if editor_dirty(app.editor) {
+        ask_editor_guard(mut app, .OpenFile { path: path })
+        return
+    }
+    open_editor_path(mut app, path)
+}
+
+fn enter_edit_mode(mut app: GuiApp) needs { std.sys.Fs } {
+    if app.editor is .Some(_) {
+        app.editor_mode = true
+        return
+    }
+    if app.selected >= app.status.files.len() {
+        gui_note(mut app, true, "Select a file to edit, or open one with Ctrl+P.")
+        return
+    }
+    let path = app.status.files[app.selected].path.clone()
+    request_editor_open(mut app, path)
+}
+
+fn open_selected_in_editor(mut app: GuiApp) needs { std.sys.Fs } {
+    if app.selected >= app.status.files.len() {
+        gui_note(mut app, true, "Select a file first.")
+        return
+    }
+    let path = app.status.files[app.selected].path.clone()
+    request_editor_open(mut app, path)
+}
+
+fn open_file_picker(mut app: GuiApp) needs { std.sys.Fs } {
+    if !app.status.open {
+        gui_note(mut app, true, "Open a repository first.")
+        return
+    }
+    app.picker_open = true
+    app.picker_query = ""
+    app.picker_files = list_repo_files(app.status.repo_path, PICKER_FILE_LIMIT)
+    app.picker_matches = filter_repo_files(app.picker_files.clone(), app.picker_query, PICKER_ROW_LIMIT)
+}
+
+fn pick_editor_file(mut app: GuiApp, index: u64) needs { std.sys.Fs } {
+    if index >= app.picker_matches.len() { return }
+    let path = app.picker_matches[index].clone()
+    app.picker_open = false
+    request_editor_open(mut app, path)
+}
+
+/// Explicit save: durable, and the only path that reports a failed write.
+fn save_open_editor(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let repo = app.status.repo_path.clone()
+    match app.editor.take() {
+        .Some(ed) => {
+            if repo.len() == 0 {
+                app.editor = .Some(ed)
+                gui_note(mut app, true, "Open a repository before saving.")
+                return
+            }
+            let path = ed.path.clone()
+            let outcome = save_editor_document(mut ed, repo, .Manual)
+            let note = ed.error.clone()
+            app.editor = .Some(ed)
+            match outcome {
+                .Saved => {
+                    // Refresh Git state and the diff without touching the buffer.
+                    reload_gui(mut app)
+                    gui_note(mut app, false, "Saved $path")
+                },
+                .Failed => gui_note(mut app, true, note),
+                .Skipped | .Conflict => {},
+            }
+        },
+        .None => {},
+    }
+}
+
+/// Debounced auto-save. A message whose document generation or revision is no
+/// longer current is ignored, so an old timer can never overwrite newer text.
+fn autosave_open_editor(mut app: GuiApp, generation: u64, rev: u64, mut cmds: ui.Cmds<GuiMsg>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let repo = app.status.repo_path.clone()
+    match app.editor.take() {
+        .Some(ed) => {
+            ed.autosave_due = 0u64
+            if repo.len() > 0 && autosave_eligible(ed, generation, rev) {
+                match save_editor_document(mut ed, repo, .Auto) {
+                    .Saved => {
+                        app.editor = .Some(ed)
+                        reload_gui(mut app)
+                    },
+                    .Failed => {
+                        let note = ed.error.clone()
+                        app.editor = .Some(ed)
+                        gui_note(mut app, true, note)
+                    },
+                    .Skipped | .Conflict => app.editor = .Some(ed),
+                }
+            } else if ed.generation == generation && ed.dirty && ed.autosave && ed.conflict is .None {
+                // Typing continued: reschedule the trailing edge for the live revision.
+                let due = ed.doc.rev()
+                ed.autosave_due = due
+                app.editor = .Some(ed)
+                cmds.after(std.time.millis(AUTOSAVE_DELAY_MS), .EditorAutosave { generation: generation, rev: due })
+            } else {
+                app.editor = .Some(ed)
+            }
+        },
+        .None => {},
+    }
+}
+
+fn toggle_editor_autosave(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) {
+    match app.editor.take() {
+        .Some(ed) => {
+            ed.autosave = !ed.autosave
+            if ed.autosave && ed.dirty && ed.conflict is .None && ed.autosave_due == 0u64 {
+                let due = ed.doc.rev()
+                let generation = ed.generation
+                ed.autosave_due = due
+                app.editor = .Some(ed)
+                cmds.after(std.time.millis(AUTOSAVE_DELAY_MS), .EditorAutosave { generation: generation, rev: due })
+                return
+            }
+            let on = ed.autosave
+            app.editor = .Some(ed)
+            gui_note(mut app, false, if on { "Auto-save on." } else { "Auto-save off." })
+        },
+        .None => {},
+    }
+}
+
+fn reload_open_editor(mut app: GuiApp) needs { std.sys.Fs } {
+    let path = match app.editor {
+        .Some(ed) => ed.path.clone(),
+        .None => "",
+    }
+    if path.len() == 0 {
+        gui_note(mut app, true, "No file is open.")
+        return
+    }
+    // Re-reads the working-tree file into a new document; unsaved edits go away.
+    open_editor_path(mut app, path)
+}
+
+fn overwrite_open_editor(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let repo = app.status.repo_path.clone()
+    match app.editor.take() {
+        .Some(ed) => {
+            if repo.len() == 0 {
+                app.editor = .Some(ed)
+                gui_note(mut app, true, "Open a repository before saving.")
+                return
+            }
+            let path = ed.path.clone()
+            let outcome = overwrite_editor_document(mut ed, repo)
+            let note = ed.error.clone()
+            app.editor = .Some(ed)
+            match outcome {
+                .Saved => {
+                    reload_gui(mut app)
+                    gui_note(mut app, false, "Saved $path over the external change")
+                },
+                .Failed => gui_note(mut app, true, note),
+                .Skipped | .Conflict => {},
+            }
+        },
+        .None => {},
+    }
+}
+
+fn cancel_editor_conflict(mut app: GuiApp) {
+    match app.editor.take() {
+        .Some(ed) => {
+            ed.conflict = .None
+            ed.error = ""
+            ed.save_state = if ed.dirty { .Unsaved } else { .Saved }
+            app.editor = .Some(ed)
+        },
+        .None => {},
+    }
+}
+
+/// Re-checks the open file against the disk after a refresh or branch switch.
+/// The buffer is kept; only the conflict state changes.
+fn check_editor_external(mut app: GuiApp) needs { std.sys.Fs } {
+    match app.editor.take() {
+        .Some(ed) => {
+            if ed.dirty {
+                let conflict = external_state(ed)
+                if !(conflict is .None) {
+                    ed.conflict = conflict
+                    ed.error = if conflict is .ExternalDelete {
+                        "The file was removed outside Git Client. Reload, overwrite or cancel."
+                    } else {
+                        "The file changed outside Git Client. Reload, overwrite or cancel."
+                    }
+                }
+            }
+            app.editor = .Some(ed)
+        },
+        .None => {},
+    }
+}
+
+/// Save the buffer, then run the action the guard was holding back. A failed or
+/// conflicting save keeps the guard open so nothing is lost.
+fn save_then_continue(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let repo = app.status.repo_path.clone()
+    if repo.len() == 0 {
+        app.dialog = .None
+        resume_editor_pending(mut app)
+        return
+    }
+    match app.editor.take() {
+        .Some(ed) => {
+            let outcome = save_editor_document(mut ed, repo, .Manual)
+            let note = ed.error.clone()
+            app.editor = .Some(ed)
+            match outcome {
+                .Saved | .Skipped => {
+                    reload_gui(mut app)
+                    app.dialog = .None
+                    resume_editor_pending(mut app)
+                },
+                .Conflict | .Failed => gui_note(mut app, true, note),
+            }
+        },
+        .None => {
+            app.dialog = .None
+            resume_editor_pending(mut app)
+        },
+    }
+}
+
+fn resume_editor_pending(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let pending = app.pending.clone()
+    app.pending = .None
+    match pending {
+        .None => {},
+        .OpenFile { path } => open_editor_path(mut app, path),
+        .CloseEditor => close_editor(mut app),
+        .CloseRepo => close_repo_now(mut app),
+        .OpenRepo { path } => open_repo_now(mut app, path),
+        .Clone => clone_now(mut app),
+    }
+}
+
+fn editor_guard_message(app: GuiApp) -> str {
+    let path = match app.editor {
+        .Some(ed) => ed.path.clone(),
+        .None => "",
+    }
+    if path.len() == 0 { "Save the open file before continuing?" } else { "Save changes to $path before continuing?" }
 }
 
 /// Whether a file path passes the sidebar filter: case-insensitive, any part of
@@ -184,8 +577,70 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
     // Any new action clears the last notice, so a message never stays on screen.
     app.toast = ""
     match move msg {
+        .EditorChanged { change } => {
+            match app.editor.take() {
+                .Some(ed) => {
+                    let before = ed.doc.rev()
+                    let _delta = ed.doc.apply_change(change)
+                    if ed.doc.rev() != before {
+                        ed.dirty = true
+                        ed.save_state = .Unsaved
+                        ed.error = ""
+                        // One in-flight timer, always for the newest revision.
+                        if ed.autosave && ed.autosave_due == 0u64 && ed.conflict is .None {
+                            let due = ed.doc.rev()
+                            let generation = ed.generation
+                            ed.autosave_due = due
+                            app.editor = .Some(ed)
+                            cmds.after(std.time.millis(AUTOSAVE_DELAY_MS), .EditorAutosave { generation: generation, rev: due })
+                        } else {
+                            app.editor = .Some(ed)
+                        }
+                    } else {
+                        app.editor = .Some(ed)
+                    }
+                },
+                .None => {},
+            }
+        },
+        .EditorSave => save_open_editor(mut app),
+        .EditorAutosave { generation, rev } => autosave_open_editor(mut app, generation, rev, mut cmds),
+        .EditorToggleAutosave => toggle_editor_autosave(mut app, mut cmds),
+        .EditorReload => reload_open_editor(mut app),
+        .EditorOverwrite => overwrite_open_editor(mut app),
+        .EditorCancelConflict => cancel_editor_conflict(mut app),
+        .EditorClose => {
+            if editor_dirty(app.editor) {
+                ask_editor_guard(mut app, .CloseEditor)
+            } else {
+                close_editor(mut app)
+            }
+        },
+        .EditorModeEdit => enter_edit_mode(mut app),
+        .EditorModeDiff => app.editor_mode = false,
+        .EditorOpenSelected => open_selected_in_editor(mut app),
+        .EditorOpenPicker => open_file_picker(mut app),
+        .EditorPickerClose => app.picker_open = false,
+        .EditorPickerQueryEdited { text } => {
+            app.picker_query = text
+            app.picker_matches = filter_repo_files(app.picker_files.clone(), app.picker_query, PICKER_ROW_LIMIT)
+        },
+        .EditorPickerPick { index } => pick_editor_file(mut app, index),
+        .EditorSaveAndContinue => save_then_continue(mut app),
+        .EditorDiscardAndContinue => {
+            app.dialog = .None
+            resume_editor_pending(mut app)
+        },
+        .EditorCancelPending => {
+            app.pending = .None
+            app.dialog = .None
+        },
         .Quit => cmds.quit(),
-        .Refresh => reload_gui(mut app),
+        .Refresh => {
+            reload_gui(mut app)
+            // The buffer survives a refresh, so this checks the file instead of asking.
+            check_editor_external(mut app)
+        },
         .SetDiffMode { side } => app.side_by_side = side,
         .ToggleStaged => app.staged_open = !app.staged_open,
         .ToggleChanges => app.changes_open = !app.changes_open,
@@ -196,16 +651,21 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             if app.status.open { app.branches = list_branches(app.status.repo_path) }
         },
         .CloseDialog => {
-            // Esc closes a dialog first. With no dialog open, it clears the file filter.
+            // Esc closes the picker, then a dialog, then the file filter.
+            if app.picker_open {
+                app.picker_open = false
+                return
+            }
+            if app.dialog is .EditorUnsaved { app.pending = .None }
             if app.dialog is .None && app.file_query.len() > 0 { app.file_query = "" }
             app.dialog = .None
         },
         .CloseRepo => {
-            app.status = close_repo(mut app.state)
-            app.selected = 0
-            app.diff = blank_diff()
-            app.diff_rows.clear()
-            gui_note(mut app, false, "Repository closed.")
+            if editor_dirty(app.editor) {
+                ask_editor_guard(mut app, .CloseRepo)
+            } else {
+                close_repo_now(mut app)
+            }
         },
         .CommitEdited { text } => app.commit = text,
         .FileQueryEdited { text } => app.file_query = text,
@@ -219,14 +679,10 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             match native_folder(start) {
                 .Some(picked) => {
                     if picked.len() > 0 {
-                        match try open_repo(mut app.state, picked) {
-                            .Ok(st) => {
-                                app.status = st
-                                app.selected = 0
-                                load_gui_diff(mut app)
-                                gui_note(mut app, false, "Repository opened.")
-                            },
-                            .Err(e) => gui_note(mut app, true, e.message),
+                        if editor_dirty(app.editor) {
+                            ask_editor_guard(mut app, .OpenRepo { path: picked })
+                        } else {
+                            open_repo_now(mut app, picked)
                         }
                     }
                 },
@@ -255,15 +711,11 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .FolderSelect => {
             let typed = app.open_path.trim().clone()
             let chosen = if typed.len() == 0 { app.folder_path.clone() } else { typed }
-            match try open_repo(mut app.state, chosen) {
-                .Ok(st) => {
-                    app.status = st
-                    app.dialog = .None
-                    app.selected = 0
-                    load_gui_diff(mut app)
-                    gui_note(mut app, false, "Repository opened.")
-                },
-                .Err(e) => gui_note(mut app, true, e.message),
+            if editor_dirty(app.editor) {
+                app.dialog = .None
+                ask_editor_guard(mut app, .OpenRepo { path: chosen })
+            } else {
+                open_repo_now(mut app, chosen)
             }
         },
         .Select { index } => {
@@ -360,7 +812,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .BranchPick { index } => {
             if index < app.branches.len() {
                 match try switch_branch(app.status.repo_path, app.branches[index].name) {
-                    .Ok(_) => { app.dialog = .None; reload_gui(mut app); gui_note(mut app, false, "Switched branch.") },
+                    .Ok(_) => { app.dialog = .None; reload_gui(mut app); check_editor_external(mut app); gui_note(mut app, false, "Switched branch.") },
                     .Err(e) => gui_note(mut app, true, e.message),
                 }
             }
@@ -372,15 +824,11 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             }
         },
         .DoClone => {
-            match try clone_repo(mut app.state, app.clone_url, app.clone_dest) {
-                .Ok(st) => {
-                    app.status = st
-                    app.dialog = .None
-                    app.selected = 0
-                    load_gui_diff(mut app)
-                    gui_note(mut app, false, "Repository cloned.")
-                },
-                .Err(e) => gui_note(mut app, true, e.message),
+            if editor_dirty(app.editor) {
+                app.dialog = .None
+                ask_editor_guard(mut app, .Clone)
+            } else {
+                clone_now(mut app)
             }
         },
     }
@@ -928,19 +1376,29 @@ fn draw_diff_rows(app: GuiApp, mut v: ui.View<GuiMsg>) {
 fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let panel = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), pad: pad_all(SPACE_4), ..ui.Style.plain() })
     v.col("diff", ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, style: panel }) { mut v =>
+        if app.status.open && app.editor_mode && app.editor is .Some(_) {
+            draw_editor_panel(app, mut v)
+            return
+        }
         if !app.status.open {
             v.label_styled("Open a repository to review changes.", text_style(mut v, color_muted()))
             return
         }
         if app.status.files.len() == 0 {
-            v.row("clean", ui.Box { w: .Hug, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
+            v.row("clean", ui.Box { w: .Fill, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
                 lucide_icon(mut v, "clean-ic", "circle-check", ICON_MARK, color_ok())
                 v.label_styled("Working tree is clean.", text_style(mut v, color_muted()))
+                spacer(mut v, "clean-gap")
+                button(mut v, "clean-open", "folder-open", "Open file", .Secondary, .EditorOpenPicker)
             }
             return
         }
         if app.selected >= app.status.files.len() {
-            v.label_styled("Select a file to see its diff.", text_style(mut v, color_muted()))
+            v.row("diff-noselect", ui.Box { w: .Fill, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
+                v.label_styled("Select a file to see its diff.", text_style(mut v, color_muted()))
+                spacer(mut v, "noselect-gap")
+                button(mut v, "noselect-open", "folder-open", "Open file", .Secondary, .EditorOpenPicker)
+            }
             return
         }
         let file = app.status.files[app.selected].clone()
@@ -950,6 +1408,11 @@ fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.label_styled(name, single_line_title_style(mut v, color_text()))
             if folder != "." {
                 v.label_styled(folder, single_line_style(mut v, color_muted()))
+            }
+            spacer(mut v, "title-gap")
+            button(mut v, "diff-open-file", "folder-open", "Open file", .Ghost, .EditorOpenPicker)
+            if editable_rel_path(file.path) {
+                button(mut v, "diff-edit-file", "pencil", "Edit", .Secondary, .EditorOpenSelected)
             }
         }
         v.row("diff-meta", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
@@ -977,6 +1440,99 @@ fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
+/// The editor's text area: the same surface, edge and radius as a field, in the
+/// monospace face, with no trimming so a caret can sit at the end of a line.
+fn editor_style(mut v: ui.View<GuiMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(color_canvas()),
+        color: .Some(color_text()),
+        font: ui.Font { face: ui.FACE_MONO, explicit_face: true },
+        radius: RADIUS,
+        border_w: 1.0,
+        border: .Some(color_border()),
+        pad: pad_xy(SPACE_3, SPACE_2),
+        ..ui.Style.plain()
+    })
+}
+
+fn save_state_color(state: SaveState) -> ui.Color {
+    match state {
+        .Saved => color_ok(),
+        .Unsaved => color_warn(),
+        .Saving => color_muted(),
+        .Failed => color_bad(),
+    }
+}
+
+/// The editor header: name and repository path on the left, the save controls
+/// and a spelled-out save state on the right. Never an icon on its own.
+fn draw_editor_header(ed: EditorState, mut v: ui.View<GuiMsg>) {
+    v.row("ed-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: CTRL_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+        v.label_styled(basename(ed.path), single_line_title_style(mut v, color_text()))
+        v.label_styled(dirname(ed.path), single_line_style(mut v, color_muted()))
+        spacer(mut v, "ed-head-gap")
+        v.label_styled(save_state_label(ed.save_state), text_style(mut v, save_state_color(ed.save_state)))
+        if ed.dirty {
+            button(mut v, "ed-save", "arrow-down-to-line", "Save", .Primary, .EditorSave)
+        } else {
+            disabled_btn(mut v, "ed-save", "arrow-down-to-line", "Save", .Hug)
+        }
+        let auto_label = if ed.autosave { "Auto-save on" } else { "Auto-save off" }
+        if ed.autosave {
+            button(mut v, "ed-auto", "", auto_label, .Secondary, .EditorToggleAutosave)
+        } else {
+            button(mut v, "ed-auto", "", auto_label, .Ghost, .EditorToggleAutosave)
+        }
+        button(mut v, "ed-reload", "refresh-cw", "Reload", .Ghost, .EditorReload)
+        button(mut v, "ed-diff", "columns-2", "Diff", .Ghost, .EditorModeDiff)
+        icon_btn(mut v, "ed-close", "x", .Ghost, .EditorClose)
+    }
+}
+
+/// Edit mode: the document fills the diff panel, inside the panel's own scroll
+/// container. `pkg/ui` does not yet route wheel events into the editor, so the
+/// editor is given a fixed height for its content and the container scrolls.
+fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let panel = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), pad: pad_all(SPACE_4), ..ui.Style.plain() })
+    v.col("editor-panel", ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, style: panel }) { mut v =>
+        match app.editor {
+            .Some(ed) => {
+                draw_editor_header(ed, mut v)
+                if !(ed.conflict is .None) {
+                    notice(mut v, "ed-conflict", ed.error, color_warn(), color_warn_tint())
+                    v.row("ed-conflict-actions", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+                        button(mut v, "ed-conflict-reload", "refresh-cw", "Reload from disk", .Secondary, .EditorReload)
+                        button(mut v, "ed-conflict-write", "arrow-up-from-line", "Overwrite", .Warn, .EditorOverwrite)
+                        button(mut v, "ed-conflict-cancel", "", "Cancel", .Ghost, .EditorCancelConflict)
+                    }
+                } else if ed.error.len() > 0 {
+                    notice(mut v, "ed-error", ed.error, color_bad(), color_del_tint())
+                }
+                let lines = ed.doc.line_count()
+                let bytes = ed.doc.len()
+                let st = editor_style(mut v)
+                let spec = ui.EditorSpec {
+                    w: .Fill,
+                    h: ui.Sizing.Fixed { pt: editor_body_height(lines, bytes) },
+                    font: .None,
+                    style: st,
+                }
+                v.scroll("ed-body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.editor("ed-text", basename(ed.path), ed.doc, ed.pane, spec) { move change => GuiMsg.EditorChanged { change: move change } }
+                }
+            },
+            .None => {
+                v.row("ed-empty", ui.Box { w: .Fill, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
+                    lucide_icon(mut v, "ed-empty-ic", "file", ICON_MARK, color_muted())
+                    v.label_styled("No file is open in the editor.", text_style(mut v, color_muted()))
+                    spacer(mut v, "ed-empty-gap")
+                    button(mut v, "ed-empty-open", "folder-open", "Open file", .Secondary, .EditorOpenPicker)
+                }
+            },
+        }
+    }
+}
+
 pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let root = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), ..ui.Style.plain() })
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
@@ -984,6 +1540,8 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.key(.Char { ch: 'r' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Refresh)
         v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .OpenRepo)
         v.key(.Enter, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Commit)
+        v.key(.Char { ch: 's' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorSave)
+        v.key(.Char { ch: 'p' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorOpenPicker)
         // Shift+/ types '?', so bind the character; Ctrl+/ is cmd on Linux.
         v.key(.Char { ch: '?' }, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .Help)
         v.key(.Char { ch: '?' }, ui.Mods { cmd: false, shift: true, opt: false, ctrl: false }, .Help)
@@ -1091,6 +1649,9 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 v.label("Ctrl+R   Refresh")
                 v.label("Ctrl+O   Open repository")
                 v.label("Ctrl+Enter   Commit")
+                v.label("Ctrl+S   Save the open file")
+                v.label("Ctrl+P   Open a file from this repository")
+                v.label("Ctrl+Z / Ctrl+Shift+Z   Undo / redo in the editor")
                 v.label("? or Ctrl+/   Keyboard shortcuts")
                 v.label("Esc   Close a dialog")
                 v.row("help-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
@@ -1159,6 +1720,32 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 v.field("new-branch", "New branch", app.branch_name, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.BranchEdited { text: text } })
                 v.row("branch-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
                     button(mut v, "br-create", "plus", "Create branch", .Primary, .BranchCreate)
+                }
+            }
+        }
+        if app.picker_open {
+            ui.kit.dialog(mut v, "picker", true, "Open a file", ui.tokens.Theme.Dark, .EditorPickerClose) { mut v =>
+                v.field("picker-query", "Filter by path", app.picker_query, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.EditorPickerQueryEdited { text: text } })
+                v.scroll("picker-list", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 260.0 } }) { mut v =>
+                    if app.picker_matches.len() == 0 {
+                        empty_row(mut v, "picker-empty", "No matching files")
+                    }
+                    for i in 0..app.picker_matches.len() {
+                        list_btn(mut v, "pick-$i", "file", app.picker_matches[i], .EditorPickerPick { index: i })
+                    }
+                }
+                v.row("picker-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                    button(mut v, "picker-cancel", "", "Cancel", .Secondary, .EditorPickerClose)
+                }
+            }
+        }
+        if app.dialog is .EditorUnsaved {
+            ui.kit.dialog(mut v, "unsaved", true, "Unsaved changes", ui.tokens.Theme.Dark, .EditorCancelPending) { mut v =>
+                v.label(editor_guard_message(app))
+                v.row("unsaved-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                    button(mut v, "unsaved-cancel", "", "Cancel", .Secondary, .EditorCancelPending)
+                    button(mut v, "unsaved-discard", "trash-2", "Discard", .Danger, .EditorDiscardAndContinue)
+                    button(mut v, "unsaved-save", "arrow-down-to-line", "Save", .Primary, .EditorSaveAndContinue)
                 }
             }
         }
