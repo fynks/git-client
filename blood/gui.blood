@@ -216,7 +216,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .OpenPathEdited { text } => app.open_path = text,
         .OpenRepo => {
             let start = if app.status.repo_path.len() > 0 { app.status.repo_path.clone() } else { app.status.home.clone() }
-            match native_folder(start.clone()) {
+            match native_folder(start) {
                 .Some(picked) => {
                     if picked.len() > 0 {
                         match try open_repo(mut app.state, picked) {
@@ -482,10 +482,6 @@ fn welcome_style(mut v: ui.View<GuiMsg>) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), pad: pad_all(SPACE_6), ..ui.Style.plain() })
 }
 
-fn banner_style(mut v: ui.View<GuiMsg>) -> ui.StyleId {
-    v.style(ui.Style { bg: .Some(color_warn_tint()), pad: pad_xy(SPACE_4, SPACE_2), ..ui.Style.plain() })
-}
-
 fn kind_color(kind: ChangeKind) -> ui.Color {
     match kind {
         .Added | .Copied | .Untracked => color_ok(),
@@ -509,7 +505,7 @@ fn field_style(mut v: ui.View<GuiMsg>) -> ui.StyleId {
     })
 }
 
-/// Button tone. Ghost is the default; the others are used sparingly.
+/// Button tone. Ghost is the default. Disabled is muted and takes no clicks.
 @derive(Copy, Eq)
 pub enum Tone {
     Ghost
@@ -517,6 +513,28 @@ pub enum Tone {
     Primary
     Warn
     Danger
+    Disabled
+}
+
+/// Height: Control is 32 px (toolbars, dialogs, commit). Compact is 28 px (row and section actions).
+@derive(Copy, Eq)
+pub enum Size {
+    Control
+    Compact
+}
+
+/// Width: hug the label, or fill the row.
+@derive(Copy, Eq)
+pub enum Fit {
+    Hug
+    Fill
+}
+
+/// Where the label sits: centred in the button, or at its start (list rows).
+@derive(Copy, Eq)
+pub enum Place {
+    Center
+    Start
 }
 
 fn tone_ink(tone: Tone) -> ui.Color {
@@ -526,13 +544,13 @@ fn tone_ink(tone: Tone) -> ui.Color {
         .Primary => color_canvas(),
         .Warn => color_canvas(),
         .Danger => color_bad(),
+        .Disabled => color_muted(),
     }
 }
 
 /// The look of one button tone. Every button in the app is built from this.
-fn button_style(mut v: ui.View<GuiMsg>, tone: Tone, icon_only: bool, enabled: bool) -> ui.StyleId {
-    let pad = if icon_only { pad_xy(0.0, 0.0) } else { pad_xy(SPACE_3, 0.0) }
-    if !enabled {
+fn button_style(mut v: ui.View<GuiMsg>, tone: Tone, pad: ui.Insets) -> ui.StyleId {
+    if tone is .Disabled {
         return v.style(ui.Style { color: .Some(color_muted()), radius: RADIUS, pad: pad, ..ui.Style.plain() })
     }
     let bg: Option<ui.Color> = match tone {
@@ -541,6 +559,7 @@ fn button_style(mut v: ui.View<GuiMsg>, tone: Tone, icon_only: bool, enabled: bo
         .Primary => .Some(color_accent()),
         .Warn => .Some(color_warn()),
         .Danger => .None,
+        .Disabled => .None,
     }
     let hover: ui.Color = match tone {
         .Ghost => color_hover(),
@@ -548,6 +567,7 @@ fn button_style(mut v: ui.View<GuiMsg>, tone: Tone, icon_only: bool, enabled: bo
         .Primary => color_accent_hover(),
         .Warn => color_warn_hover(),
         .Danger => color_del_tint(),
+        .Disabled => color_hover(),
     }
     let pressed: ui.Color = match tone {
         .Ghost => color_elevated(),
@@ -555,6 +575,7 @@ fn button_style(mut v: ui.View<GuiMsg>, tone: Tone, icon_only: bool, enabled: bo
         .Primary => color_accent_hover(),
         .Warn => color_warn_hover(),
         .Danger => color_del_tint(),
+        .Disabled => color_hover(),
     }
     let edge: Option<ui.Color> = if tone is .Secondary { .Some(color_border()) } else { .None }
     let border_w: f32 = if tone is .Secondary { 1.0 } else { 0.0 }
@@ -572,14 +593,15 @@ fn button_style(mut v: ui.View<GuiMsg>, tone: Tone, icon_only: bool, enabled: bo
 }
 
 /// The one button. Every button in the app is drawn here, so sizes, radius and icon gap match.
-/// `compact` gives 28 px (row and section actions). `start` left-aligns the label (list rows).
-fn draw_button(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, tone: Tone, compact: bool, wide: bool, enabled: bool, start: bool) {
+/// An empty label makes an icon-only square button.
+fn draw_button(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, tone: Tone, size: Size, fit: Fit, place: Place) {
     let icon_only = label.len() == 0
-    let h = if compact { COMPACT_H } else { CTRL_H }
-    let width = if icon_only { ui.Sizing.Fixed { pt: h } } else if wide { ui.Sizing.Fill } else { ui.Sizing.Hug }
-    let ink = if enabled { tone_ink(tone) } else { color_muted() }
-    let st = button_style(mut v, tone, icon_only, enabled)
-    let justify = if start { ui.Justify.Start } else { ui.Justify.Center }
+    let h = if size is .Compact { COMPACT_H } else { CTRL_H }
+    let width = if icon_only { ui.Sizing.Fixed { pt: h } } else if fit is .Fill { ui.Sizing.Fill } else { ui.Sizing.Hug }
+    let pad = if icon_only { pad_xy(0.0, 0.0) } else { pad_xy(SPACE_3, 0.0) }
+    let ink = tone_ink(tone)
+    let st = button_style(mut v, tone, pad)
+    let justify = if place is .Start { ui.Justify.Start } else { ui.Justify.Center }
     v.row(key, ui.Box { w: width, h: ui.Sizing.Fixed { pt: h }, gap: GAP_ICON, align: ui.Align.Center, justify: justify, style: st }) { mut v =>
         if icon.len() > 0 { lucide_icon(mut v, "i-$key", icon, ICON_BTN, ink) }
         if !icon_only { v.label_styled(label, text_style(mut v, ink)) }
@@ -588,37 +610,37 @@ fn draw_button(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, tone: To
 
 /// A 32 px button that hugs its label. Used in headers, dialogs and welcome.
 fn button(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, tone: Tone, move msg: GuiMsg) {
-    draw_button(mut v, key, icon, label, tone, false, false, true, false)
+    draw_button(mut v, key, icon, label, tone, .Control, .Hug, .Center)
     v.on_click(move msg)
 }
 
 /// A 32 px button that fills its row (Commit).
 fn button_wide(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, tone: Tone, move msg: GuiMsg) {
-    draw_button(mut v, key, icon, label, tone, false, true, true, false)
+    draw_button(mut v, key, icon, label, tone, .Control, .Fill, .Center)
     v.on_click(move msg)
 }
 
-/// A 28 px text action for section headers and list rows (Stage all, Unstage all).
+/// A 28 px text action for section headers (Stage all, Unstage all).
 fn action_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, tone: Tone, move msg: GuiMsg) {
-    draw_button(mut v, key, icon, label, tone, true, false, true, false)
+    draw_button(mut v, key, icon, label, tone, .Compact, .Hug, .Center)
     v.on_click(move msg)
 }
 
 /// A 28 px square icon button for row actions (stage, unstage, discard, clear).
 fn icon_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, tone: Tone, move msg: GuiMsg) {
-    draw_button(mut v, key, icon, "", tone, true, false, true, false)
+    draw_button(mut v, key, icon, "", tone, .Compact, .Hug, .Center)
     v.on_click(move msg)
 }
 
 /// A full-width list row that acts like a button (folders, branches).
 fn list_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, move msg: GuiMsg) {
-    draw_button(mut v, key, icon, label, .Ghost, false, true, true, true)
+    draw_button(mut v, key, icon, label, .Ghost, .Control, .Fill, .Start)
     v.on_click(move msg)
 }
 
 /// A button that is unavailable right now. It is muted and ignores clicks.
-fn disabled_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, wide: bool) {
-    draw_button(mut v, key, icon, label, .Ghost, false, wide, false, false)
+fn disabled_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, fit: Fit) {
+    draw_button(mut v, key, icon, label, .Disabled, .Control, fit, .Center)
 }
 
 /// A count in a small pill, e.g. "Changes 3".
@@ -779,7 +801,7 @@ fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
             if app.amend || app.status.staged_count > 0 {
                 button_wide(mut v, "commit", "check", label, .Primary, .Commit)
             } else {
-                disabled_btn(mut v, "commit", "check", label, true)
+                disabled_btn(mut v, "commit", "check", label, .Fill)
             }
             if app.amend {
                 button(mut v, "amend", "pencil", "Amend", .Warn, .ToggleAmend)
