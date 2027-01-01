@@ -13,6 +13,12 @@ test "a Lucide branch icon strokes its circles and stem" {
     assert c.len() >= 4
 }
 
+test "a Lucide search icon strokes its circle and handle" {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 16.0, 16.0), 0)
+    paint_lucide(mut c, "search", 16.0, ui.Color.srgb(252, 252, 252, 1.0))
+    assert c.len() >= 2
+}
+
 test "an unknown icon draws nothing" {
     let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 16.0, 16.0), 0)
     paint_lucide(mut c, "not-an-icon", 16.0, ui.Color.srgb(252, 252, 252, 1.0))

@@ -24,7 +24,7 @@ Git is the source of truth. Run `git` and show its results. Do not reimplement r
 | Path | Contents |
 | --- | --- |
 | `main.blood` | Entry point. Opens the window. |
-| `gui.blood` | Window state, messages (`GuiMsg`), update (`gui_update`), drawing (`gui_draw`), buttons, sidebar and its file tree, diff panel and its hunk buttons, editor panel, dialogs. |
+| `gui.blood` | Window state, messages (`GuiMsg`), update (`gui_update`), drawing (`gui_draw`), buttons, the activity bar and its two sidebar tabs, diff panel and its hunk buttons, editor panel and its find bar, dialogs. |
 | `ops.blood` | Git operations (`stage_file`, `apply_index_patch`, `list_git_files`, `commit_message`, `undo_last_commit`, `push_branch`, and others). |
 | `git.blood` | Runs Git. Byte-safe arguments, timeouts, output caps. |
 | `model.blood` | Types: `FileChange`, `RepoStatus`, `DiffRow`, `BranchInfo`. |
@@ -75,9 +75,14 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
   Two `Fill` siblings in a column split the free height, so an open dialog used to halve the
   panes and push the status bar up the window mid-layout. `gui_draw` is a stack:
   `draw_workbench` (the column) plus `draw_dialogs` (the overlays, same box, drawn on top).
-- **One `Fill` per column, and it is the scroll.** The sidebar scrolls every section as one
-  (`sidebar-sections`) so a long tree or change list scrolls instead of pushing the commit box
-  out of the window. Fixed-height lists inside a column cannot absorb a short window.
+- **One `Fill` per column, and it is the scroll.** Source Control scrolls its two lists as one
+  (`scm-sections`) so a long change list scrolls instead of pushing the commit box out of the
+  window. Fixed-height lists inside a column cannot absorb a short window.
+- **The sidebar is two tabs behind an activity bar** (`SidebarTab`, `draw_activity`): Explorer is
+  the file tree and nothing else, Source Control is the change lists plus the commit box. There is
+  no path filter any more — `Ctrl+P` searches paths, `Ctrl+F` searches the open file.
+- **A frame never scans the document.** In-file search runs in the update path (`refresh_find`)
+  into `find_hits`; `draw_find_bar` only reads them. `find_matches` is pure and tested.
 
 ## Workflow rules
 

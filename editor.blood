@@ -13,6 +13,9 @@ pub const EDITOR_MAX_LINES: u64 = 16000
 pub const AUTOSAVE_DELAY_MS: i64 = 700
 /// Rows drawn in the picker: enough to scroll, small enough to stay cheap.
 pub const PICKER_ROW_LIMIT: u64 = 24
+/// Matches an in-file search keeps. Enough to navigate a file, bounded so a
+/// one-character query cannot walk a megabyte and hand back a hundred thousand rows.
+pub const FIND_LIMIT: u64 = 200
 
 /// The main window of `ui.app.run` is sequence 1 in `ui.app.Runner`.
 const EDITOR_WINDOW: u64 = 1
@@ -306,6 +309,80 @@ pub fn open_editor_file(repo_root: str, rel_path: str, generation: u64) -> Edito
         autosave: true,
         autosave_due: 0,
     }
+}
+
+/// One hit of an in-file search. Copy: rows read it out of a list every frame.
+@derive(Copy, Eq)
+pub struct SearchHit {
+    /// Byte offset of the match in the document.
+    pub at: u64
+    /// Match length in bytes: the query's length.
+    pub span: u64
+    /// 1-based line number.
+    pub line: u64
+    /// Byte offset where that line starts, which is what the row shows.
+    pub line_at: u64
+}
+
+/// Every occurrence of `query` in `text`, case-insensitively, capped at `limit`.
+///
+/// ASCII folds case only: a byte above 127 never equals a folded ASCII byte, so a
+/// UTF-8 document cannot produce a false match and the scan needs no decoding. A
+/// query is a single-line field's text, and the scan still counts the newlines it
+/// steps over, so a hit's line number is exact whatever the query holds.
+pub fn find_matches(text: str, query: str, limit: u64) -> Vec<SearchHit> {
+    let hits: Vec<SearchHit> = []
+    let q = query.len()
+    if q == 0u64 || limit == 0u64 { return hits }
+    let t: [u8] = text
+    let p: [u8] = query
+    let first = fold_byte(p[0])
+    let i: u64 = 0
+    let line: u64 = 1
+    let line_at: u64 = 0
+    while i + q <= t.len && hits.len() < limit {
+        if t[i] == 10u8 { line += 1; line_at = i + 1 }
+        if fold_byte(t[i]) == first && folded_at(t, p, i) {
+            hits.push(SearchHit { at: i, span: q, line: line, line_at: line_at })
+            // Non-overlapping, like a find bar; the skipped span still counts its newlines.
+            let k: u64 = i
+            while k < i + q {
+                if t[k] == 10u8 { line += 1; line_at = k + 1 }
+                k += 1
+            }
+            i += q
+            continue
+        }
+        i += 1
+    }
+    hits
+}
+
+/// The line that starts at `from`, without its line ending.
+///
+/// Both cut points are ASCII newlines or the text's ends, so this cannot split a
+/// character. The caller elides the result, which is why nothing is truncated here.
+pub fn line_text(text: str, from: u64) -> str {
+    let t: [u8] = text
+    if from >= t.len { return "" }
+    let end = std.bytes.find_byte(t, from, t.len, 10u8)
+    let stop = if end >= t.len { t.len } else { end }
+    text[from..stop]
+}
+
+/// ASCII lower case. Bytes above 127 pass through, so a folded comparison cannot
+/// match one against an ASCII byte.
+priv fn fold_byte(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+priv fn folded_at(t: [u8], p: [u8], at: u64) -> bool {
+    let i: u64 = 0
+    while i < p.len {
+        if fold_byte(t[at + i]) != fold_byte(p[i]) { return false }
+        i += 1
+    }
+    true
 }
 
 /// Whether the buffer holds edits that are not on disk.
