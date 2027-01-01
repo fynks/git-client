@@ -52,11 +52,14 @@ The release workflow reads the version from the tested executable. When the appl
 | `--healthcheck` | Check that Git is available, then exit |
 | `--help`        | Print usage                            |
 
+## Accessibility
+
+Every icon-only button carries an accessible name (`View.describe_label`), disabled ones report `DISABLED`, sections report whether they are expanded, the change list and the file tree report which row is selected, the file tree reports the whole path rather than the visible word, and the toast and the error notices are polite live regions.
+
 ## Keys
 
 | Key          | Action                       |
 | ------------ | ---------------------------- |
-| `Ctrl+O`     | Open a repository            |
 | `Ctrl+R`     | Refresh                      |
 | `Ctrl+Enter` | Commit                       |
 | `Ctrl+S`     | Save the file open in the editor |
@@ -72,7 +75,7 @@ The release workflow reads the version from the tested executable. When the appl
 
 ## What it does
 
-- **One chrome bar:** the header carries the repository, the branch and the git verbs — Refresh, Fetch, Pull, Push and Undo commit are icon buttons next to the branch, so the window keeps one band of chrome instead of two. The status bar groups the branch with its ahead/behind counts.
+- **One chrome bar:** the header carries the repository, the branch and the git verbs — Refresh, Fetch, Pull, Push and Undo commit sit next to the branch as small icon buttons with their names under them, so the window keeps one band of chrome instead of two and a glyph never has to be guessed. Opening or cloning another repository is on the welcome screen, one Close away. The status bar groups the branch with its ahead/behind counts.
 - **Sidebar:** two tabs, the way an editor puts them: **Explorer** and **Source Control**, and the git tab carries a count of the changes waiting under its icon. One at a time, chosen from the icon strip on the left of the sidebar. Clicking the tab that is already open closes the panel and leaves the strip, so the file gets the whole width; `Ctrl+B` does the same from the keyboard.
 - **Files:** the Explorer tab lists every file Git knows about — tracked files and untracked files Git does not ignore — folded into folders. Click a folder to open it, click a file to edit it. A changed file carries the same letter the change lists use. `Ctrl+P` searches the same list by path.
 - **Changes:** the Source Control tab has the staged and unstaged lists, the commit box and Stage all / Unstage all. Stage, unstage, or discard each file, or all at once. Discard asks first.

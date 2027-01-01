@@ -1456,6 +1456,8 @@ fn draw_button(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, tone: To
         if icon.len() > 0 { lucide_icon(mut v, "i-$key", icon, ICON_BTN, ink) }
         if !icon_only { v.label_styled(label, text_style(mut v, ink)) }
     }
+    // An unavailable control says so, to a screen reader as well as to the eye.
+    if tone is .Disabled { v.describe(ui.DISABLED, "") }
 }
 
 /// A 32 px button that hugs its label. Used in headers, dialogs and welcome.
@@ -1476,10 +1478,36 @@ fn action_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, tone: Ton
     v.on_click(move msg)
 }
 
-/// A 28 px square icon button for row actions (stage, unstage, discard, clear).
-fn icon_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, tone: Tone, move msg: GuiMsg) {
+/// A square icon button for row actions (stage, unstage, discard, clear). The glyph
+/// alone is not a name, so `name` is what a screen reader announces.
+fn icon_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, tone: Tone, move msg: GuiMsg) {
     draw_button(mut v, key, icon, "", tone, .Compact, .Hug, .Center)
+    v.describe_label(name)
     v.on_click(move msg)
+}
+
+/// An icon with a 9 pt label under it. The header's git verbs are not guessable from
+/// their glyphs, so the name is drawn as well as announced.
+fn nav_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, tone: Tone, move msg: GuiMsg) {
+    draw_nav(mut v, key, icon, name, tone)
+    v.on_click(move msg)
+}
+
+/// The same button, unavailable: no click, and it says so.
+fn nav_off(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str) {
+    draw_nav(mut v, key, icon, name, .Disabled)
+    v.describe(ui.DISABLED, "")
+}
+
+fn draw_nav(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, tone: Tone) {
+    let ink = tone_ink(tone)
+    let st = button_style(mut v, tone, pad_xy(SPACE_1, 0.0))
+    let label = tiny_style(mut v, ink)
+    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
+        lucide_icon(mut v, "i-$key", icon, ICON_ROW, ink)
+        v.label_styled(name, label)
+    }
+    v.describe_label(name)
 }
 
 /// A full-width list row that acts like a button (folders, branches).
@@ -1514,6 +1542,8 @@ fn notice(mut v: ui.View<GuiMsg>, key: str, text: str, ink: ui.Color, tint: ui.C
     v.row(key, ui.Box { w: .Fill, h: .Hug, align: ui.Align.Center, style: st }) { mut v =>
         v.label_styled(text, text_style(mut v, ink))
     }
+    // A notice appears on its own, so it has to be announced rather than waited for.
+    v.describe_live_polite()
 }
 
 /// An empty list row: one line in muted text, at the same height as a file row.
@@ -1562,6 +1592,7 @@ fn draw_file_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
         radius: RADIUS,
         ..ui.Style.plain()
     })
+    let path = app.status.files[index].path.clone()
     v.row(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center, style: row_style }) { mut v =>
         // The status letter is the gutter, in its own column, so names line up whatever
         // the status is. A file icon beside it said the same thing twice.
@@ -1578,12 +1609,14 @@ fn draw_file_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
         }
         spacer(mut v, "row-gap-$index")
         if staged {
-            icon_btn(mut v, "u-$index", "minus", .Muted, .UnstageOne { index: index })
+            icon_btn(mut v, "u-$index", "minus", "Unstage ${app.status.files[index].path}", .Muted, .UnstageOne { index: index })
         } else {
-            icon_btn(mut v, "s-$index", "plus", .Muted, .StageOne { index: index })
-            icon_btn(mut v, "d-$index", "trash-2", .Danger, .DiscardAsk { index: index })
+            icon_btn(mut v, "s-$index", "plus", "Stage ${app.status.files[index].path}", .Muted, .StageOne { index: index })
+            icon_btn(mut v, "d-$index", "trash-2", "Discard changes in ${app.status.files[index].path}", .Danger, .DiscardAsk { index: index })
         }
     }
+    v.describe_label("${kind_letter(kind)} $path")
+    v.describe(if selected { ui.SELECTED } else { 0u8 }, "")
     v.on_click(.Select { index: index })
 }
 
@@ -1613,6 +1646,9 @@ fn draw_tree_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
         ..ui.Style.plain()
     })
     let key = "tree-$index"
+    // A directory is expanded or not, and the row stands for the whole path, not one
+    // word of it.
+    let expanded = dir && open
     v.row(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center, style: row_style }) { mut v =>
         if dir {
             lucide_icon(mut v, "$key-chev", if open { "chevron-down" } else { "chevron-right" }, ICON_ROW, color_muted())
@@ -1633,9 +1669,12 @@ fn draw_tree_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
             }
         }
     }
+    v.describe_label(path)
     if dir {
+        v.describe(if expanded { ui.EXPANDED } else { 0u8 }, "")
         v.on_click(.ToggleTreeDir { path: path.clone() })
     } else {
+        v.describe(if editing { ui.SELECTED } else { 0u8 }, "")
         v.on_click(.TreeFileOpen { path: path.clone() })
     }
 }
@@ -1669,6 +1708,9 @@ fn fold_head(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: boo
         v.label_styled(title, title_style(mut v, color_text()))
         count_pill(mut v, "${key}-count", count)
     }
+    // The count is in the pill; a screen reader hears the section, not a bare number.
+    v.describe_label("$title, $count files")
+    v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
     v.on_click(move msg)
 }
 
@@ -1707,13 +1749,13 @@ fn draw_activity(app: GuiApp, mut v: ui.View<GuiMsg>) {
         // The git tab carries the change count, so the strip says how much work is
         // waiting without the panel being open.
         let changes = app.status.staged_count + app.status.unstaged_count
-        tab_btn(mut v, "tab-explorer", "folder", app.sidebar_open && app.sidebar_tab is .Explorer, 0u64, .ShowTab { tab: .Explorer })
-        tab_btn(mut v, "tab-scm", "git-branch", app.sidebar_open && app.sidebar_tab is .SourceControl, changes, .ShowTab { tab: .SourceControl })
+        tab_btn(mut v, "tab-explorer", "folder", "Explorer", app.sidebar_open && app.sidebar_tab is .Explorer, 0u64, .ShowTab { tab: .Explorer })
+        tab_btn(mut v, "tab-scm", "git-branch", "Source Control", app.sidebar_open && app.sidebar_tab is .SourceControl, changes, .ShowTab { tab: .SourceControl })
     }
 }
 
 /// One activity-bar tab.
-fn tab_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, active: bool, count: u64, move msg: GuiMsg) {
+fn tab_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, active: bool, count: u64, move msg: GuiMsg) {
     let bg = if active { color_elevated() } else { ui.Color.clear() }
     let ink = if active { color_text() } else { color_muted() }
     let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(color_hover()), radius: RADIUS, ..ui.Style.plain() })
@@ -1722,16 +1764,23 @@ fn tab_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, active: bool, count: u64
         // A count under the icon, the way an editor badges its source-control view.
         if count > 0u64 { tab_count(mut v, "${key}-n", count, ink) }
     }
+    v.describe_label(name)
+    v.describe(if active { ui.SELECTED } else { 0u8 }, "")
     v.on_click(move msg)
 }
 
-/// The smallest text in the app: a count on an activity tab.
-fn tab_count(mut v: ui.View<GuiMsg>, key: str, count: u64, fg: ui.Color) {
-    let st = v.style(ui.Style {
+/// The smallest text in the app: a count on an activity tab, a label under a nav icon.
+fn tiny_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
         color: .Some(fg),
         font: ui.Font.sized(9.0, ui.FACE_SEMIBOLD),
         ..ui.Style.plain()
     })
+}
+
+/// The smallest text in the app: a count on an activity tab.
+fn tab_count(mut v: ui.View<GuiMsg>, key: str, count: u64, fg: ui.Color) {
+    let st = tiny_style(mut v, fg)
     v.row(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
         v.label_styled("$count", st)
     }
@@ -1760,6 +1809,7 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
         // The message and the buttons first, then the lists: committing is what the
         // tab is for, and VS Code puts the box there too.
         v.field("commit", "Message (Ctrl+Enter to commit)", app.commit, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: COMMIT_H }, style: message_style }, { move text => GuiMsg.CommitEdited { text: text } })
+        v.describe_label("Commit message, Ctrl+Enter to commit")
         v.row("commit-row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
             let label = if app.amend { "Amend commit" } else { "Commit" }
             // Commit needs staged changes, or an amend to rewrite.
@@ -2064,19 +2114,21 @@ fn draw_editor_header(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
         } else {
             action_btn(mut v, "ed-auto", "", "Auto-save off", .Ghost, .EditorToggleAutosave)
         }
-        icon_btn(mut v, "ed-reload", "refresh-cw", .Ghost, .EditorReload)
+        // Text, not glyphs: "reload", "find" and "diff" are not guessable from an icon,
+        // and this row has the width for the words.
+        action_btn(mut v, "ed-reload", "refresh-cw", "Reload", .Ghost, .EditorReload)
         if app.find_open {
-            icon_btn(mut v, "ed-find", "search", .Secondary, .FindClose)
+            action_btn(mut v, "ed-find", "search", "Find", .Secondary, .FindClose)
         } else {
-            icon_btn(mut v, "ed-find", "search", .Ghost, .FindOpen)
+            action_btn(mut v, "ed-find", "search", "Find", .Ghost, .FindOpen)
         }
-        icon_btn(mut v, "ed-diff", "columns-2", .Ghost, .EditorModeDiff)
+        action_btn(mut v, "ed-diff", "columns-2", "Diff", .Ghost, .EditorModeDiff)
         if ed.dirty {
             action_btn(mut v, "ed-save", "arrow-down-to-line", "Save", .Primary, .EditorSave)
         } else {
             draw_button(mut v, "ed-save", "arrow-down-to-line", "Save", .Disabled, .Compact, .Hug, .Center)
         }
-        icon_btn(mut v, "ed-close", "x", .Ghost, .EditorClose)
+        icon_btn(mut v, "ed-close", "x", "Close ${basename(ed.path)}", .Ghost, .EditorClose)
     }
 }
 
@@ -2090,14 +2142,15 @@ fn draw_find_bar(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
         lucide_icon(mut v, "find-ic", "search", ICON_ROW, color_muted())
         // A fixed width: a field that fills the panel reads as a form, not as a find bar.
         v.field("find-query", "Find in this file", app.find_query, ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: ui.Sizing.Fixed { pt: COMPACT_H }, style: st }, { move text => GuiMsg.FindQueryEdited { text: text } })
+        v.describe_label("Find in this file, Enter for the next match")
         // Enter belongs to the field while it is focused, so the step is bound there.
         v.on_key(.Enter, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .FindStep { forward: true })
         v.on_click(.FindEngaged)
         v.label_styled(find_count(app), text_style(mut v, color_muted()))
         spacer(mut v, "find-gap")
-        icon_btn(mut v, "find-prev", "chevron-up", .Ghost, .FindStep { forward: false })
-        icon_btn(mut v, "find-next", "chevron-down", .Ghost, .FindStep { forward: true })
-        icon_btn(mut v, "find-close", "x", .Ghost, .FindClose)
+        icon_btn(mut v, "find-prev", "chevron-up", "Previous match", .Ghost, .FindStep { forward: false })
+        icon_btn(mut v, "find-next", "chevron-down", "Next match", .Ghost, .FindStep { forward: true })
+        icon_btn(mut v, "find-close", "x", "Close find", .Ghost, .FindClose)
     }
     if app.find_hits.len() > 0 {
         let text = ed.doc.text()
@@ -2212,7 +2265,6 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
     v.col("workbench", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         // On Linux, Blood maps Ctrl to `cmd` and the Super key to `ctrl`.
         v.key(.Char { ch: 'r' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Refresh)
-        v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .OpenRepo)
         v.key(.Enter, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Commit)
         v.key(.Char { ch: 's' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorSave)
         v.key(.Char { ch: 'p' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorOpenPicker)
@@ -2241,27 +2293,26 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
             }
             spacer(mut v, "header-gap")
             if app.status.open {
-                icon_btn(mut v, "refresh", "refresh-cw", .Ghost, .Refresh)
+                nav_btn(mut v, "refresh", "refresh-cw", "Refresh", .Ghost, .Refresh)
                 divider(mut v, "sep-actions")
                 if app.status.remotes.len() > 0 {
-                    icon_btn(mut v, "fetch", "download", .Ghost, .Fetch)
+                    nav_btn(mut v, "fetch", "download", "Fetch", .Ghost, .Fetch)
                 } else {
-                    disabled_btn(mut v, "fetch", "download", "", .Hug)
+                    nav_off(mut v, "fetch", "download", "Fetch")
                 }
                 if app.status.pull.allowed {
-                    icon_btn(mut v, "pull", "arrow-down", .Ghost, .Pull)
+                    nav_btn(mut v, "pull", "arrow-down", "Pull", .Ghost, .Pull)
                 } else {
-                    disabled_btn(mut v, "pull", "arrow-down", "", .Hug)
+                    nav_off(mut v, "pull", "arrow-down", "Pull")
                 }
                 if app.status.push.allowed {
-                    icon_btn(mut v, "push", "arrow-up", .Ghost, .Push)
+                    nav_btn(mut v, "push", "arrow-up", "Push", .Ghost, .Push)
                 } else {
-                    disabled_btn(mut v, "push", "arrow-up", "", .Hug)
+                    nav_off(mut v, "push", "arrow-up", "Push")
                 }
-                icon_btn(mut v, "undo-commit", "rotate-ccw", .Ghost, .UndoCommitAsk)
+                nav_btn(mut v, "undo-commit", "rotate-ccw", "Undo", .Ghost, .UndoCommitAsk)
                 divider(mut v, "sep-repo")
             }
-            button(mut v, "open", "folder-open", "Open", .Secondary, .OpenRepo)
             button(mut v, "clone", "copy", "Clone", .Secondary, .ClonePrompt)
             if app.status.open { button(mut v, "close-repo", "x", "Close", .Ghost, .CloseRepo) }
         }
@@ -2290,7 +2341,7 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
                     button(mut v, "welcome-open", "folder-open", "Open repository", .Primary, .OpenRepo)
                     button(mut v, "welcome-clone", "copy", "Clone repository", .Secondary, .ClonePrompt)
                 }
-                v.label_styled("Ctrl+O to open  ·  ? for shortcuts", text_style(mut v, color_muted()))
+                v.label_styled("Close the repository to open or clone another  ·  ? for shortcuts", text_style(mut v, color_muted()))
             }
         }
 
@@ -2303,7 +2354,6 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
     if app.dialog is .Help {
         ui.kit.dialog(mut v, "help", true, "Keyboard shortcuts", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
             v.label("Ctrl+R   Refresh")
-            v.label("Ctrl+O   Open repository")
             v.label("Ctrl+Enter   Commit")
             v.label("Ctrl+S   Save the open file")
             v.label("Ctrl+P   Open a file from this repository")
@@ -2313,7 +2363,7 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.label("Ctrl+W   Close the open file")
             v.label("Ctrl+Q   Quit")
             v.label("? or Ctrl+/   Keyboard shortcuts")
-            v.label("Esc   Close a dialog")
+            v.label("Esc   Close the picker, the find bar, then a dialog")
             v.row("help-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
                 button(mut v, "help-close", "", "Close", .Primary, .CloseDialog)
             }
@@ -2421,13 +2471,16 @@ fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.label_styled("No repository", text_style(mut v, color_muted()))
         }
         if app.toast.len() > 0 {
-            v.label_styled(app.toast, text_style(mut v, if app.toast_error { color_bad() } else { color_ok() }))
+            v.row("toast", ui.Box { w: .Hug, h: .Hug, align: ui.Align.Center }) { mut v =>
+                v.label_styled(app.toast, text_style(mut v, if app.toast_error { color_bad() } else { color_ok() }))
+            }
+            v.describe_live_polite()
         }
         spacer(mut v, "status-gap")
         if app.status.open {
             v.label_styled("Ctrl+B sidebar  ·  Ctrl+F find  ·  ? shortcuts", text_style(mut v, color_muted()))
         } else {
-            v.label_styled("Ctrl+O open  ·  ? shortcuts", text_style(mut v, color_muted()))
+            v.label_styled("? for shortcuts", text_style(mut v, color_muted()))
         }
     }
 }
