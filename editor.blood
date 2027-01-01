@@ -328,8 +328,6 @@ pub struct SearchHit {
     pub span: u64
     /// 1-based line number.
     pub line: u64
-    /// Byte offset where that line starts, which is what the row shows.
-    pub line_at: u64
 }
 
 /// Every occurrence of `query` in `text`, case-insensitively, capped at `limit`.
@@ -347,15 +345,14 @@ pub fn find_matches(text: str, query: str, limit: u64) -> Vec<SearchHit> {
     let first = fold_byte(p[0])
     let i: u64 = 0
     let line: u64 = 1
-    let line_at: u64 = 0
     while i + q <= t.len && hits.len() < limit {
-        if t[i] == 10u8 { line += 1; line_at = i + 1 }
+        if t[i] == 10u8 { line += 1 }
         if fold_byte(t[i]) == first && folded_at(t, p, i) {
-            hits.push(SearchHit { at: i, span: q, line: line, line_at: line_at })
+            hits.push(SearchHit { at: i, span: q, line: line })
             // Non-overlapping, like a find bar; the skipped span still counts its newlines.
             let k: u64 = i
             while k < i + q {
-                if t[k] == 10u8 { line += 1; line_at = k + 1 }
+                if t[k] == 10u8 { line += 1 }
                 k += 1
             }
             i += q
@@ -364,18 +361,6 @@ pub fn find_matches(text: str, query: str, limit: u64) -> Vec<SearchHit> {
         i += 1
     }
     hits
-}
-
-/// The line that starts at `from`, without its line ending.
-///
-/// Both cut points are ASCII newlines or the text's ends, so this cannot split a
-/// character. The caller elides the result, which is why nothing is truncated here.
-pub fn line_text(text: str, from: u64) -> str {
-    let t: [u8] = text
-    if from >= t.len { return "" }
-    let end = std.bytes.find_byte(t, from, t.len, 10u8)
-    let stop = if end >= t.len { t.len } else { end }
-    text[from..stop]
 }
 
 /// ASCII lower case. Bytes above 127 pass through, so a folded comparison cannot

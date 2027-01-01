@@ -303,11 +303,9 @@ test "in-file search finds every match with its line, case-insensitively" {
     assert hits[0].at == 0u64
     assert hits[0].span == 5u64
     assert hits[0].line == 1u64
-    assert hits[0].line_at == 0u64
     assert hits[1].line == 3u64
-    assert hits[1].line_at == 22u64
 
-    // Every match on one line keeps that line's offset and number.
+    // Every match on one line keeps that line's number.
     let twice = find_matches("xaxax\n", "xa", 10u64)
     assert twice.len() == 2
     assert twice[1].line == 1u64
@@ -327,17 +325,6 @@ test "in-file search finds every match with its line, case-insensitively" {
     assert accents.len() == 1
     assert accents[0].at == 0u64
     assert find_matches("café\n", "cafe", 10u64).len() == 0
-}
-
-test "the line under a hit is the text of that line only" {
-    let text = "one\ntwo\nthree"
-    let hit = find_matches(text, "two", 10u64)[0]
-    assert line_text(text, hit.line_at) == "two"
-    let last = find_matches(text, "three", 10u64)[0]
-    assert line_text(text, last.line_at) == "three"
-    // A missing or stale offset cannot slice outside the text.
-    assert line_text(text, text.len()).len() == 0
-    assert line_text("", 0u64).len() == 0
 }
 
 test "a hit is scrolled to two lines below the top of the view" {
