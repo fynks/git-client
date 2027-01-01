@@ -128,7 +128,8 @@ from scratch, and the only new colours are the existing `color_ok/warn/bad/muted
 
 | element | built from |
 | --- | --- |
-| editor header | `COMPACT_H` row, `spacer`, `single_line_title_style`, `single_line_style`, `text_style`, `divider`, `action_btn` (28 px), `draw_button`, `icon_btn` |
+| editor header | the diff panel's own two-row anatomy: a `COMPACT_H` title row (`single_line_title_style`, `single_line_style`, `spacer`, `action_btn`, `icon_btn`) and a `COMPACT_H` meta row (`text_style`, `action_btn`, `spacer`) |
+| line count | muted meta text, the same slot the diff meta row uses for kind, side and counts |
 | save state | `save_state_label` words + `save_state_color` role colour, never an icon alone |
 | Save button | `action_btn` when the buffer is dirty, `draw_button(.Disabled)` when it is not |
 | conflict notice | `notice(...)` with the warn tint, plus `action_btn` row |
@@ -140,7 +141,9 @@ from scratch, and the only new colours are the existing `color_ok/warn/bad/muted
 Deliberate consistency choices: 28 px compact actions inside the panel and 32 px controls in
 dialogs (matching the existing diff header and dialogs), muted secondary text for the folder
 and hints, and the state spelled out in words because the header is where a user looks after a
-save.
+save. The header was first written as one crowded row; the review pass split it into the same
+two rows the diff panel uses, so the primary action (Save) and the close button sit with the
+file's identity while auto-save, reload and the view switch sit in the meta row.
 
 ## 7. Behaviour that changed on purpose
 
@@ -166,3 +169,11 @@ save.
   (rename only) for auto-saves. There is no crash-recovery journal beyond that.
 * The test step now dominates CI. If that becomes annoying, the next step is to share one
   temporary directory across the five editor tests rather than to cut coverage.
+* Verification gap: the editor's draw and input routing (the `pkg/ui` editor attached to the
+  right window, panes armed, changes arriving as messages) is not asserted by a test. The
+  editor's own state machine is tested; the wiring is covered only by the 12 s window smoke,
+  which draws but does not type. Closing that gap properly needs a headless scene harness for
+  `GuiApp`, which this branch does not add.
+* Entering Edit mode does not move keyboard focus into the text; the first click does. `pkg/ui`
+  builds widget ids from the tree path, so the app cannot name the editor's id for `Cmds.focus`
+  without depending on an internal path.
