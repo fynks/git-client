@@ -71,24 +71,25 @@ bytes (3.965 MB).
 
 ## 4. CI wall time
 
-Same workflow. The `main` column is five runs on `ubuntu-24.04` with Clang 19; the other two
-columns are the 26.04 runs described below.
+Same workflow. The `main` column is five runs on `ubuntu-24.04` with Clang 19; the other column
+is the three `ubuntu-26.04` runs described below.
 
-| step | `main` (`ubuntu-24.04`) | this branch, 26.04, cold | this branch, 26.04, warm |
-| --- | --- | --- | --- |
-| Pick the image's Clang | — | 2 s | 1 s |
-| Install the window libraries | 19–33 s | 12 s | 9 s |
-| Check | 4 s | 5 s | 4 s |
-| Lint (`blood lint --dead`) | < 1 s | < 1 s | < 1 s |
-| Bandage | < 1 s | < 1 s | < 1 s |
-| Test | 9 s | 24 s | 22 s |
-| Build | 12 s | 31 s | 6 s |
-| Headless GUI smoke (Xvfb) | 12 s | 12 s | 12 s |
-| Upload | 1 s | 1 s | 2 s |
-| **job total** | **~1 m 37 s** | **1 m 42 s** (`53146426522`) | **1 m 9 s** (`53146711001`) |
+| step | `main`, 24.04 (5 runs) | this branch, 26.04 (3 runs) |
+| --- | --- | --- |
+| Pick the image's Clang | — | 1–4 s |
+| Install the window libraries | 19–35 s | **9–13 s** |
+| Check | 4 s | 4–5 s |
+| Lint (`blood lint --dead`) | < 1 s | < 1 s |
+| Bandage | < 1 s | < 1 s |
+| Test | 9 s | 22–49 s |
+| Build | 12 s | 6–31 s (object cache decides) |
+| Headless GUI smoke (Xvfb) | 12 s | 12 s |
+| Upload | 1 s | 1–2 s |
+| **job total** | **1 m 35 s – 1 m 51 s** | **1 m 6 s – 1 m 45 s** |
 
-"Cold" is the first run after the object-cache key changed (it names the compiler now), so its
-Build step linked everything; "warm" is the next run on the same sources.
+The three 26.04 runs are `53146426522` (1 m 39 s, cold objects), `53146711001` (1 m 6 s) and
+`53146931669` (1 m 45 s, 39 tests passing). The span is the Test step, which links a native test
+binary on every run and took 22 s, 24 s and 49 s on the same sources.
 
 ### The Ubuntu 26.04 runner
 
@@ -125,10 +126,13 @@ image:
 * **The object cache key names the compiler.** `blood-build-Linux-22-0.0.30-<sources>`: objects
   built by Clang 19 on 24.04 are never reused by a Clang 22 build.
 
-Measured after the switch: **1 m 9 s** warm (`53146711001`) with a 9 s apt step, against
-1 m 35 s – 1 m 51 s and 19–35 s on 24.04. The first run after the key changed took 1 m 42 s
-(`53146426522`) because its Build step had no objects to reuse, which is the same cold-cache
-penalty every image pays. The earlier "26.04 is not faster" result stands as measured; it was
+Measured after the switch, three runs: **1 m 6 s – 1 m 45 s** job total (`53146711001`,
+`53146426522`, `53146931669`) against 1 m 35 s – 1 m 51 s on 24.04. Only one step separates the
+two images cleanly: **the window libraries take 9–13 s here against 19–35 s there**, because
+`clang-19` is no longer installed and the index refresh has a populated index to work from. The
+job total is dominated by the Test step linking a native test binary, which swung 22–49 s across
+these three runs on unchanged sources — so the honest reading is "the apt step got cheaper", not
+"the job got 30 s faster". The earlier "26.04 is not faster" result stands as measured; it was
 measured with `clang-19` installed from apt inside the step that is now the cheapest one.
 
 ## 4a. Where the test time actually goes
@@ -136,7 +140,7 @@ measured with `clang-19` installed from apt inside the step that is now the chea
 CI now prints `slowest tests` (`blood test --slowest 10`), which settles the question:
 
 ```
-ok listed=0 picked=31 executed=31 passed=31
+ok listed=0 picked=39 executed=39 passed=39
 slowest tests:
   35 ms  stage, unstage, commit and diff against a temporary repository
   27 ms  branches can be created and switched
@@ -144,8 +148,10 @@ slowest tests:
    3 ms  a save keeps the mode and never overwrites an external change
 ```
 
-**All 31 tests together execute in about 160 ms.** The rest of the 16–27 s step is compiling and
-linking the native test binary, and Blood says so itself:
+**The whole suite executes in under a quarter of a second.** The two slowest tests are 35 ms and
+27 ms (a temporary repository that stages, unstages, commits and diffs, and branches being created
+and switched); everything else is single-digit milliseconds. The rest of the 22–49 s step is
+compiling and linking the native test binary, and Blood says so itself:
 `test verdict cache disabled for .: native link inputs could not be proved`.
 
 That has three consequences, and two of them contradict what an earlier draft of this file
@@ -160,11 +166,13 @@ claimed:
    something this branch can shrink, so the step is left at what the code costs and the numbers
    are published instead of guessed at.
 
-The suite itself: five editor tests, each able to fail on its own — line endings and a BOM
-round-trip; paths outside the repository are refused; non-text/oversized/missing files are
-refused with a reason; a save keeps the mode and never overwrites an external change; stale
-auto-saves are rejected and the picker stays bounded. Pure helpers are asserted inside those
-five rather than becoming separate test functions.
+The suite itself: 39 tests in four modules — `ops_tests` 23, `editor_tests` 10, `gui_tests` 3,
+`icons_tests` 3 — and each can fail on its own. Ten of them are the editor and the file tree: line
+endings and a BOM round-trip; paths outside the repository are refused; non-text, oversized and
+missing files are refused with a reason; a save keeps the mode and never overwrites an external
+change; stale auto-saves are rejected; the fold, the change badge, the row cap and the filter of
+the tree; and an expanded folder with no files left is forgotten. Pure helpers are asserted
+inside those tests rather than becoming separate test functions.
 
 ## 4b. Other CI work
 
@@ -175,14 +183,16 @@ five rather than becoming separate test functions.
   26.04 runner" above).
 * The object-cache key names the runner OS and the Clang major as well as the Blood version, so
   a compiler change cannot silently reuse objects compiled by another Clang.
-* `blood test --engine vm` was tried and dropped. The VM engine cannot run 11 of the 31 tests at
-  all — `host effects require native execution`, which is every test that touches the filesystem
-  or Git — and the tests it *can* run are slower there (about 250 ms each against 3 ms native).
-  A step that refuses a third of the suite is worse than a step that takes 20 s.
+* `blood test --engine vm` was tried and dropped. The VM engine cannot run 11 of the tests at all
+  (measured when the suite had 31) — `host effects require native execution`, which is every test
+  that touches the filesystem or Git — and the tests it *can* run are slower there (about 250 ms
+  each against 3 ms native). A step that refuses a third of the suite is worse than a step that
+  takes 20 s.
 * Not done on purpose: `blood check` stays a separate step (the test binary does not link
   `main.blood`'s entry path, so it is not redundant); the smoke test stays at 12 s (it is the
-  only end-to-end check that the window opens); the three caches stay separate (merging them
-  would invalidate the immutable tooling cache whenever application code changes).
+  only end-to-end check that the window opens); the download cache and the object cache stay
+  separate (merging them would invalidate the immutable tooling cache whenever application code
+  changes).
 
 ## 5. Hot paths
 
