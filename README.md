@@ -31,6 +31,19 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
 
 `bin/` holds the self-contained `git-client` executable. CI and release archives add `SHA256SUMS` beside it. No wgpu-native shared library is needed at runtime.
 
+## Arch Linux installation
+
+Each release publishes a native x86-64 Arch package alongside the portable Linux archive. Verify the downloaded assets, then install the package with pacman:
+
+```sh
+sha256sum -c SHA256SUMS
+sudo pacman -U git-client-<pkgver>-<pkgrel>-x86_64.pkg.tar.zst
+```
+
+The package installs `/usr/bin/git-client`, a KDE-compatible desktop entry, hicolor icons, documentation, Git, and the required Linux window/graphics libraries. `kdialog` and `zenity` remain optional folder-picker integrations. Remove it with `sudo pacman -Rns git-client`.
+
+The release workflow reads the version from the tested executable. When the application version is unchanged, it increments the Arch `pkgrel` from the package assets in previous releases; when the application version advances, `pkgrel` resets to `1`. This keeps pacman upgrades ordered without manually editing a release-only version.
+
 | Option          | Effect                                 |
 | --------------- | -------------------------------------- |
 | `--version`     | Print the version                      |
@@ -70,7 +83,7 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 | `prefs.blood` | Stored preferences |
 | `*_tests.blood` | Tests, run by `blood test` |
 | `package.blood`, `package.lock` | Package manifest and locked dependencies |
-| `packaging/` | Desktop entry and icons |
+| `packaging/` | Desktop entry, icons, and the release-time Arch package builder |
 | `docs/screenshots/` | Screenshots for this README |
 
 ## Continuous integration
@@ -83,7 +96,7 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 4. Starts the real window under Xvfb for 12 seconds.
 5. Uploads `git-client-linux-x86_64`: the self-contained executable and `SHA256SUMS`.
 
-[`Release`](.github/workflows/release.yml) runs on demand. It calls CI, then publishes the tested build as a tag named `YYYY-MM-DD-vN`, with `git-client-linux-x86_64.tar.gz`.
+[`Release`](.github/workflows/release.yml) runs on demand. It calls CI, then publishes the tested build as a tag named `YYYY-MM-DD-vN`, with `git-client-linux-x86_64.tar.gz`, a ready-to-install `git-client-<pkgver>-<pkgrel>-x86_64.pkg.tar.zst`, and `SHA256SUMS`. The package builder takes `pkgver` from the executable and derives `pkgrel` from the newest prior release package, even if newer releases contain only the portable archive.
 
 ## Known limitations
 

@@ -1,8 +1,9 @@
 name: Release
 
-# Manual trigger. Builds and tests the Blood client through the CI workflow, then
-# publishes the tested build as a GitHub release named YYYY-MM-DD-vN, where N counts
-# up within each calendar day.
+# Manual trigger. Builds and tests the Blood desktop client through CI, creates a
+# native Linux archive and a ready-to-install Arch package, then publishes both
+# with checksums. The application version comes from the tested executable; the
+# Arch pkgrel is derived from package assets in earlier releases.
 
 on:
   workflow_dispatch:
@@ -15,8 +16,10 @@ on:
 permissions:
   contents: write
 
+# One repository-wide lock is intentional: two manual runs from different refs
+# must not choose the same date tag or Arch pkgrel at the same time.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
@@ -28,7 +31,7 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout (fetch tags, so the next release name is known)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,52 +45,152 @@ jobs:
           name: git-client-linux-x86_64
           path: /tmp/build
 
-      - name: Check the checksums and package the build
+      - name: Install Arch package tooling
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libarchive-tools zstd
+
+      - name: Check the tested build
         run: |
           set -euo pipefail
           cd /tmp/build
           sha256sum --check SHA256SUMS
-          mkdir -p /tmp/assets
-          # wgpu-native is linked statically, so the tested executable is the only
-          # runtime artifact. Keep the checksum file beside it for verification.
-          # Artifact downloads may not preserve executable bits, so restore them
-          # before creating the user-facing archive.
+          # Artifact downloads may not preserve executable bits.
           chmod +x git-client
+          ./git-client --version
           test -x git-client
+
+      - name: Read the application version
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(/tmp/build/git-client --version)
+          if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+            echo "Unsupported application version: $version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Application version: $version"
+
+      # Arch compares pkgver-pkgrel. Keep pkgrel monotonic when the executable
+      # version is unchanged, and reset it when the application version advances.
+      # The helper inspects release timestamps, not API order, and skips releases
+      # without an Arch asset. This makes retries and date-vN releases safe.
+      - name: Compute the Arch package revision
+        id: package
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | {tag_name, published_at, created_at, assets: [.assets[].name]}' \
+            > /tmp/releases.jsonl
+          packaging/arch/next-pkgrel.py \
+            "$APP_VERSION" /tmp/releases.jsonl "$GITHUB_OUTPUT"
+
+      - name: Build the Arch Linux package
+        env:
+          PKGREL: ${{ steps.package.outputs.pkgrel }}
+        run: |
+          set -euo pipefail
+          packaging/arch/build-package.sh \
+            /tmp/build/git-client "$PKGREL" /tmp/assets
+
+      - name: Validate the Arch Linux package
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+          PKGREL: ${{ steps.package.outputs.pkgrel }}
+        run: |
+          set -euo pipefail
+          packaging/arch/validate-package.sh \
+            "/tmp/assets/${{ steps.package.outputs.package_name }}" \
+            "$APP_VERSION" "$PKGREL"
+
+      - name: Package the portable Linux archive
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/assets
+          cd /tmp/build
           tar -czf /tmp/assets/git-client-linux-x86_64.tar.gz git-client SHA256SUMS
-          ls -lh /tmp/assets
+
+      - name: Create release checksums
+        env:
+          PACKAGE_NAME: ${{ steps.package.outputs.package_name }}
+        run: |
+          set -euo pipefail
+          cd /tmp/assets
+          sha256sum git-client-linux-x86_64.tar.gz "$PACKAGE_NAME" > SHA256SUMS
+          cat SHA256SUMS
 
       - name: Compute the next release name (YYYY-MM-DD-vN)
         id: tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          DATE=$(date +%Y-%m-%d)
-          N=1
-          # Skip names that exist as a local tag or as a GitHub release.
-          while git rev-parse "${DATE}-v${N}" >/dev/null 2>&1 \
-             || gh release view "${DATE}-v${N}" >/dev/null 2>&1; do
-            N=$((N + 1))
+          set -euo pipefail
+          date=$(date -u +%Y-%m-%d)
+          git tag --list "${date}-v*" > /tmp/release-tags.txt
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[].tag_name' >> /tmp/release-tags.txt
+          n=1
+          while grep -Fxq "${date}-v${n}" /tmp/release-tags.txt; do
+            n=$((n + 1))
           done
-          echo "tag=${DATE}-v${N}" >> "$GITHUB_OUTPUT"
-          echo "Next release: ${DATE}-v${N}"
+          tag="${date}-v${n}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Next release: $tag"
+
+      - name: Write release notes
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          APP_VERSION: ${{ steps.version.outputs.version }}
+          PKGREL: ${{ steps.package.outputs.pkgrel }}
+          PACKAGE_NAME: ${{ steps.package.outputs.package_name }}
+        run: |
+          set -euo pipefail
+          cat > /tmp/notes.md <<NOTES
+          ## git-client ${TAG}
+
+          Built and tested by the Blood CI workflow from this commit.
+
+          ### Linux archive
+
+          Download \`git-client-linux-x86_64.tar.gz\`, extract it, and run \`./git-client\`.
+          Verify the archive with \`sha256sum -c SHA256SUMS\`.
+
+          ### Arch Linux
+
+          \`${PACKAGE_NAME}\` is a native, ready-to-install Arch package for x86-64.
+          It installs the executable, KDE-compatible desktop entry, hicolor icons,
+          documentation, and the runtime dependencies declared in the package:
+
+          \`\`\`sh
+          sudo pacman -U ${PACKAGE_NAME}
+          \`\`\`
+
+          Application version: \`${APP_VERSION}\`; Arch package release: \`${PKGREL}\`.
+          Needs Git and a working Linux graphics/window stack.
+          NOTES
+          cat /tmp/notes.md
 
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.tag.outputs.tag }}
           PRERELEASE: ${{ inputs.prerelease }}
+          PACKAGE_NAME: ${{ steps.package.outputs.package_name }}
         run: |
           set -euo pipefail
-          cat > /tmp/notes.md <<NOTES
-          ## git-client ${TAG}
-
-          Built and tested by the CI workflow from this commit.
-
-          Download \`git-client-linux-x86_64.tar.gz\`, extract it, and run \`./git-client\`. Check the executable with \`sha256sum -c SHA256SUMS\`.
-
-          Needs Linux x86-64, Git, and the system window/GPU libraries.
-          NOTES
           args=()
-          [ "$PRERELEASE" = "true" ] && args+=(--prerelease)
-          gh release create "$TAG" --title "$TAG" --notes-file /tmp/notes.md "${args[@]}" /tmp/assets/git-client-linux-x86_64.tar.gz
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --notes-file /tmp/notes.md \
+            "${args[@]}" \
+            "/tmp/assets/git-client-linux-x86_64.tar.gz" \
+            "/tmp/assets/$PACKAGE_NAME" \
+            "/tmp/assets/SHA256SUMS"
