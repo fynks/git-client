@@ -188,6 +188,7 @@ jobs:
             args+=(--prerelease)
           fi
           gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
             --title "$TAG" \
             --notes-file /tmp/notes.md \
             "${args[@]}" \
