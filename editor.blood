@@ -367,11 +367,11 @@ pub fn save_editor_document(mut ed: EditorState, repo_root: str, kind: SaveKind)
         return .Failed
     }
     let mode = ed.stamp.mode
-    let staged = std.sys.AtomicFile.create(abs, mode) catch { _ =>
+    let staged = std.sys.AtomicFile.create(abs, mode) catch { _ => {
         ed.save_state = .Failed
         ed.error = "Save failed: no temporary file could be created next to the original."
         return .Failed
-    }
+    } }
     let write_err: Option<std.sys.IoError> = try {
         std.sys.AtomicFile.write_all(staged, bytes.view_of())?
         std.Option.None
@@ -403,13 +403,13 @@ pub fn save_editor_document(mut ed: EditorState, repo_root: str, kind: SaveKind)
         ed.error = "Save failed: the file could not be replaced. The previous contents are intact."
         return .Failed
     }
-    let fresh = std.sys.Fs.stat(ed.abs_path) catch { _ =>
+    let fresh = std.sys.Fs.stat(ed.abs_path) catch { _ => {
         ed.saved_rev = ed.doc.rev()
         ed.dirty = false
         ed.save_state = .Failed
         ed.error = "Saved, but the new file details could not be read. Refresh before editing again."
         return .Failed
-    }
+    } }
     ed.stamp = stamp_of(fresh)
     ed.saved_rev = ed.doc.rev()
     ed.dirty = false
