@@ -349,7 +349,7 @@ pub fn apply_index_patch(repo: str, patch: str, direction: PatchDirection) -> ()
     if direction is .Unstage { args.push("--reverse") }
     args.push("-")
     let label = if direction is .Unstage { "Unstaging the hunk" } else { "Staging the hunk" }
-    ensure_ok(label, ["apply"], run_git(repo, args, .{ timeout_ms: 30000, stdin: patch, has_stdin: true }))?
+    ensure_ok(label, ["apply"], run_git(repo, args, .{ timeout_ms: 30000, stdin: patch.clone(), has_stdin: true }))?
 }
 
 /// The repository's own file list: tracked files plus the untracked ones Git does

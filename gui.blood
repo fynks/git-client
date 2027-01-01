@@ -772,7 +772,8 @@ fn apply_hunk(mut app: GuiApp, index: u64) needs { std.sys.Env, std.sys.Fs, std.
     match try apply_index_patch(app.status.repo_path, patch, direction) {
         .Ok(_) => {
             reload_gui(mut app)
-            select_change_path(mut app, path, !staged)
+            let next = if staged { FileSection.Unstaged } else { FileSection.Staged }
+            select_change_path(mut app, path, next)
             gui_note(mut app, false, if staged { "Unstaged that hunk." } else { "Staged that hunk." })
         },
         .Err(e) => gui_note(mut app, true, e.message),
@@ -792,9 +793,9 @@ fn focus_change_for(mut app: GuiApp, path: str) {
     }
 }
 
-/// Selects the change for `path` in `staged`, when it is still there. `prefer`
-/// is the section to land on: the one the hunk just moved into.
-fn select_change_path(mut app: GuiApp, path: str, staged: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// Selects the change for `path` in `section`, when it is still there: that is
+/// the section a hunk just moved into, so the panel stays on this file.
+fn select_change_path(mut app: GuiApp, path: str, section: FileSection) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let found: u64 = 0
     let any = false
     let i: u64 = 0
@@ -802,7 +803,7 @@ fn select_change_path(mut app: GuiApp, path: str, staged: bool) needs { std.sys.
         if app.status.files[i].path == path {
             if !any { found = i }
             any = true
-            if (app.status.files[i].section is .Staged) == staged {
+            if app.status.files[i].section == section {
                 found = i
                 break
             }
