@@ -657,7 +657,7 @@ fn leave_edit_mode(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
 /// Re-filters the picker over the borrowed file list, so a keystroke copies
 /// only the matches.
 fn refilter_picker(mut app: GuiApp, text: str) {
-    app.picker_query = text
+    app.picker_query = text.clone()
     let matches = filter_repo_files(app.picker_files, app.picker_query, PICKER_ROW_LIMIT)
     app.picker_matches = matches
 }
