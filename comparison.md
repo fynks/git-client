@@ -12,12 +12,12 @@ measurements in sections 3 and 4 and updates their numbers.
 | | `main` | this branch |
 | --- | --- | --- |
 | Viewing changes | diff only | diff, plus a real text editor in the same panel |
-| Opening a file | — | `Edit` on the diff title row, or `Ctrl+P` over a repo-wide picker |
+| Opening a file | — | `Edit` on the diff title row, or a click in the Explorer tree |
 | Saving | — | `Ctrl+S`, plus a 700 ms debounce that can be switched off |
 | Unsaved work | — | never dropped: switching file, closing the editor, closing the repo all ask first |
 | Outside change | — | detected before the write; offered Reload / Overwrite / Cancel |
 | File types | — | regular UTF-8 files inside the repo, ≤ 1 MiB, symlinks refused |
-| Finding a file | filter over changed files | a foldable tree of every file Git knows, plus `Ctrl+P` |
+| Finding a file | filter over changed files | a foldable tree of every file Git knows, and folders that fold |
 | Finding text | — | `Ctrl+F` over the open file: matches listed by line, click one to land on it |
 | Sidebar | one column of lists, with a path filter above them | two tabs behind an activity bar: Explorer, Source Control |
 | Staging | whole file | whole file, or one hunk from its header row |
@@ -53,13 +53,13 @@ caret, selection or clipboard code was added to this repository.
   window and no repository.
 * `editor.blood` (475 lines) holds every decision about loading and saving: path containment,
   binary/oversize refusal, newline and BOM detection, serialization, conflict stamps, the save
-  itself and the file enumeration for the picker. `gui.blood` only routes messages and draws.
+  itself and the enumeration of the repository's files. `gui.blood` only routes messages and draws.
 * Two new direct dependencies, `ui.doc` and `ui.authority`, both pinned in `package.lock` to
   `refs/tags/v0.0.30` so `blood pkg fetch` is reproducible.
 * `gui.blood` grew by more than the feature strictly needs because the update and draw paths
   were split while adding it: `apply_editor_change`, `arm_autosave`, `dismiss_overlays`,
   `open_repo_guarded`, `close_repo_guarded`, `close_editor_guarded`, `refresh_gui`,
-  `leave_edit_mode`, `refilter_picker`, `draw_status_bar`, `draw_editor_overlays`. That is why
+  `leave_edit_mode`, `empty_state`, `draw_status_bar`, `draw_editor_overlays`. That is why
   `gui_update` and `gui_draw` did not get harder to review even though they gained 20 messages.
 
 ## 3. Binary size
@@ -74,8 +74,9 @@ caret, selection or clipboard code was added to this repository.
 | this branch, after the wheel and the sidebar toggle (`53150115578`) | 4,044,944 | 4.045 MB | 3.857 MiB |
 | this branch, after the one-bar chrome and the density pass (`53151337519`) | 4,047,008 | 4.047 MB | 3.860 MiB |
 | this branch, after the accessibility and nav-label pass (`53152722877`) | 4,049,364 | 4.049 MB | 3.862 MiB |
-| this branch, after the picker removal (`53153442971`) | 4,046,740 | **4.047 MB** | **3.859 MiB** |
-| delta (last row vs `main`) | +81,922 | **+0.082 MB (+2.07 %)** | +0.079 MiB |
+| this branch, after the picker removal (`53153442971`) | 4,046,740 | 4.047 MB | 3.859 MiB |
+| this branch, after the centred empty states (`53154168478`) | 4,047,601 | **4.048 MB** | **3.860 MiB** |
+| delta (last row vs `main`) | +82,783 | **+0.083 MB (+2.09 %)** | +0.079 MiB |
 
 These are the zipped CI artifacts, and the compiler is part of the number: Clang 22 builds a
 different binary from Clang 19, so the same source measures 4,014,503 bytes with one and
@@ -107,9 +108,9 @@ The four 26.04 runs are `53146426522` (1 m 39 s, cold objects), `53146711001` (1
 `53146931669` (1 m 45 s, 39 tests passing), `53147935195` (1 m 20 s, 42 tests passing) and
 `53148873149` (1 m 22 s, 43 tests passing), `53150115578` (1 m 39 s, 43 tests passing) and
 `53151337519` (1 m 24 s, 43 tests passing), `53152722877` (1 m 24 s, 43 tests passing) and
-`53153442971` (1 m 40 s, 41 tests passing). The span is the Test step, which links a native test
-binary on every run and took 22 s, 24 s, 49 s, 30 s, 28 s, 42 s, 24 s, 25 s and 43 s on the same
-sources.
+`53153442971` (1 m 40 s, 41 tests passing) and `53154168478` (2 m 6 s, 43 tests passing). The span
+is the Test step, which links a native test binary on every run and took 22 s, 24 s, 49 s, 30 s,
+28 s, 42 s, 24 s, 25 s, 43 s and 42 s on the same sources.
 
 ### The Ubuntu 26.04 runner
 
@@ -189,8 +190,10 @@ claimed:
    something this branch can shrink, so the step is left at what the code costs and the numbers
    are published instead of guessed at.
 
-The suite itself: 41 tests in four modules — `ops_tests` 23, `editor_tests` 13, `gui_tests` 1,
-`icons_tests` 4 — and each can fail on its own. Thirteen of them are the editor, the file tree and
+The suite itself: 43 tests in four modules — `ops_tests` 23, `editor_tests` 13, `gui_tests` 1,
+`icons_tests` 6 — and each can fail on its own. Two of the icon tests walk the paths the sidebar
+and the header depend on and assert each one strokes something, so a registered glyph cannot
+quietly draw nothing. Thirteen of them are the editor, the file tree and
 the in-file search: line endings and a BOM round-trip; paths outside the repository are refused; non-text, oversized and
 missing files are refused with a reason; a save keeps the mode and never overwrites an external
 change; stale auto-saves are rejected; the fold, the change badge, the row cap, and the parse and
@@ -221,7 +224,7 @@ those tests rather than becoming separate test functions.
 
 ## 5. Hot paths
 
-What a keystroke, a save and a picker filter now cost. These are code-level statements, not
+What a keystroke, a save and a status refresh now cost. These are code-level statements, not
 timings: the sandbox has no Blood toolchain, so per-frame numbers are measured only by the
 12 s headless smoke run passing, not by a profiler.
 
@@ -258,22 +261,18 @@ typing.
 the panel; leaving Edit mode loads the patch. Clicking through the sidebar in Edit mode is now
 free of subprocesses.
 
-**A picker keystroke.** `filter_repo_files` borrows the enumerated file list instead of
-receiving a deep copy of up to 2,000 strings, so a keystroke copies only the matches. Rows are
-capped at 24 (down from 60), icons/rows drawn from the same helpers as the sidebar.
-
 **Idle.** Editing does not pay for the diff view at all: `draw_editor_panel` returns before the
 2,000-row diff rebuild, so scrolling and typing never touch the patch parser.
 
 ## 5a. The workbench pass: every file, and hunks
 
-The editor could only be reached from a change or from `Ctrl+P`. The sidebar now carries the
+The editor could only be reached from a change. The sidebar now carries the
 repository itself, and the diff can be staged a hunk at a time.
 
 **The file tree.** `git ls-files -z --cached --others --exclude-standard` is the list: tracked
 files plus untracked files Git does not ignore. Git decides what a repository file is, so
-`.gitignore` is honoured without this app parsing it, and the directory-walking enumerator the
-picker used (`list_repo_files`, 40 lines) is gone. Both the tree and `Ctrl+P` read the one list.
+`.gitignore` is honoured without this app parsing it, and the directory-walking enumerator
+(`list_repo_files`, 40 lines) is gone, and one list feeds the tree.
 
 `tree.blood` folds that sorted list into rows: a directory becomes one row and contributes its
 children only when its path is in the expanded set. The fold is a stack of open directory paths
@@ -320,10 +319,9 @@ from scratch, and the only new colours are the existing `color_ok/warn/bad/muted
 | save state | `save_state_label` words + `save_state_color` role colour, never an icon alone |
 | Save button | `action_btn` when the buffer is dirty, `draw_button(.Disabled)` when it is not |
 | conflict notice | `notice(...)` with the warn tint, plus `action_btn` row |
-| empty state | `lucide_icon` + muted label + `button`, same shape as the clean-tree and no-selection states |
-| file picker | `ui.kit.dialog` + `field` + `scroll` + `list_btn` + `empty_row` |
+| empty state | `empty_state(...)`: a 28 pt `lucide_icon`, the state as a title, the next step muted under it, centred in the panel |
 | unsaved guard | `ui.kit.dialog` + `button(.Secondary/.Danger/.Primary)` |
-| status bar | `draw_status_bar`, extracted so the key hint can name `Ctrl+P` |
+| status bar | `draw_status_bar`, extracted so the key hint can name `Ctrl+O` |
 
 Deliberate consistency choices: 28 px compact actions inside the panel and 32 px controls in
 dialogs (matching the existing diff header and dialogs), muted secondary text for the folder
@@ -339,9 +337,13 @@ file's identity while auto-save, reload and the view switch sit in the meta row.
   way out. (This was found by a test, not by hand.)
 * `EditorModeEdit` disappeared; the diff title row's `Edit` action goes through the same
   `enter_edit_mode` as the toggle, which is what always happened in practice.
-* The status bar names `Ctrl+P` whenever a repository is open.
-* `Ctrl+W` closes the file and `Ctrl+Q` quits, both through the unsaved-changes guard; `Ctrl+P`
-  now closes the picker when it is already open instead of walking the tree again.
+* The status bar names `Ctrl+O` whenever no repository is open.
+* `Ctrl+W` closes the file and `Ctrl+Q` quits, both through the unsaved-changes guard.
+* Every empty state is one helper and sits in the middle of its pane, not in the top-left
+  corner: a clean tree, no selection, no repository and no open file all read the same way.
+* The icons are stroked at 2.0 of Lucide's 24-unit grid instead of 1.5, so a 14 pt folder is a
+  1.17 pt line rather than a 0.75 pt ghost. Two tests now assert that a registered path paints
+  something.
 
 ## 8. What is still not done
 
