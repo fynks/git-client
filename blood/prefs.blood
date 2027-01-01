@@ -47,7 +47,7 @@ pub fn save_last_repository(path: str) needs { std.sys.Env, std.sys.Fs } {
         .Ok(_) => {},
         .Err(_) => return,
     }
-    let mut obj = std.json.object()
+    let obj = std.json.object()
     obj.push("schemaVersion", std.json.Value.from_u64(1))
     if path.len() > 0 {
         obj.push("lastRepositoryPath", .Str { value: path.clone() })

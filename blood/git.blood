@@ -33,7 +33,7 @@ pub fn git_bin() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 /// The child environment as an `EnvMap`, which `RawCommand` needs so a path that
 /// is not valid UTF-8 can still be handed to Git byte for byte.
 priv fn env_map(read_only: bool) -> std.sys.EnvMap needs { std.sys.Env } {
-    let mut pairs: Vec<(str, str)> = []
+    let pairs: Vec<(str, str)> = []
     for line in env_entries(read_only) {
         let cut = line.find("=") ?? line.len()
         pairs.push((line[0..cut].clone(), line[cut + 1..line.len()].clone()))
@@ -154,14 +154,14 @@ pub fn run_git_bytes(cwd: str, argv: Vec<std.bytes.Bytes>, opts: RunOpts) -> Git
     if cwd.len() > 0 && !(std.sys.Fs.exists(cwd) ?? false) {
         return failed_result(false, true, "The folder no longer exists.")
     }
-    let mut words: Vec<std.bytes.Bytes> = []
+    let words: Vec<std.bytes.Bytes> = []
     words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(bin)))
     words.push(std.bytes.Bytes.from_vec(std.bytes.of_str("--literal-pathspecs")))
     for a in argv { words.push(a.clone()) }
-    let mut cmd = std.sys.RawCommand.new(move words)
+    let cmd = std.sys.RawCommand.new(move words)
     std.sys.RawCommand.in_dir(mut cmd, cwd)
     cmd.env = .Some(env_map(opts.read_only))
-    let mut outs = match try std.sys.run_bytes_batch([cmd], 1) {
+    let outs = match try std.sys.run_bytes_batch([cmd], 1) {
         .Ok(v) => v,
         .Err(_) => return failed_result(git_bin() is .None, cwd.len() > 0 && !(std.sys.Fs.exists(cwd) ?? false), "Could not start Git."),
     }

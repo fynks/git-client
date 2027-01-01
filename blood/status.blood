@@ -95,7 +95,7 @@ priv fn RecCursor.is_empty(c: RecCursor) -> bool { c.rest.len() == 0 }
 /// The remainder of a record after `fields` space-separated tokens, so names
 /// with spaces, tabs or newlines survive.
 priv fn rest_after(rec: std.bytes.Bytes, fields: u64) -> std.bytes.Bytes {
-    let mut cut = RecCursor.new(rec)
+    let cut = RecCursor.new(rec)
     let i: u64 = 0
     while i < fields && !RecCursor.is_empty(cut) {
         let _ = RecCursor.take(cut)
@@ -105,9 +105,9 @@ priv fn rest_after(rec: std.bytes.Bytes, fields: u64) -> std.bytes.Bytes {
 }
 
 priv fn field_at(rec: std.bytes.Bytes, index: u64) -> std.bytes.Bytes {
-    let mut c = RecCursor.new(rec)
+    let c = RecCursor.new(rec)
     let i: u64 = 0
-    let mut out = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
     while i <= index && !RecCursor.is_empty(c) {
         let t = RecCursor.take(c)
         if i == index { out = t }
