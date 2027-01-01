@@ -111,6 +111,10 @@ five rather than becoming separate test functions.
   index when that cannot resolve. **No measurable gain**: the 24.04 image ships no usable index,
   so the fallback path runs every time. The archives themselves were already cached. Left in
   because it is correct and costs nothing, but it is not a win and is not counted as one.
+* `blood test --engine vm` was tried and dropped. The VM engine cannot run 11 of the 31 tests at
+  all — `host effects require native execution`, which is every test that touches the filesystem
+  or Git — and the tests it *can* run are slower there (about 250 ms each against 3 ms native).
+  A step that refuses a third of the suite is worse than a step that takes 20 s.
 * Not done on purpose: `blood check` stays a separate step (the test binary does not link
   `main.blood`'s entry path, so it is not redundant); the smoke test stays at 12 s (it is the
   only end-to-end check that the window opens); the three caches stay separate (merging them

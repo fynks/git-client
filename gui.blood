@@ -364,7 +364,7 @@ fn save_open_editor(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Pr
 /// Debounced auto-save. A message whose document generation or revision is no
 /// longer current is ignored, so an old timer can never overwrite newer text.
 fn autosave_open_editor(mut app: GuiApp, generation: u64, rev: u64, mut cmds: ui.Cmds<GuiMsg>)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    needs { std.sys.Fs } {
     let repo = app.status.repo_path.clone()
     match app.editor.take() {
         .Some(ed) => {
