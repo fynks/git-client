@@ -2,8 +2,10 @@
 
 This is the second review of the editor work on `arena/0f1496b5-git-client`, after the
 performance pass, the design-system pass and the test trim. Everything below is measured
-from CI on this branch (`53120070010`, green) against the last `main` build (`53110642548`),
-or is a direct code-level comparison. Nothing here is estimated unless it says so.
+from CI on this branch (last run `53144748779`, green) against the last `main` build
+(`53110642548`), or is a direct code-level comparison. Nothing here is estimated unless it says
+so. Section 5a is the second pass: the file tree and hunk staging, which came after the
+measurements in sections 3 and 4 and updates their numbers.
 
 ## 1. What the branch adds
 
@@ -15,6 +17,8 @@ or is a direct code-level comparison. Nothing here is estimated unless it says s
 | Unsaved work | — | never dropped: switching file, closing the editor, closing the repo all ask first |
 | Outside change | — | detected before the write; offered Reload / Overwrite / Cancel |
 | File types | — | regular UTF-8 files inside the repo, ≤ 1 MiB, symlinks refused |
+| Finding a file | filter over changed files | a foldable tree of every file Git knows, plus `Ctrl+P` |
+| Staging | whole file | whole file, or one hunk from its header row |
 
 The editor is `pkg/ui`'s own editor (`ui.SharedDocument` + `v.editor`); no text buffer,
 caret, selection or clipboard code was added to this repository.
@@ -22,16 +26,22 @@ caret, selection or clipboard code was added to this repository.
 ## 2. Code
 
 ```
- README.md          |   9 +-
- editor.blood       | 517 ++++++++++++++++
- editor_tests.blood | 184 +++++++++
- gui.blood          | 780 ++++++++++++++++++++++++++-----
- package.blood      |   2 +
- package.lock       |   2 +
- 6 files changed, 1421 insertions(+), 73 deletions(-)
+ README.md          |   12 +-
+ diff.blood         |   41 ++
+ editor.blood       |  475 +++++++++++++
+ editor_tests.blood |  279 +++++++++++++
+ gui.blood          | 1164 ++++++++++++++++++++++++++++++++++++-----
+ ops.blood          |   38 ++
+ ops_tests.blood    |  108 +++++
+ package.blood      |    2 +
+ tree.blood         |  201 ++++++++
+ 9 files changed, 2205 insertions(+), 115 deletions(-)
 ```
 
-* `editor.blood` (517 lines) holds every decision about loading and saving: path containment,
+* `tree.blood` (201 lines) is the sidebar's tree: it folds Git's sorted file list into rows, keeps
+  the expanded set, and reports the change Git has for each path. Pure, so its tests need no
+  window and no repository.
+* `editor.blood` (475 lines) holds every decision about loading and saving: path containment,
   binary/oversize refusal, newline and BOM detection, serialization, conflict stamps, the save
   itself and the file enumeration for the picker. `gui.blood` only routes messages and draws.
 * Two new direct dependencies, `ui.doc` and `ui.authority`, both pinned in `package.lock` to
@@ -47,12 +57,13 @@ caret, selection or clipboard code was added to this repository.
 | build | bytes | MB (10⁶) | MiB (2²⁰) |
 | --- | --- | --- | --- |
 | `main` CI artifact (`53110642548`) | 3,964,818 | 3.965 MB | 3.781 MiB |
-| this branch CI artifact (`53124548455`) | 4,006,309 | **4.006 MB** | **3.821 MiB** |
-| delta | +41,491 | **+0.041 MB (+1.05 %)** | +0.040 MiB |
+| this branch CI artifact (`53144748779`) | 4,014,503 | **4.015 MB** | **3.828 MiB** |
+| delta | +49,685 | **+0.050 MB (+1.25 %)** | +0.047 MiB |
 
-The executable is still 4 MB: the editor widget, the document history and the authority/registry
-code cost about 1 % of it. For reference the last release artifact of `main` measured 3,965,211
-bytes (3.965 MB).
+The executable is still 4 MB: the editor widget, the document history, the file tree and the
+hunk staging cost about 1 % of it. Of the 49,685 bytes, the editor is 41,491 (measured before the
+tree landed) and the file tree plus hunk staging are the remaining 8,194. For reference the last
+release artifact of `main` measured 3,965,211 bytes (3.965 MB).
 
 ## 4. CI wall time
 
@@ -212,6 +223,49 @@ capped at 24 (down from 60), icons/rows drawn from the same helpers as the sideb
 **Idle.** Editing does not pay for the diff view at all: `draw_editor_panel` returns before the
 2,000-row diff rebuild, so scrolling and typing never touch the patch parser.
 
+## 5a. The workbench pass: every file, and hunks
+
+The editor could only be reached from a change or from `Ctrl+P`. The sidebar now carries the
+repository itself, and the diff can be staged a hunk at a time.
+
+**The file tree.** `git ls-files -z --cached --others --exclude-standard` is the list: tracked
+files plus untracked files Git does not ignore. Git decides what a repository file is, so
+`.gitignore` is honoured without this app parsing it, and the directory-walking enumerator the
+picker used (`list_repo_files`, 40 lines) is gone. Both the tree and `Ctrl+P` read the one list.
+
+`tree.blood` folds that sorted list into rows: a directory becomes one row and contributes its
+children only when its path is in the expanded set. The fold is a stack of open directory paths
+plus one remembered collapsed prefix, so a folded directory costs one row and one `continue` per
+file under it — no per-file ancestor walk, and no recursion. It is pure, so the tests cover
+expansion, the collapsed-subtree skip, the row cap and the status badges without a window.
+
+The tree is bounded twice: 4000 files are read, 400 rows are drawn, and the panel says so
+instead of truncating silently. Each row is a view per frame, which is why the row cap exists.
+
+A changed file shows the same letter the Source Control list uses, work-tree kind first: a path
+that is both staged and modified shows the modification, because that is what the file is now.
+The git state is one lookup over `status.files` while folding, so the two views cannot disagree.
+
+The tree is refolded on a refresh, on an expand click and on a filter keystroke — all in memory.
+Only a refresh asks Git for the list; a save refolds the list it already has, so an explicit save
+still costs one `git status` and no more than before.
+
+**Hunk staging.** Every hunk header in the diff carries one button: *Stage hunk* on the unstaged
+diff, *Unstage hunk* on the staged one. `hunk_patch` rebuilds a patch from the file header Git
+wrote plus that one hunk, and `apply_index_patch` runs a single
+`git apply --cached [--reverse] --whitespace=nowarn`, so Git decides whether the hunk still fits
+and the working tree keeps its own copy of the change either way. After the command the selection
+is re-pointed at the same path in the section the hunk moved into, so the panel does not jump to
+another file.
+
+The button is offered only when it is honest: a modified tracked file, with a complete diff (not
+truncated, not a binary preview). A new file has no index entry to patch piecewise, and a deleted
+or renamed path is a whole-file change; those keep the file-level button. Line-level staging is
+not implemented and is not claimed.
+
+Cost: `+8,194 B` of executable (4.015 MB in total, `+0.050 MB` over `main`), one `git ls-files`
+per refresh (~10 ms on this repository), and no new test-module link.
+
 ## 6. Design system
 
 Every new element is built from the components the app already had; nothing new was styled
@@ -265,6 +319,11 @@ file's identity while auto-save, reload and the view switch sit in the meta row.
   editor's own state machine is tested; the wiring is covered only by the 12 s window smoke,
   which draws but does not type. Closing that gap properly needs a headless scene harness for
   `GuiApp`, which this branch does not add.
+* The sidebar's Files section shares the free height with the Changes list, so on a short window
+  neither is tall. The row cap (400) and the filter are the way through a large repository; a
+  drag handle between the two sections is not implemented.
+* Hunk staging handles modified tracked files only. A new file, a deletion, a rename and a binary
+  change are staged whole, and line-level staging does not exist.
 * Entering Edit mode does not move keyboard focus into the text; the first click does. `pkg/ui`
   builds widget ids from the tree path, so the app cannot name the editor's id for `Cmds.focus`
   without depending on an internal path.

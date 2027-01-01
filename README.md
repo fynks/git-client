@@ -4,7 +4,9 @@ A desktop Git client for reviewing changes, staging, committing, and syncing wit
 
 Written in [Blood](https://github.com/anomalyco/blood) 0.0.30, with Blood's `pkg/ui` for the window. Dark theme only, Breeze Dark colours, Lucide icons.
 
-![Workbench: staged and unstaged changes beside a diff](docs/screenshots/gui-workbench.png)
+![Workbench: the file tree, staged and unstaged changes, and a diff](docs/screenshots/gui-workbench.png)
+
+*The screenshots predate the file tree in the sidebar.*
 
 ![Welcome screen](docs/screenshots/gui-welcome.png)
 
@@ -68,11 +70,12 @@ The release workflow reads the version from the tested executable. When the appl
 
 ## What it does
 
+- **Files:** the sidebar lists every file Git knows about — tracked files and untracked files Git does not ignore — folded into folders. Click a folder to open it, click a file to edit it. A changed file carries the same letter the change lists use.
 - **Changes:** stage, unstage, or discard each file, or all at once. Discard asks first.
 - **Filter:** type in the filter above the file lists to narrow them by path. Stage all and Unstage all are hidden while a filter is active.
 - **Commit:** write a message and commit. Amend the last commit, or undo it. Undo keeps the changes staged and puts the old message back in the box.
-- **Diff:** shows the selected file, inline or side by side. Large diffs are capped, and the window says how many rows it shows.
-- **Edit:** open the selected file, or any text file in the repository, with `Ctrl+P`, and close it again with `Ctrl+W`. Blood's native editor fills the diff panel and scrolls its own text to keep the caret in view: typing, selection, clipboard, undo and redo all come from `pkg/ui`. `Ctrl+S` saves to the working tree; auto-save writes 700 ms after the last edit and can be switched off. The header always spells out the state: Saved, Unsaved changes, Saving, or Save failed. Files are opened only when they are regular UTF-8 files under the repository and at most 1 MiB; a symbolic link is refused. Line endings and a UTF-8 BOM are preserved, saves are atomic, and a file changed by something else is reported as a conflict instead of being overwritten. Unsaved edits are never dropped silently: switching files, closing the editor and closing the repository all ask first.
+- **Diff:** shows the selected file, inline or side by side. Large diffs are capped, and the window says how many rows it shows. Every hunk header has a button: **Stage hunk** on the unstaged diff, **Unstage hunk** on the staged one. It applies that one hunk to the index with `git apply --cached`, so the rest of the file waits in the working tree. It is offered for a modified tracked file with a complete diff; a new, deleted, renamed or binary file is staged whole.
+- **Edit:** open a file from the tree, with `Edit` on the diff title row, or with `Ctrl+P`, and close it again with `Ctrl+W`. Blood's native editor fills the diff panel and scrolls its own text to keep the caret in view: typing, selection, clipboard, undo and redo all come from `pkg/ui`. `Ctrl+S` saves to the working tree; auto-save writes 700 ms after the last edit and can be switched off. The header always spells out the state: Saved, Unsaved changes, Saving, or Save failed. Files are opened only when they are regular UTF-8 files under the repository and at most 1 MiB; a symbolic link is refused. Line endings and a UTF-8 BOM are preserved, saves are atomic, and a file changed by something else is reported as a conflict instead of being overwritten. Unsaved edits are never dropped silently: switching files, closing the editor and closing the repository all ask first.
 - **Sync:** fetch, pull (fast-forward only), and push (default branch only).
 - **Branches:** list, switch, and create.
 - **Open and clone:** choose a folder with `kdialog` or `zenity`. Cancelling the dialog does nothing. The app's own folder browser opens only when neither is installed.
@@ -87,6 +90,7 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 | `ops.blood`, `git.blood` | Git operations and command runner |
 | `model.blood`, `status.blood`, `diff.blood` | Data types, status parsing, diff parsing |
 | `editor.blood` | Editor document state, bounded loading, atomic saving |
+| `tree.blood` | The sidebar's file tree: Git's file list folded into rows |
 | `icons.blood`, `icons/` | Lucide icons, embedded as SVG |
 | `prefs.blood` | Stored preferences |
 | `*_tests.blood` | Tests, run by `blood test` |
@@ -112,6 +116,8 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 - The editor is plain text: no syntax highlighting. `pkg/ui` does not route Page Up, Page Down or mouse-wheel events into its editor yet, so the editor follows the caret instead: clicking, the arrow keys and `Ctrl+Home`/`Ctrl+End` reach every line, but the mouse wheel does not scroll the text. IME composition works through the native shell, but the app cannot call `Scene.reconcile_document` from an app-level update, so a preedit in progress is settled by the next frame rather than remapped in place.
 - `Ctrl+Q` asks before quitting with unsaved edits. Closing the window with the title-bar button still exits at once, because the window runner has no close hook to intercept; auto-save limits that to the last 700 ms of typing.
 - The diff view clips very long lines at the pane edge so they do not wrap into the gutter. Open the file in an editor to read a line beyond the visible width.
+- The file tree reads up to 4000 files and draws up to 400 rows at a time; the filter narrows it, and the panel says when it stops. It shares the sidebar's free height with the change lists, so on a short window neither is tall.
+- Hunk staging covers modified tracked files. New, deleted, renamed and binary changes are staged whole, and staging single lines inside a hunk is not implemented.
 - Blood is pre-alpha and changes between releases. Pin the version.
 
 ## For contributors and agents

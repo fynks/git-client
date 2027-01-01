@@ -10,23 +10,28 @@ Git is the source of truth. Run `git` and show its results. Do not reimplement r
 
 ## Current state
 
-- `main` is the base. All work is on `arena/d84bed7d-git-client`, in PR #12 (open until merged).
+- `main` is the base. All work is on `arena/0f1496b5-git-client`, in PR #15 (open until merged).
 - CI (`.github/workflows/ci.yml`) is green. It runs check, lint, Bandage, test, build, a headless window smoke test, and uploads the build.
 - Release (`.github/workflows/release.yml`) is manual. It reuses CI, then publishes `YYYY-MM-DD-vN`.
-- Features: open, clone, branches, file filter, stage, unstage, discard, commit, amend, undo last commit, diff (inline and side by side), fetch, pull, push, keyboard shortcuts.
+- Features: open, clone, branches, file filter, a file tree of every file Git knows, a native text
+  editor for repository files, stage, unstage (whole file or one hunk), discard, commit, amend,
+  undo last commit, diff (inline and side by side), fetch, pull, push, keyboard shortcuts.
 - Removed on purpose: command palette (Ctrl+Shift+P), History, and Stash, with all their code.
+  The file tree is the navigation; it is not a command palette and does not grow into one.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `main.blood` | Entry point. Opens the window. |
-| `gui.blood` | Window state, messages (`GuiMsg`), update (`gui_update`), drawing (`gui_draw`), buttons, sidebar, diff panel, dialogs. |
-| `ops.blood` | Git operations (`stage_file`, `commit_message`, `undo_last_commit`, `push_branch`, and others). |
+| `gui.blood` | Window state, messages (`GuiMsg`), update (`gui_update`), drawing (`gui_draw`), buttons, sidebar and its file tree, diff panel and its hunk buttons, editor panel, dialogs. |
+| `ops.blood` | Git operations (`stage_file`, `apply_index_patch`, `list_git_files`, `commit_message`, `undo_last_commit`, `push_branch`, and others). |
 | `git.blood` | Runs Git. Byte-safe arguments, timeouts, output caps. |
 | `model.blood` | Types: `FileChange`, `RepoStatus`, `DiffRow`, `BranchInfo`. |
 | `status.blood` | Parses `git status --porcelain=v2 -z`. |
-| `diff.blood` | Parses unified diffs. Caps at `MAX_DIFF_LINES`. |
+| `diff.blood` | Parses unified diffs, and builds a one-hunk patch. Caps at `MAX_DIFF_LINES`. |
+| `editor.blood` | Editor document state, bounded loading, atomic saving. |
+| `tree.blood` | The sidebar's file tree: Git's file list folded into rows (pure). |
 | `icons.blood`, `icons/` | Lucide icons as SVG. Add a name to `icon_svg` and a file to `icons/`. |
 | `prefs.blood` | Last repository, stored in `~/.config/git-client/config.json`. |
 | `*_tests.blood` | Unit and temp-repo tests. |
@@ -68,10 +73,15 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
 
 ## Open items, in priority order
 
-1. **Visual check.** Nothing visual has been verified since the last screenshots. Ask for a screenshot after each UI change.
+1. **Visual check.** The file tree and the hunk buttons have not been seen on screen; the
+   screenshots in `docs/screenshots/` predate the tree, and `README.md` says so. Ask for a
+   screenshot after each UI change.
 2. **Background Git.** Git commands still run from the update path, so a slow network operation can make the window wait. Move them behind a worker and poll with `Cmds.after` when Blood's task API is stable enough for the app.
 3. **Byte-exact diff previews.** Stage, unstage, and discard preserve raw filename bytes; the diff preview still uses the lossy display path for invalid UTF-8 names.
-4. **Remote default-branch tests.** The implementation asks Git for the remote HEAD, but the fallback paths need an integration test against a remote with a non-`main` default branch.
+4. **Hunk staging breadth.** `git apply --cached` is exercised on a modified tracked file only.
+   New-file, deletion and rename hunks are refused in the UI (the file-level button handles
+   them), and line-level staging does not exist.
+5. **Remote default-branch tests.** The implementation asks Git for the remote HEAD, but the fallback paths need an integration test against a remote with a non-`main` default branch.
 
 ## Research sources
 
