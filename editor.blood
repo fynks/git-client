@@ -12,7 +12,6 @@ pub const EDITOR_MAX_LINES: u64 = 16000
 /// Debounce window: one write 700 ms after the last committed edit.
 pub const AUTOSAVE_DELAY_MS: i64 = 700
 /// Rows drawn in the picker: enough to scroll, small enough to stay cheap.
-pub const PICKER_ROW_LIMIT: u64 = 24
 /// Matches an in-file search keeps. Enough to navigate a file, bounded so a
 /// one-character query cannot walk a megabyte and hand back a hundred thousand rows.
 pub const FIND_LIMIT: u64 = 200
@@ -543,26 +542,5 @@ pub fn save_state_label(state: SaveState) -> str {
         .Saving => "Saving...",
         .Failed => "Save failed",
     }
-}
-
-/// Case-insensitive substring match over the repository's file list, capped so a
-/// keystroke copies only the matches.
-pub fn filter_repo_files(files: Vec<str>, query: str, limit: u64) -> Vec<str> {
-    let out: Vec<str> = []
-    let i: u64 = 0
-    while i < files.len() {
-        if out.len() >= limit { break }
-        if file_matches(files[i], query) { out.push(files[i].clone()) }
-        i += 1
-    }
-    out
-}
-
-/// Whether a path contains `query`, case-insensitively: how the `Ctrl+P` picker
-/// filters. A blank query passes every path.
-pub fn file_matches(path: str, query: str) -> bool {
-    let needle = std.text.ascii_lower_str(query.trim())
-    if needle.len() == 0 { return true }
-    std.text.ascii_lower_str(path).contains(needle)
 }
 

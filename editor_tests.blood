@@ -266,14 +266,12 @@ test "the file tree stops at its row cap and says so" {
     assert !build_tree(files, empty, none, 9u64).truncated
 }
 
-test "the file list is NUL-separated and filtered case-insensitively" {
+test "the file list is NUL-separated, capped, and keeps its folder names" {
     let raw = std.bytes.of_str("a.txt\0src/main.blood\0")
     let files = parse_file_list(raw.view_of(), 10u64)
     assert files.len() == 2
     assert files[1] == "src/main.blood"
     assert parse_file_list(raw.view_of(), 1u64).len() == 1
-    assert filter_repo_files(files, "BLOOD", 10u64).len() == 1
-    assert filter_repo_files(files, "nothing", 10u64).len() == 0
     assert list_has(["src", "src/deep"], "src/deep")
     assert !list_has(["src", "src/deep"], "sr")
 }

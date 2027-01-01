@@ -67,10 +67,6 @@ pub enum GuiMsg {
     FindEngaged
     ToggleSidebar
     EditorOpenSelected
-    EditorOpenPicker
-    EditorPickerClose
-    EditorPickerQueryEdited { text: str }
-    EditorPickerPick { index: u64 }
     EditorSaveAndContinue
     EditorDiscardAndContinue
     EditorCancelPending
@@ -155,13 +151,10 @@ pub struct GuiApp {
     pub find_index: u64
     /// The action the unsaved-changes guard is holding back.
     pub pending: EditorPending
-    pub picker_open: bool
-    pub picker_query: str
-    pub picker_matches: Vec<str>
     /// Whether the sidebar's Files section is unfolded.
     pub files_open: bool
-    /// Git's file list for this repository, sorted. Read by the tree and by the
-    /// `Ctrl+P` picker, so neither walks the directory tree itself.
+    /// Git's file list for this repository, sorted. Read by the tree, which never
+    /// walks the directory tree itself.
     pub tree_files: Vec<str>
     /// The rows the tree draws, rebuilt when the list, the expansion or the Git
     /// state changes. Drawing never folds the list again.
@@ -209,9 +202,6 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         find_hits: [],
         find_index: 0,
         pending: .None,
-        picker_open: false,
-        picker_query: "",
-        picker_matches: [],
         files_open: true,
         tree_files: [],
         tree_rows: [],
@@ -315,7 +305,6 @@ fn ask_editor_guard(mut app: GuiApp, pending: EditorPending) {
 fn close_editor(mut app: GuiApp) {
     app.editor = .None
     app.editor_mode = false
-    app.picker_open = false
     reset_find(mut app)
 }
 
@@ -357,7 +346,8 @@ fn clone_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process }
 }
 
 /// Loads `path` from the working tree into a fresh document identity. The
-/// repository is re-checked here, so the picker cannot hand us a stray path.
+/// repository is re-checked here, so a stale sidebar row cannot hand us a path
+/// from the repository that was open before this one.
 fn open_editor_path(mut app: GuiApp, path: str) needs { std.sys.Fs } {
     if !app.status.open {
         gui_note(mut app, true, "Open a repository first.")
@@ -368,7 +358,6 @@ fn open_editor_path(mut app: GuiApp, path: str) needs { std.sys.Fs } {
         .Ok(ed) => {
             app.editor = .Some(ed)
             app.editor_mode = true
-            app.picker_open = false
             reset_find(mut app)
             gui_note(mut app, false, "Editing $path")
         },
@@ -407,33 +396,10 @@ fn enter_edit_mode(mut app: GuiApp) needs { std.sys.Fs } {
         return
     }
     if app.selected >= app.status.files.len() {
-        gui_note(mut app, true, "Pick a file in the sidebar, or press Ctrl+P.")
+        gui_note(mut app, true, "Pick a file in the sidebar first.")
         return
     }
     let path = app.status.files[app.selected].path.clone()
-    request_editor_open(mut app, path)
-}
-
-fn open_file_picker(mut app: GuiApp) {
-    if app.picker_open {
-        app.picker_open = false
-        return
-    }
-    if !app.status.open {
-        gui_note(mut app, true, "Open a repository first.")
-        return
-    }
-    app.picker_open = true
-    app.picker_query = ""
-    // The picker borrows the file list: a keystroke copies only the hits.
-    let matches = filter_repo_files(app.tree_files, app.picker_query, PICKER_ROW_LIMIT)
-    app.picker_matches = matches
-}
-
-fn pick_editor_file(mut app: GuiApp, index: u64) needs { std.sys.Fs } {
-    if index >= app.picker_matches.len() { return }
-    let path = app.picker_matches[index].clone()
-    app.picker_open = false
     request_editor_open(mut app, path)
 }
 
@@ -713,12 +679,8 @@ fn apply_editor_change(mut app: GuiApp, move change: ui.EditorChange, mut cmds: 
     }
 }
 
-/// Esc: the file picker, then the in-file search row, then a dialog.
+/// Esc: the in-file search row, then a dialog.
 fn dismiss_overlays(mut app: GuiApp) {
-    if app.picker_open {
-        app.picker_open = false
-        return
-    }
     if app.find_open {
         app.find_open = false
         return
@@ -777,14 +739,6 @@ fn leave_edit_mode(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     if !app.editor_mode { return }
     app.editor_mode = false
     if app.status.open { reload_gui(mut app) }
-}
-
-/// Re-filters the picker over the borrowed file list, so a keystroke copies
-/// only the matches.
-fn refilter_picker(mut app: GuiApp, text: str) {
-    app.picker_query = text.clone()
-    let matches = filter_repo_files(app.tree_files, app.picker_query, PICKER_ROW_LIMIT)
-    app.picker_matches = matches
 }
 
 /// Points the keyboard at the search field, so typing straight after `Ctrl+F`
@@ -983,10 +937,6 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .EditorClose => close_editor_guarded(mut app),
         .EditorModeDiff => leave_edit_mode(mut app),
         .EditorOpenSelected => enter_edit_mode(mut app),
-        .EditorOpenPicker => open_file_picker(mut app),
-        .EditorPickerClose => app.picker_open = false,
-        .EditorPickerQueryEdited { text } => refilter_picker(mut app, text),
-        .EditorPickerPick { index } => pick_editor_file(mut app, index),
         .EditorSaveAndContinue => save_then_continue(mut app, mut cmds),
         .EditorDiscardAndContinue => {
             app.dialog = .None
@@ -1698,7 +1648,7 @@ fn draw_file_tree(app: GuiApp, mut v: ui.View<GuiMsg>) {
             draw_tree_row(app, mut v, i)
         }
         if app.tree_truncated {
-            empty_row(mut v, "tree-more", "More files than the tree lists. Use Ctrl+P to reach the rest.")
+            empty_row(mut v, "tree-more", "More files than the tree lists. Open a folder to reach the rest.")
         }
     }
 }
@@ -2025,16 +1975,12 @@ fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.row("clean", ui.Box { w: .Fill, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
                 lucide_icon(mut v, "clean-ic", "circle-check", ICON_MARK, color_ok())
                 v.label_styled("Working tree is clean.", text_style(mut v, color_muted()))
-                spacer(mut v, "clean-gap")
-                button(mut v, "clean-open", "folder-open", "Open file", .Secondary, .EditorOpenPicker)
             }
             return
         }
         if app.selected >= app.status.files.len() {
             v.row("diff-noselect", ui.Box { w: .Fill, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
-                v.label_styled("Select a file to see its diff.", text_style(mut v, color_muted()))
-                spacer(mut v, "noselect-gap")
-                button(mut v, "noselect-open", "folder-open", "Open file", .Secondary, .EditorOpenPicker)
+                v.label_styled("Select a file in the sidebar to see its diff.", text_style(mut v, color_muted()))
             }
             return
         }
@@ -2047,7 +1993,6 @@ fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 v.label_styled(folder, single_line_style(mut v, color_muted()))
             }
             spacer(mut v, "title-gap")
-            action_btn(mut v, "diff-open-file", "folder-open", "Open file", .Ghost, .EditorOpenPicker)
             if rel_path_ok(file.path) {
                 action_btn(mut v, "diff-edit-file", "pencil", "Edit", .Secondary, .EditorOpenSelected)
             }
@@ -2242,9 +2187,7 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
             .None => {
                 v.row("ed-empty", ui.Box { w: .Fill, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
                     lucide_icon(mut v, "ed-empty-ic", "file", ICON_MARK, color_muted())
-                    v.label_styled("No file is open. Press Ctrl+P to pick one.", text_style(mut v, color_muted()))
-                    spacer(mut v, "ed-empty-gap")
-                    button(mut v, "ed-empty-open", "folder-open", "Open file", .Secondary, .EditorOpenPicker)
+                    v.label_styled("No file is open. Pick one in the Explorer tab.", text_style(mut v, color_muted()))
                 }
             },
         }
@@ -2271,8 +2214,8 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.key(.Char { ch: 'r' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Refresh)
         v.key(.Enter, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Commit)
         v.key(.Char { ch: 's' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorSave)
-        v.key(.Char { ch: 'p' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorOpenPicker)
         v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .FindOpen)
+        v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .OpenRepo)
         v.key(.Char { ch: 'w' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorClose)
         v.key(.Char { ch: 'b' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .ToggleSidebar)
         v.key(.Char { ch: 'q' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Quit)
@@ -2317,6 +2260,7 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 nav_btn(mut v, "undo-commit", "rotate-ccw", "Undo", .Ghost, .UndoCommitAsk)
                 divider(mut v, "sep-repo")
             }
+            button(mut v, "open", "folder-open", "Open", .Secondary, .OpenRepo)
             button(mut v, "clone", "copy", "Clone", .Secondary, .ClonePrompt)
             if app.status.open { button(mut v, "close-repo", "x", "Close", .Ghost, .CloseRepo) }
         }
@@ -2345,7 +2289,7 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
                     button(mut v, "welcome-open", "folder-open", "Open repository", .Primary, .OpenRepo)
                     button(mut v, "welcome-clone", "copy", "Clone repository", .Secondary, .ClonePrompt)
                 }
-                v.label_styled("Close the repository to open or clone another  ·  ? for shortcuts", text_style(mut v, color_muted()))
+                v.label_styled("Ctrl+O to open  ·  ? for shortcuts", text_style(mut v, color_muted()))
             }
         }
 
@@ -2353,21 +2297,21 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
-/// Dialogs and the picker: they draw over the workbench, in the root stack.
+/// The dialogs that draw over the workbench, in the root stack.
 fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
     if app.dialog is .Help {
         ui.kit.dialog(mut v, "help", true, "Keyboard shortcuts", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
             v.label("Ctrl+R   Refresh")
+            v.label("Ctrl+O   Open repository")
             v.label("Ctrl+Enter   Commit")
             v.label("Ctrl+S   Save the open file")
-            v.label("Ctrl+P   Open a file from this repository")
             v.label("Ctrl+F   Find in the open file, Enter for the next match")
             v.label("Ctrl+B   Show or hide the sidebar")
             v.label("Ctrl+Z / Ctrl+Shift+Z   Undo / redo in the editor")
             v.label("Ctrl+W   Close the open file")
             v.label("Ctrl+Q   Quit")
             v.label("? or Ctrl+/   Keyboard shortcuts")
-            v.label("Esc   Close the picker, the find bar, then a dialog")
+            v.label("Esc   Close the find bar, then a dialog")
             v.row("help-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
                 button(mut v, "help-close", "", "Close", .Primary, .CloseDialog)
             }
@@ -2484,29 +2428,12 @@ fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
         if app.status.open {
             v.label_styled("Ctrl+B sidebar  ·  Ctrl+F find  ·  ? shortcuts", text_style(mut v, color_muted()))
         } else {
-            v.label_styled("? for shortcuts", text_style(mut v, color_muted()))
+            v.label_styled("Ctrl+O open  ·  ? for shortcuts", text_style(mut v, color_muted()))
         }
     }
 }
 
 fn draw_editor_overlays(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    if app.picker_open {
-        ui.kit.dialog(mut v, "picker", true, "Open a file", ui.tokens.Theme.Dark, .EditorPickerClose) { mut v =>
-            v.field("picker-query", "Filter by path", app.picker_query, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.EditorPickerQueryEdited { text: text } })
-            v.label_styled("Files Git lists · up to ${TREE_FILE_LIMIT} files · ${PICKER_ROW_LIMIT} matches shown — type to narrow.", text_style(mut v, color_muted()))
-            v.scroll("picker-list", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 260.0 } }) { mut v =>
-                if app.picker_matches.len() == 0 {
-                    empty_row(mut v, "picker-empty", "No matching files")
-                }
-                for i in 0..app.picker_matches.len() {
-                    list_btn(mut v, "pick-$i", "file", app.picker_matches[i], .EditorPickerPick { index: i })
-                }
-            }
-            v.row("picker-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                button(mut v, "picker-cancel", "", "Cancel", .Secondary, .EditorPickerClose)
-            }
-        }
-    }
     if app.dialog is .EditorUnsaved {
         ui.kit.dialog(mut v, "unsaved", true, "Unsaved changes", ui.tokens.Theme.Dark, .EditorCancelPending) { mut v =>
             v.label(editor_guard_message(app))

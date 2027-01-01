@@ -80,7 +80,8 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
   window. Fixed-height lists inside a column cannot absorb a short window.
 - **The sidebar is two tabs behind an activity bar** (`SidebarTab`, `draw_activity`): Explorer is
   the file tree and nothing else, Source Control is the commit box plus the change lists. There is
-  no path filter any more — `Ctrl+P` searches paths, `Ctrl+F` searches the open file. The tab
+  no path filter and no path picker any more: a file is opened from the tree or with `Edit` on
+  the diff title row, and `Ctrl+F` searches the file that is open. The tab
   already open closes the panel (`sidebar_open`, `Ctrl+B`) and the strip stays one icon wide, so
   the code can have the whole width; the active tab is only marked when the panel is open.
 - **There is one chrome bar.** The header holds the repository, the branch and the git verbs as
