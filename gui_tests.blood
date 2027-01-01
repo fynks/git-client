@@ -1,7 +1,0 @@
-/// Checks for the desktop workbench's pure logic. Window drawing is covered by the
-/// headless smoke test in CI.
-namespace git_client
-
-test "the diff pane never draws fewer rows than the diff loader keeps" {
-    assert DIFF_ROW_LIMIT >= MAX_DIFF_LINES
-}

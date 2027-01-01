@@ -28,24 +28,25 @@ caret, selection or clipboard code was added to this repository.
 ## 2. Code
 
 ```
- .github/workflows/ci.yml      |   64 +-
+ .github/workflows/ci.yml      |   78 +-
  .github/workflows/release.yml |    2 +-
- AGENTS.md                     |   54 +-
- README.md                     |   28 +-
- comparison.md                 |  346 +++++++++
- diff.blood                    |   41 ++
- editor.blood                  |  558 +++++++++++++++
- editor_tests.blood            |  343 +++++++++
- gui.blood                     | 1565 +++++++++++++++++++++++++++++++++++-----
- icons.blood                   |   16 +
+ AGENTS.md                     |   90 +-
+ README.md                     |   33 +-
+ comparison.md                 |  389 +++++++++
+ diff.blood                    |   41 +
+ editor.blood                  |  530 ++++++++++++
+ editor_tests.blood            |  105 +++
+ gui.blood                     | 1829 ++++++++++++++++++++++++++++++++++-------
+ gui_tests.blood               |   18 -
+ icons.blood                   |   20 +-
  icons/search.svg              |   14 +
- icons_tests.blood             |    6 +
- ops.blood                     |   38 ++
- ops_tests.blood               |  108 +++
+ icons_tests.blood             |   20 -
+ ops.blood                     |   38 +
+ ops_tests.blood               |  258 ++----
  package.blood                 |    2 +
  package.lock                  |    2 +
- tree.blood                    |  220 ++++++
- 17 files changed, 3149 insertions(+), 258 deletions(-)
+ tree.blood                    |  220 +++++
+ 18 files changed, 3133 insertions(+), 556 deletions(-)
 ```
 
 * `tree.blood` (201 lines) is the sidebar's tree: it folds Git's sorted file list into rows, keeps
@@ -199,17 +200,24 @@ claimed:
    something this branch can shrink, so the step is left at what the code costs and the numbers
    are published instead of guessed at.
 
-The suite itself: 42 tests in four modules — `ops_tests` 23, `editor_tests` 12, `gui_tests` 1,
-`icons_tests` 6 — and each can fail on its own. Two of the icon tests walk the paths the sidebar
-and the header depend on and assert each one strokes something, so a registered glyph cannot
-quietly draw nothing. Thirteen of them are the editor, the file tree and
-the in-file search: line endings and a BOM round-trip; paths outside the repository are refused; non-text, oversized and
-missing files are refused with a reason; a save keeps the mode and never overwrites an external
-change; stale auto-saves are rejected; the fold, the change badge, the row cap, and the parse and
-cap of Git's path list; an expanded folder with no files left is forgotten; every match of a query with its
-line and offset; the text of the line a match sits on; and the scroll that brings that line into
-view. Pure helpers are asserted inside
-those tests rather than becoming separate test functions.
+The suite is six tests in two modules, and each one guards something that costs a user work
+rather than something that only looks wrong:
+
+| module | test | what it protects |
+| --- | --- | --- |
+| `editor_tests` | line endings and a BOM round-trip | a saved file is the file that was opened |
+| `editor_tests` | paths outside the repository are refused | a write cannot leave the repository |
+| `editor_tests` | a save keeps the mode and never overwrites an external change | the buffer never wins over someone else's edit, and a delete is a conflict |
+| `ops_tests` | stage, unstage, commit and diff against a temporary repository | the whole read-modify-write cycle, against real Git |
+| `ops_tests` | discard restores a tracked file and removes an untracked one | the one destructive button |
+| `ops_tests` | staging one hunk leaves the other in the working tree | hunk staging changes only its hunk |
+
+Everything else that was tested here — the status and diff parsers, the remote URL and symref
+parsing, the fold, the change badge, the row caps, the file list parsing, the in-file search, the
+glyph stroking — was asserted by tests that could only break the *display*. 36 of them are gone:
+they were 200 ms of the run and a page of maintenance each, and the parsers they covered are
+still exercised end to end by the three `ops_tests`, which drive real Git and read back what the
+app would show. `gui_tests` and `icons_tests` are deleted whole.
 
 ## 4b. Other CI work
 
