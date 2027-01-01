@@ -157,7 +157,8 @@ test "a BOM and CRLF survive a load, and are written back unchanged" {
         // A marked edit rewrites the file with the same convention and BOM.
         ed.dirty = true
         assert save_editor_document(mut ed, dir, .Manual) is .Saved
-        assert read_bytes(std.path.join(dir, "crlf.md")) == original
+        let rewritten = read_bytes(std.path.join(dir, "crlf.md"))?
+        assert rewritten == original
         assert !ed.dirty
         assert ed.save_state is .Saved
         assert ed.saved_rev == ed.doc.rev()
@@ -174,7 +175,8 @@ test "a lone CR file keeps CR line endings" {
         assert ed.newlines is .Cr
         ed.dirty = true
         assert save_editor_document(mut ed, dir, .Auto) is .Saved
-        assert read_bytes(std.path.join(dir, "old.txt")) == "first\rsecond\r"
+        let rewritten = read_bytes(std.path.join(dir, "old.txt"))?
+        assert rewritten == "first\rsecond\r"
     }
 }
 
@@ -213,7 +215,7 @@ test "oversized files, binary files and invalid UTF-8 are refused with a reason"
         }
         std.sys.Fs.write_atomic(std.path.join(dir, "ok.txt"), small.view_of())?
         match try open_editor_file(dir, "ok.txt", 5u64) {
-            .Ok(ed) => assert ed.doc.len() == small.len,
+            .Ok(ed) => assert ed.doc.len() == small.len(),
             .Err(_) => assert false,
         }
 
@@ -225,7 +227,7 @@ test "oversized files, binary files and invalid UTF-8 are refused with a reason"
             huge.push_bytes(piece.view_of())
             j += 1
         }
-        assert huge.len > EDITOR_MAX_BYTES
+        assert huge.len() > EDITOR_MAX_BYTES
         std.sys.Fs.write_atomic(std.path.join(dir, "huge.txt"), huge.view_of())?
         match try open_editor_file(dir, "huge.txt", 6u64) {
             .Err(e) => assert e.code == "too_large",
@@ -280,13 +282,15 @@ test "an external change is detected and never overwritten by a save" {
         assert ed.conflict is .ExternalChange
         assert ed.dirty
         assert ed.save_state is .Unsaved
-        assert read_bytes(path) == "theirs\ntwo lines\n"
+        let external = read_bytes(path)?
+        assert external == "theirs\ntwo lines\n"
 
         // Overwrite adopts the external metadata, then writes durably.
         assert overwrite_editor_document(mut ed, dir) is .Saved
         assert !ed.dirty
         assert ed.conflict is .None
-        assert read_bytes(path) == "mine\n"
+        let restored = read_bytes(path)?
+        assert restored == "mine\n"
     }
 }
 

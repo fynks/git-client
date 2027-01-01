@@ -209,7 +209,7 @@ pub fn normalize_to_lf(text: str) -> str {
         i += 1
     }
     // Only CR/LF bytes were rewritten, so this cannot fail; keep a safe default.
-    std.text.from_utf8(move out) catch { _ => "" }
+    std.text.from_utf8(out) catch { _ => "" }
 }
 
 /// Serializes the LF buffer back to the file's own convention, with its BOM.
@@ -361,7 +361,7 @@ pub fn save_editor_document(mut ed: EditorState, repo_root: str, kind: SaveKind)
     ed.error = ""
     let text = serialize_editor_text(ed.doc.text(), ed.newlines, ed.bom)
     let bytes = std.bytes.of_str(text)
-    if bytes.len > EDITOR_MAX_BYTES {
+    if bytes.len() > EDITOR_MAX_BYTES {
         ed.save_state = .Failed
         ed.error = "The document is over the 1 MiB editor limit. Shorten it before saving."
         return .Failed
