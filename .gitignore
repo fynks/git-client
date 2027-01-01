@@ -1,18 +1,5 @@
 # Build output
-/dist/
-/release/
-/.cache/
-# The UI, embedded as a TypeScript module by scripts/embed-ui.ts
-/src/generated/
-
-# Dependencies
-/node_modules/
-
-# Local config / runtime
-*.local
-
-# Bun
-/bun.lockb
+/bin/
 
 # OS / editor
 .DS_Store

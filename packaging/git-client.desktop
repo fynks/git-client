@@ -1,14 +1,12 @@
 [Desktop Entry]
 Type=Application
 Name=Git Client
-Comment=Local native Git GUI served in your browser
+Comment=Local Git GUI
 GenericName=Git Client
 Icon=git-client
-# Point this at wherever you install the AOT binary.
+# Point this at wherever you install the binary (keep libwgpu_native.so beside it).
 Exec=%h/.local/bin/git-client
 Terminal=false
 Categories=Development;RevisionControl;Utility;
 Keywords=git;vcs;repository;
-# The app serves a browser UI and launches your default browser itself.
-MimeType=x-scheme-handler/git-client;
 StartupNotify=true

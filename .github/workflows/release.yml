@@ -1,8 +1,8 @@
 name: Release
 
-# Manual trigger only. Builds the native executable, runs the suites against it,
-# and publishes it as a GitHub release whose tag/title follows YYYY-MM-DD-VX,
-# where X auto-increments (1, 2, ...) within each calendar day.
+# Manual trigger. Builds and tests the Blood client through the CI workflow, then
+# publishes the tested build as a GitHub release named YYYY-MM-DD-vN, where N counts
+# up within each calendar day.
 
 on:
   workflow_dispatch:
@@ -20,141 +20,69 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  publish:
+    needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
-      - name: Checkout (fetch all tags so we can derive the next version)
-        uses: actions/checkout@v7
+      - name: Checkout (fetch tags, so the next release name is known)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+      - name: Download the tested build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          bun-version: "1.5.x"
+          name: git-client-linux-x86_64
+          path: /tmp/build
 
-      - name: Install dependencies (frozen lockfile)
-        run: bun install --frozen-lockfile
-
-      - name: Restore patched ScriptC runtime
-        uses: actions/cache@v6
-        with:
-          path: |
-            node_modules/@scriptc/runtime-linux-x64-gnu
-            .cache/scriptc-runtime
-          key: scriptc-runtime-v2-${{ hashFiles('bun.lock', 'scripts/runtime-patch.ts') }}
-          restore-keys: scriptc-runtime-${{ hashFiles('bun.lock', 'scripts/runtime-patch.ts') }}
-
-      - name: Type check, and ask ScriptC whether everything can be compiled
-        run: bun run check
-
-      - name: Formatting
-        run: bun run fmt:check
-
-      - name: Build the UI and the executable
-        run: bun run build
-
-      - name: Unit and HTTP tests
-        run: bun run test
-
-      - name: Browser tests
-        run: bun run test:browser
-
-      - name: The executable must not need Node.js
+      - name: Check the checksums and package the build
         run: |
-          ldd release/git-client
-          if ldd release/git-client | grep -qi 'node'; then
-            echo "The executable links against a Node.js library." >&2
-            exit 1
-          fi
-          env -i ./release/git-client --version
-
-      - name: Smoke test before publishing
-        run: |
-          PORT=4318
-          GIT_CLIENT_PORT=$PORT ./release/git-client --no-open > /tmp/gc-release.log 2>&1 &
-          SRV=$!
-          for i in $(seq 1 60); do
-            if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
-              break
-            fi
-            sleep 0.5
-          done
-          if ! curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
-            echo "Server did not become healthy. Log:"
-            cat /tmp/gc-release.log
-            kill "$SRV" || true
-            exit 1
-          fi
-          kill "$SRV"
-
-      - name: Build the Arch Linux package (KDE/KDE-menu ready)
-        run: bun run package:arch
-
-      - name: Stage release assets with platform suffix
-        run: |
+          set -euo pipefail
+          cd /tmp/build
+          sha256sum --check SHA256SUMS
           mkdir -p /tmp/assets
-          cp release/git-client /tmp/assets/git-client-linux-x64
-          cp release/git-client-*-x86_64.pkg.tar.zst /tmp/assets/
+          # The executable loads libwgpu_native.so from its own folder, so the two ship together.
+          tar -czf /tmp/assets/git-client-linux-x86_64.tar.gz git-client libwgpu_native.so SHA256SUMS
           ls -lh /tmp/assets
 
-      - name: Compute next release tag (YYYY-MM-DD-VX, X increments per day)
+      - name: Compute the next release name (YYYY-MM-DD-vN)
         id: tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           DATE=$(date +%Y-%m-%d)
           N=1
-          # Keep bumping until neither a git tag nor a GitHub release exists for
-          # that name. Checks both local refs and the remote release list so the
-          # result is correct even if tags haven't been fetched.
+          # Skip names that exist as a local tag or as a GitHub release.
           while git rev-parse "${DATE}-v${N}" >/dev/null 2>&1 \
              || gh release view "${DATE}-v${N}" >/dev/null 2>&1; do
             N=$((N + 1))
           done
-          TAG="${DATE}-v${N}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Next release tag: ${TAG}"
+          echo "tag=${DATE}-v${N}" >> "$GITHUB_OUTPUT"
+          echo "Next release: ${DATE}-v${N}"
 
-      - name: Write release notes
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
-        run: |
-          BINARY=$(stat -c %s /tmp/assets/git-client-linux-x64)
-          KB=$((BINARY / 1024))
-          LIBS=$(ldd release/git-client | awk '/=>/ && $1 !~ /ld-linux/ {print $1}' | paste -sd ',' - | sed 's/,/, /g')
-          {
-            echo "## git-client ${TAG}"
-            echo
-            echo "Automated release produced by the **Release** workflow: built with ScriptC, tested against the compiled executable, and linked only against ${LIBS}."
-            echo
-            echo "| Asset | Platform | Size | How to run |"
-            echo "| --- | --- | --- | --- |"
-            echo "| \`git-client-linux-x64\` | Linux x64 | ${KB} KiB | Native executable, no runtime needed. Run directly: \`./git-client-linux-x64\` |"
-            echo "| \`git-client-*-x86_64.pkg.tar.zst\` | Arch Linux | — | Ready-to-install Arch package (KDE menu icon included): \`sudo pacman -U git-client-*-x86_64.pkg.tar.zst\` |"
-            echo
-            echo "Needs glibc 2.29 or newer, Git 2.30 or newer, and a browser."
-            echo
-            echo "On Arch Linux / EndeavourOS, install the ready-made package instead:"
-            echo
-            echo '```sh'
-            echo 'sudo pacman -U git-client-*-x86_64.pkg.tar.zst'
-            echo '```'
-            echo
-            echo "It installs the binary to \`/usr/bin\`, a KDE menu entry with icon to \`/usr/share/applications\`, and the icons to the hicolor theme."
-          } > /tmp/notes.md
-          cat /tmp/notes.md
-
-      - name: Create GitHub release
+      - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.tag.outputs.tag }}
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          gh release create "$TAG" \
-            --title "$TAG" \
-            --notes-file /tmp/notes.md \
-            $([ "${{ inputs.prerelease }}" = "true" ] && echo "--prerelease") \
-            /tmp/assets/git-client-linux-x64 \
-            /tmp/assets/git-client-*-x86_64.pkg.tar.zst
+          set -euo pipefail
+          cat > /tmp/notes.md <<NOTES
+          ## git-client ${TAG}
+
+          Built and tested by the CI workflow from this commit.
+
+          Download \`git-client-linux-x86_64.tar.gz\`, extract it, and keep \`git-client\` and \`libwgpu_native.so\` in the same folder. Check the files with \`sha256sum -c SHA256SUMS\`.
+
+          Needs Linux x86-64 with Git installed.
+          NOTES
+          args=()
+          [ "$PRERELEASE" = "true" ] && args+=(--prerelease)
+          gh release create "$TAG" --title "$TAG" --notes-file /tmp/notes.md "${args[@]}" /tmp/assets/git-client-linux-x86_64.tar.gz

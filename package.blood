@@ -1,0 +1,14 @@
+/// Git Client: a local Git workbench written in Blood.
+Package {
+    name: "git_client"
+    version: "0.2.0"
+    entry: "git_client.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio, .Tty]
+    toolchain: "0.0.30"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

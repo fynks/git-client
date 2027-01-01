@@ -1,0 +1,768 @@
+/// Lucide icons, drawn from the vendored SVG paths onto the Blood canvas.
+/// Linux Blood maps SF Symbol names to fallback glyphs, so the GUI strokes
+/// the real Lucide geometry instead. Lucide is ISC-licensed; see icons/LICENSE.
+namespace git_client
+
+priv struct PathScan {
+    text: str
+    i: u64
+}
+
+priv fn scan_done(s: PathScan) -> bool {
+    s.i >= s.text.len()
+}
+
+priv fn scan_byte(s: PathScan) -> u8 {
+    if scan_done(s) { return 0 }
+    s.text.byte(s.i)
+}
+
+priv fn scan_skip(mut s: PathScan) {
+    while !scan_done(s) {
+        let b = scan_byte(s)
+        if b == ' ' || b == '\n' || b == '\t' || b == '\r' || b == ',' { s.i += 1 }
+        else { break }
+    }
+}
+
+priv fn is_cmd(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn read_f32(mut s: PathScan) -> f32 {
+    scan_skip(mut s)
+    let start = s.i
+    if scan_byte(s) == '+' || scan_byte(s) == '-' { s.i += 1 }
+    while is_digit(scan_byte(s)) { s.i += 1 }
+    if scan_byte(s) == '.' {
+        s.i += 1
+        while is_digit(scan_byte(s)) { s.i += 1 }
+    }
+    if s.i == start { return 0.0 }
+    let raw = s.text[start..s.i].clone()
+    (std.num.parse_f64(raw) ?? 0.0).to_f32()
+}
+
+priv fn read_flag(mut s: PathScan) -> bool {
+    scan_skip(mut s)
+    let b = scan_byte(s)
+    if b == '0' || b == '1' { s.i += 1 }
+    b == '1'
+}
+
+priv fn stroke_style(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width: width, ink: ink, caps: ui.CAP_ROUND }
+}
+
+priv fn map_pt(x: f32, y: f32, scale: f32, pad: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(pad + x * scale, pad + y * scale)
+}
+
+priv fn stroke_line(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, st: ui.canvas.StrokeStyle) {
+    c.line(a, b, st)
+}
+
+/// SVG elliptical arc, sampled into short strokes.
+priv fn stroke_arc(mut c: ui.canvas.Ctx, x1: f32, y1: f32, rx_in: f32, ry_in: f32, phi_deg: f32, large: bool, sweep: bool, x2: f32, y2: f32, scale: f32, pad: f32, st: ui.canvas.StrokeStyle) {
+    let rx = std.f32.abs(rx_in)
+    let ry = std.f32.abs(ry_in)
+    if rx < 0.001 || ry < 0.001 {
+        stroke_line(mut c, map_pt(x1, y1, scale, pad), map_pt(x2, y2, scale, pad), st)
+        return
+    }
+    let phi = phi_deg * std.f32.PI / 180.0
+    let cos_p = std.f32.cos(phi)
+    let sin_p = std.f32.sin(phi)
+    let dx = (x1 - x2) / 2.0
+    let dy = (y1 - y2) / 2.0
+    let x1p = cos_p * dx + sin_p * dy
+    let y1p = 0.0 - sin_p * dx + cos_p * dy
+    let rx2 = rx * rx
+    let ry2 = ry * ry
+    let lam = (x1p * x1p) / rx2 + (y1p * y1p) / ry2
+    let rx_u = if lam > 1.0 { rx * std.f32.sqrt(lam) } else { rx }
+    let ry_u = if lam > 1.0 { ry * std.f32.sqrt(lam) } else { ry }
+    let rx2u = rx_u * rx_u
+    let ry2u = ry_u * ry_u
+    let num = rx2u * ry2u - rx2u * y1p * y1p - ry2u * x1p * x1p
+    let den = rx2u * y1p * y1p + ry2u * x1p * x1p
+    let coef = if den <= 0.0 { 0.0 } else {
+        let v = num / den
+        let root = if v < 0.0 { 0.0 } else { std.f32.sqrt(v) }
+        if large == sweep { 0.0 - root } else { root }
+    }
+    let cxp = coef * (rx_u * y1p / ry_u)
+    let cyp = coef * (0.0 - ry_u * x1p / rx_u)
+    let cx = cos_p * cxp - sin_p * cyp + (x1 + x2) / 2.0
+    let cy = sin_p * cxp + cos_p * cyp + (y1 + y2) / 2.0
+    let ux = (x1p - cxp) / rx_u
+    let uy = (y1p - cyp) / ry_u
+    let vx = (0.0 - x1p - cxp) / rx_u
+    let vy = (0.0 - y1p - cyp) / ry_u
+    let theta1 = std.f32.atan2(uy, ux)
+    let cross = ux * vy - uy * vx
+    let dot = ux * vx + uy * vy
+    let delta = std.f32.atan2(cross, dot)
+    let delta_adj = if !sweep && delta > 0.0 { delta - std.f32.TAU } else if sweep && delta < 0.0 { delta + std.f32.TAU } else { delta }
+    let steps: u64 = 12
+    let prev = map_pt(x1, y1, scale, pad)
+    for i in 1..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        let ang = theta1 + delta_adj * t
+        let px = rx_u * std.f32.cos(ang)
+        let py = ry_u * std.f32.sin(ang)
+        let x = cos_p * px - sin_p * py + cx
+        let y = sin_p * px + cos_p * py + cy
+        let next = map_pt(x, y, scale, pad)
+        stroke_line(mut c, prev, next, st)
+        prev = next
+    }
+}
+
+priv fn stroke_path(mut c: ui.canvas.Ctx, d: str, scale: f32, pad: f32, st: ui.canvas.StrokeStyle) {
+    let s = PathScan { text: d.clone(), i: 0 }
+    let cmd: u8 = 0
+    let cx: f32 = 0.0
+    let cy: f32 = 0.0
+    let sx: f32 = 0.0
+    let sy: f32 = 0.0
+    while !scan_done(s) {
+        scan_skip(mut s)
+        if scan_done(s) { break }
+        let b = scan_byte(s)
+        if is_cmd(b) {
+            cmd = b
+            s.i += 1
+        } else if cmd == 0 {
+            break
+        }
+        let rel = cmd >= 'a' && cmd <= 'z'
+        let op = if rel { cmd - 32 } else { cmd }
+        if op == 'M' {
+            let x = read_f32(mut s)
+            let y = read_f32(mut s)
+            cx = if rel { cx + x } else { x }
+            cy = if rel { cy + y } else { y }
+            sx = cx
+            sy = cy
+            cmd = if rel { 'l' } else { 'L' }
+        } else if op == 'L' {
+            let x = read_f32(mut s)
+            let y = read_f32(mut s)
+            let nx = if rel { cx + x } else { x }
+            let ny = if rel { cy + y } else { y }
+            stroke_line(mut c, map_pt(cx, cy, scale, pad), map_pt(nx, ny, scale, pad), st)
+            cx = nx
+            cy = ny
+        } else if op == 'H' {
+            let x = read_f32(mut s)
+            let nx = if rel { cx + x } else { x }
+            stroke_line(mut c, map_pt(cx, cy, scale, pad), map_pt(nx, cy, scale, pad), st)
+            cx = nx
+        } else if op == 'V' {
+            let y = read_f32(mut s)
+            let ny = if rel { cy + y } else { y }
+            stroke_line(mut c, map_pt(cx, cy, scale, pad), map_pt(cx, ny, scale, pad), st)
+            cy = ny
+        } else if op == 'C' {
+            let x1 = read_f32(mut s)
+            let y1 = read_f32(mut s)
+            let x2 = read_f32(mut s)
+            let y2 = read_f32(mut s)
+            let x = read_f32(mut s)
+            let y = read_f32(mut s)
+            let c1x = if rel { cx + x1 } else { x1 }
+            let c1y = if rel { cy + y1 } else { y1 }
+            let c2x = if rel { cx + x2 } else { x2 }
+            let c2y = if rel { cy + y2 } else { y2 }
+            let nx = if rel { cx + x } else { x }
+            let ny = if rel { cy + y } else { y }
+            c.cubic_bezier(map_pt(cx, cy, scale, pad), map_pt(c1x, c1y, scale, pad), map_pt(c2x, c2y, scale, pad), map_pt(nx, ny, scale, pad), st)
+            cx = nx
+            cy = ny
+        } else if op == 'A' {
+            let rx = read_f32(mut s)
+            let ry = read_f32(mut s)
+            let rot = read_f32(mut s)
+            let large = read_flag(mut s)
+            let sweep = read_flag(mut s)
+            let x = read_f32(mut s)
+            let y = read_f32(mut s)
+            let nx = if rel { cx + x } else { x }
+            let ny = if rel { cy + y } else { y }
+            stroke_arc(mut c, cx, cy, rx, ry, rot, large, sweep, nx, ny, scale, pad, st)
+            cx = nx
+            cy = ny
+        } else if op == 'Z' {
+            stroke_line(mut c, map_pt(cx, cy, scale, pad), map_pt(sx, sy, scale, pad), st)
+            cx = sx
+            cy = sy
+        } else {
+            break
+        }
+    }
+}
+
+priv fn attr_value(tag: str, name: str) -> str {
+    let key = name.clone()
+    key.push("=\"")
+    let at = tag.find(key) ?? tag.len()
+    if at >= tag.len() { return "" }
+    let start = at + key.len()
+    let rest = tag[start..tag.len()].clone()
+    let end = rest.find("\"") ?? rest.len()
+    rest[0..end].clone()
+}
+
+priv fn attr_f32(tag: str, name: str) -> f32 {
+    let raw = attr_value(tag, name)
+    if raw.len() == 0 { return 0.0 }
+    (std.num.parse_f64(raw) ?? 0.0).to_f32()
+}
+
+priv fn stroke_circle(mut c: ui.canvas.Ctx, tag: str, scale: f32, pad: f32, st: ui.canvas.StrokeStyle) {
+    let cx = attr_f32(tag, "cx")
+    let cy = attr_f32(tag, "cy")
+    let r = attr_f32(tag, "r")
+    c.arc(map_pt(cx, cy, scale, pad), r * scale, 0.0, std.f32.TAU, st)
+}
+
+priv fn stroke_line_tag(mut c: ui.canvas.Ctx, tag: str, scale: f32, pad: f32, st: ui.canvas.StrokeStyle) {
+    stroke_line(mut c, map_pt(attr_f32(tag, "x1"), attr_f32(tag, "y1"), scale, pad), map_pt(attr_f32(tag, "x2"), attr_f32(tag, "y2"), scale, pad), st)
+}
+
+priv fn stroke_polyline(mut c: ui.canvas.Ctx, tag: str, scale: f32, pad: f32, st: ui.canvas.StrokeStyle) {
+    let pts = attr_value(tag, "points")
+    let s = PathScan { text: pts, i: 0 }
+    let have = false
+    let px: f32 = 0.0
+    let py: f32 = 0.0
+    while !scan_done(s) {
+        scan_skip(mut s)
+        if scan_done(s) { break }
+        let x = read_f32(mut s)
+        let y = read_f32(mut s)
+        if have { stroke_line(mut c, map_pt(px, py, scale, pad), map_pt(x, y, scale, pad), st) }
+        px = x
+        py = y
+        have = true
+    }
+}
+
+priv fn stroke_round_rect(mut c: ui.canvas.Ctx, tag: str, scale: f32, pad: f32, st: ui.canvas.StrokeStyle) {
+    let x = attr_f32(tag, "x")
+    let y = attr_f32(tag, "y")
+    let w = attr_f32(tag, "width")
+    let h = attr_f32(tag, "height")
+    let rx = attr_f32(tag, "rx")
+    let r = if rx > 0.0 { rx } else { attr_f32(tag, "ry") }
+    if r <= 0.0 {
+        stroke_line(mut c, map_pt(x, y, scale, pad), map_pt(x + w, y, scale, pad), st)
+        stroke_line(mut c, map_pt(x + w, y, scale, pad), map_pt(x + w, y + h, scale, pad), st)
+        stroke_line(mut c, map_pt(x + w, y + h, scale, pad), map_pt(x, y + h, scale, pad), st)
+        stroke_line(mut c, map_pt(x, y + h, scale, pad), map_pt(x, y, scale, pad), st)
+        return
+    }
+    stroke_line(mut c, map_pt(x + r, y, scale, pad), map_pt(x + w - r, y, scale, pad), st)
+    stroke_line(mut c, map_pt(x + w, y + r, scale, pad), map_pt(x + w, y + h - r, scale, pad), st)
+    stroke_line(mut c, map_pt(x + w - r, y + h, scale, pad), map_pt(x + r, y + h, scale, pad), st)
+    stroke_line(mut c, map_pt(x, y + h - r, scale, pad), map_pt(x, y + r, scale, pad), st)
+    c.arc(map_pt(x + w - r, y + r, scale, pad), r * scale, 0.0 - std.f32.HALF_PI, 0.0, st)
+    c.arc(map_pt(x + w - r, y + h - r, scale, pad), r * scale, 0.0, std.f32.HALF_PI, st)
+    c.arc(map_pt(x + r, y + h - r, scale, pad), r * scale, std.f32.HALF_PI, std.f32.PI, st)
+    c.arc(map_pt(x + r, y + r, scale, pad), r * scale, std.f32.PI, std.f32.PI + std.f32.HALF_PI, st)
+}
+
+priv fn next_tag(svg: str, from: u64) -> (str, u64) {
+    if from >= svg.len() { return ("", svg.len()) }
+    let start = svg[from..svg.len()].find("<") ?? (svg.len() - from)
+    if start >= svg.len() - from { return ("", svg.len()) }
+    let at = from + start
+    let rest = svg[at..svg.len()].clone()
+    let end = rest.find(">") ?? rest.len()
+    let tag = rest[0..end].clone()
+    (tag, at + end + 1)
+}
+
+/// Stroke one Lucide icon into a canvas of `size` points.
+pub fn paint_lucide(mut c: ui.canvas.Ctx, name: str, size: f32, ink: ui.Color) {
+    let svg = icon_svg(name)
+    if svg.len() == 0 { return }
+    let pad = 1.0
+    let scale = (size - pad * 2.0) / 24.0
+    let st = stroke_style(ink, 1.5 * scale)
+    let i: u64 = 0
+    while i < svg.len() {
+        let got = next_tag(svg, i)
+        let tag = got.0
+        i = got.1
+        if tag.starts_with("<path") {
+            stroke_path(mut c, attr_value(tag, "d"), scale, pad, st)
+        } else if tag.starts_with("<circle") {
+            stroke_circle(mut c, tag, scale, pad, st)
+        } else if tag.starts_with("<line") {
+            stroke_line_tag(mut c, tag, scale, pad, st)
+        } else if tag.starts_with("<polyline") {
+            stroke_polyline(mut c, tag, scale, pad, st)
+        } else if tag.starts_with("<rect") {
+            stroke_round_rect(mut c, tag, scale, pad, st)
+        }
+    }
+}
+
+/// A Lucide icon of `size` points.
+pub fn lucide_icon(mut v: ui.View<GuiMsg>, key: str, name: str, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        paint_lucide(mut c, name, size, ink)
+    }
+}
+priv fn icon_svg(name: str) -> str {
+    match name {
+        "arrow-down-to-line" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M12 17V3" />
+          <path d="m6 11 6 6 6-6" />
+          <path d="M19 21H5" />
+        </svg>
+        """
+        "arrow-up-from-line" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m18 9-6-6-6 6" />
+          <path d="M12 3v14" />
+          <path d="M5 21h14" />
+        </svg>
+        """
+        "chevron-down" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+        """
+        "chevron-right" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+        """
+        "circle-check" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="12" cy="12" r="10" />
+          <path d="m16 9-5.5 5.5L8 12" />
+        </svg>
+        """
+        "archive" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <rect width="20" height="5" x="2" y="3" rx="1" />
+          <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
+          <path d="M10 12h4" />
+        </svg>
+        """,
+        "arrow-down" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M12 5v14" />
+          <path d="m19 12-7 7-7-7" />
+        </svg>
+        """,
+        "arrow-up" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m5 12 7-7 7 7" />
+          <path d="M12 19V5" />
+        </svg>
+        """,
+        "check" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+        """,
+        "chevron-up" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m18 15-6-6-6 6" />
+        </svg>
+        """,
+        "columns-2" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <rect width="18" height="18" x="3" y="3" rx="2" />
+          <path d="M12 3v18" />
+        </svg>
+        """,
+        "copy" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+          <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+        </svg>
+        """,
+        "rotate-ccw" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+          <path d="M3 3v5h5" />
+        </svg>
+        """,
+        "download" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 15 17 10" />
+          <line x1="12" x2="12" y1="15" y2="3" />
+        </svg>
+        """,
+        "file" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+          <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+        </svg>
+        """,
+        "folder" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+        </svg>
+        """,
+        "folder-open" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
+        </svg>
+        """,
+        "git-branch" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <line x1="6" x2="6" y1="3" y2="15" />
+          <circle cx="18" cy="6" r="3" />
+          <circle cx="6" cy="18" r="3" />
+          <path d="M18 9a9 9 0 0 1-9 9" />
+        </svg>
+        """,
+        "git-commit-horizontal" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="12" cy="12" r="3" />
+          <line x1="3" x2="9" y1="12" y2="12" />
+          <line x1="15" x2="21" y1="12" y2="12" />
+        </svg>
+        """,
+        "git-pull-request" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="18" cy="18" r="3" />
+          <circle cx="6" cy="6" r="3" />
+          <path d="M13 6h3a2 2 0 0 1 2 2v7" />
+          <line x1="6" x2="6" y1="9" y2="21" />
+        </svg>
+        """,
+        "minus" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M5 12h14" />
+        </svg>
+        """,
+        "pencil" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
+          <path d="m15 5 4 4" />
+        </svg>
+        """,
+        "plus" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M5 12h14" />
+          <path d="M12 5v14" />
+        </svg>
+        """,
+        "refresh-cw" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+          <path d="M21 3v5h-5" />
+          <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+          <path d="M8 16H3v5" />
+        </svg>
+        """,
+        "trash-2" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M3 6h18" />
+          <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+          <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+          <line x1="10" x2="10" y1="11" y2="17" />
+          <line x1="14" x2="14" y1="11" y2="17" />
+        </svg>
+        """,
+        "upload" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="17 8 12 3 7 8" />
+          <line x1="12" x2="12" y1="3" y2="15" />
+        </svg>
+        """,
+        "x" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M18 6 6 18" />
+          <path d="m6 6 12 12" />
+        </svg>
+        """,
+        _ => "",
+    }
+}
+
