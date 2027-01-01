@@ -250,58 +250,85 @@ pub fn close_repo(mut state: RepoState) -> RepoStatus needs { std.sys.Env, std.s
     no_repo(is_git_available(), "")
 }
 
-priv fn both_paths(path: str, old_path: str) -> Vec<str> {
-    if old_path.len() > 0 && old_path != path { [old_path.clone(), path.clone()] } else { [path.clone()] }
+/// One Git argument from a literal word. Every argument that reaches Git in a
+/// byte-exact command goes through here, so all of them share one encoding.
+priv fn word(s: str) -> std.bytes.Bytes {
+    std.bytes.Bytes.from_vec(std.bytes.of_str(s))
 }
 
-pub fn stage_file(repo: str, path: str, old_path: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
-    let args: Vec<str> = ["add", "-A", "--"]
-    for p in both_paths(path, old_path) { args.push(p.clone()) }
-    ensure_ok("Staging the file", ["add"], run_git(repo, args, .{ timeout_ms: 30000 }))?
+/// The exact path bytes of a change: its name, preceded by the old name for a
+/// rename. Git wrote these bytes, so they are handed back unchanged.
+priv fn change_paths(file: FileChange) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    if file.old_path.len() > 0 && file.old_path != file.path { out.push(file.old_path_bytes.clone()) }
+    out.push(file.path_bytes.clone())
+    out
+}
+
+/// Stage one change. Both names of a rename are staged, so the rename is recorded.
+pub fn stage_file(repo: str, file: FileChange) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let argv: Vec<std.bytes.Bytes> = []
+    argv.push(word("add"))
+    argv.push(word("-A"))
+    argv.push(word("--"))
+    for p in change_paths(file) { argv.push(p) }
+    ensure_ok("Staging the file", ["add"], run_git_bytes(repo, argv, .{ timeout_ms: 30000 }))?
 }
 
 pub fn stage_all(repo: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
     ensure_ok("Staging the changes", ["add"], run_git(repo, ["add", "-A"], .{ timeout_ms: 30000 }))?
 }
 
-priv fn unstage_args(repo: str, paths: Vec<str>, recursive: bool) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// The argv that moves `paths` out of the index. Before the first commit there
+/// is no HEAD to restore from, so `rm --cached` is used instead.
+priv fn unstage_argv(repo: str, paths: Vec<std.bytes.Bytes>, recursive: bool) -> Vec<std.bytes.Bytes> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let head = run_git(repo, ["rev-parse", "--verify", "--quiet", "HEAD"], .{ read_only: true, timeout_ms: 5000, max_bytes: 4096 })
-    let args: Vec<str> = []
+    let argv: Vec<std.bytes.Bytes> = []
     if head.ok {
-        args.push("restore")
-        args.push("--staged")
-        args.push("--")
+        argv.push(word("restore"))
+        argv.push(word("--staged"))
+        argv.push(word("--"))
     } else {
-        args.push("rm")
-        args.push("--cached")
-        args.push("--force")
-        args.push("--quiet")
-        if recursive { args.push("-r") }
-        args.push("--")
+        argv.push(word("rm"))
+        argv.push(word("--cached"))
+        argv.push(word("--force"))
+        argv.push(word("--quiet"))
+        if recursive { argv.push(word("-r")) }
+        argv.push(word("--"))
     }
-    for p in paths { args.push(p.clone()) }
-    args
+    for p in paths { argv.push(p) }
+    argv
 }
 
-pub fn unstage_file(repo: str, path: str, old_path: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
-    let args = unstage_args(repo, both_paths(path, old_path), false)
-    ensure_ok("Unstaging the file", ["restore"], run_git(repo, args, .{ timeout_ms: 30000 }))?
+pub fn unstage_file(repo: str, file: FileChange) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let argv = unstage_argv(repo, change_paths(file), false)
+    ensure_ok("Unstaging the file", ["restore"], run_git_bytes(repo, argv, .{ timeout_ms: 30000 }))?
 }
 
 pub fn unstage_all(repo: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
-    let args = unstage_args(repo, ["."], true)
-    ensure_ok("Unstaging the changes", ["restore"], run_git(repo, args, .{ timeout_ms: 30000 }))?
+    let everything: Vec<std.bytes.Bytes> = []
+    everything.push(word("."))
+    let argv = unstage_argv(repo, everything, true)
+    ensure_ok("Unstaging the changes", ["restore"], run_git_bytes(repo, argv, .{ timeout_ms: 30000 }))?
 }
 
 /// Throw away work-tree changes for one path. Untracked files are removed.
 pub fn discard_file(repo: str, file: FileChange) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
     if file.kind is .Untracked {
-        ensure_ok("Discarding the file", ["clean"], run_git(repo, ["clean", "-f", "--", file.path.clone()], .{ timeout_ms: 30000 }))?
+        let clean: Vec<std.bytes.Bytes> = []
+        clean.push(word("clean"))
+        clean.push(word("-f"))
+        clean.push(word("--"))
+        clean.push(file.path_bytes.clone())
+        ensure_ok("Discarding the file", ["clean"], run_git_bytes(repo, clean, .{ timeout_ms: 30000 }))?
         return
     }
-    let args: Vec<str> = ["restore", "--worktree", "--"]
-    for p in both_paths(file.path, file.old_path) { args.push(p.clone()) }
-    ensure_ok("Discarding the file", ["restore"], run_git(repo, args, .{ timeout_ms: 30000 }))?
+    let argv: Vec<std.bytes.Bytes> = []
+    argv.push(word("restore"))
+    argv.push(word("--worktree"))
+    argv.push(word("--"))
+    for p in change_paths(file) { argv.push(p) }
+    ensure_ok("Discarding the file", ["restore"], run_git_bytes(repo, argv, .{ timeout_ms: 30000 }))?
 }
 
 pub fn commit_message(repo: str, message: str, amend: bool) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
@@ -488,7 +515,17 @@ pub fn stash_push(repo: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     ensure_ok("Stashing", ["stash"], run_git(repo, ["stash", "push", "-u", "-m", "Git Client stash"], .{ timeout_ms: 30000 }))?
 }
 
-pub fn stash_pop(repo: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
-    ensure_ok("Applying the stash", ["stash"], run_git(repo, ["stash", "pop"], .{ timeout_ms: 30000 }))?
+/// Apply one stash entry by its index. With `drop`, the entry is removed once it
+/// applied cleanly (`stash pop`); otherwise it stays (`stash apply`).
+pub fn stash_apply_at(repo: str, index: u64, drop: bool) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let name = "stash@{$index}"
+    let verb = if drop { "pop" } else { "apply" }
+    ensure_ok("Applying the stash", ["stash"], run_git(repo, ["stash", verb, name], .{ timeout_ms: 30000 }))?
+}
+
+/// Remove one stash entry without applying it.
+pub fn stash_drop_at(repo: str, index: u64) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let name = "stash@{$index}"
+    ensure_ok("Dropping the stash", ["stash"], run_git(repo, ["stash", "drop", name], .{ timeout_ms: 10000 }))?
 }
 

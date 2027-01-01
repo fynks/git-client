@@ -4,19 +4,17 @@ A local Git GUI for the desktop: review changes, stage and commit, fetch, pull a
 
 ## Blood desktop client
 
-The same workbench is also available as a native program written in [Blood](https://github.com/anomalyco/blood) 0.0.28. It lives in [`blood/`](blood/) and does not replace the browser client below. The TypeScript server and Preact UI stay, because they are the packaged desktop build this repository already ships.
+The same workbench is also available as a native desktop program written in [Blood](https://github.com/anomalyco/blood) 0.0.30. It lives in [`blood/`](blood/) and does not replace the browser client below. The TypeScript server and Preact UI stay, because they are the packaged desktop build this repository already ships.
 
-The default front end is a desktop window built with Blood's `pkg/ui`. The terminal client remains available with `--tui`. The window uses the dark theme only, with Breeze Dark colours and Lucide icons.
+The program is a desktop window built with Blood's `pkg/ui`. The window uses the dark theme only, with Breeze Dark colours and Lucide icons.
 
 ![Blood desktop client showing staged and unstaged changes beside a diff](blood/gui-workbench.png)
 
 ![Blood desktop client welcome screen](blood/gui-welcome.png)
 
-![Blood terminal client showing the same workbench](blood/screenshot.png)
-
 ### Build and run the Blood client
 
-You need Blood 0.0.28, Clang 19 or newer, Git, and the Linux window libraries: XCB, xkbcommon, Wayland, FreeType, HarfBuzz, Fontconfig, and wgpu-native v29.
+You need Blood 0.0.30, Clang 19 or newer, Git, and the Linux window libraries: XCB, xkbcommon, Wayland, FreeType, HarfBuzz, Fontconfig, and wgpu-native v29.
 
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh
@@ -29,19 +27,17 @@ blood test
 blood build --release --lto=thin -o bin/git-client
 ./bin/git-client              # desktop window; reopen the last repository if there is one
 ./bin/git-client /path/to/repo
-./bin/git-client --tui        # terminal client
 ```
 
 | Option          | Effect                                 |
 | --------------- | -------------------------------------- |
-| `--tui`         | Open the terminal client               |
 | `--version`     | Print the version                      |
 | `--healthcheck` | Check that Git is available, then exit |
 | `--help`        | Print usage                            |
 
 On Linux, **Open** asks `kdialog`, then `zenity`. If neither is installed, the window shows its own folder browser. Blood's `ui.desktop` file dialogs cover macOS and Windows only.
 
-The window runs on X11, and on Wayland through the same Blood window host. If no window can be opened, the program says so and exits; `--tui` still works.
+The window runs on X11, and on Wayland through the same Blood window host. If no window can be opened, the program says so and exits.
 
 The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json`, or `~/.config/git-client/config.json`.
 
@@ -49,22 +45,16 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 
 | Key                | Action                                            |
 | ------------------ | ------------------------------------------------- |
-| `r`                | Refresh                                           |
-| `o` / `c`          | Open or clone a repository                        |
-| `f` / `p` / `P`    | Fetch, pull (fast-forward only), push             |
-| `Enter` or `Space` | Stage or unstage the selected file                |
-| `S` / `U`          | Stage all or unstage all                          |
-| `d`                | Discard the selected change, after a confirmation |
-| `m`                | Write the commit message; `Ctrl+Enter` commits    |
-| `a`                | Amend the last commit                             |
-| `b`                | Switch or create a branch                         |
-| `h` / `z`          | Show history or the stash                         |
-| `Ctrl+Shift+P`     | Command palette in the desktop window             |
-| `Ctrl+P`           | Command palette in the terminal client            |
+| `Ctrl+R`           | Refresh                                           |
+| `Ctrl+O`           | Open a repository                                 |
+| `Ctrl+Shift+P`     | Command palette                                   |
+| `Ctrl+Enter`       | Commit the staged changes                         |
 | `?`                | Shortcut list                                     |
-| `q`                | Quit                                              |
+| `Esc`              | Close a dialog                                    |
 
-Diffs are loaded only for the selected file, and Git output is capped so a large tree cannot fill memory. Status, remotes and the last repository are cached between refreshes.
+Every other action is a button in the window: stage or unstage a file, discard a change (after a confirmation), fetch, pull (fast-forward only), push (default branch only), switch branches, show history, and apply, pop or drop a single stash entry (drop asks first).
+
+Diffs are loaded only for the selected file, and Git output is capped so a large tree cannot fill memory. A diff longer than the pane shows says how many rows it drew.
 
 ---
 

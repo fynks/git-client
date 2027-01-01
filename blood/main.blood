@@ -1,4 +1,4 @@
-/// Entry point: flags, then the desktop workbench, or the terminal with `--tui`.
+/// Entry point: flags, then the desktop workbench.
 namespace git_client
 
 pub const VERSION: str = "0.2.0"
@@ -25,21 +25,19 @@ fn healthcheck() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys
 }
 
 fn usage() -> str {
-    "Git Client $VERSION\n\nA local Git workbench.\n\nUsage:\n  git-client [PATH]\n  git-client --tui [PATH]\n  git-client --version\n  git-client --healthcheck\n  git-client --help\n\nThe desktop window is the default. --tui opens the terminal client.\n"
+    "Git Client $VERSION\n\nA local Git workbench.\n\nUsage:\n  git-client [PATH]\n  git-client --version\n  git-client --healthcheck\n  git-client --help\n\nThe desktop window opens the repository at PATH.\n"
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, ui.WindowHost } {
         let args = std.os.args()
         let i: u64 = 0
         let repo = ""
-        let tui_mode = false
         while i < args.len() {
             let a = args[i].clone()
             if a == "--version" || a == "-v" { return write_out("$VERSION\n") }
             if a == "--help" || a == "-h" { return write_out(usage()) }
             if a == "--healthcheck" { return healthcheck() }
-            if a == "--tui" { tui_mode = true; i += 1; continue }
             if a.starts_with("-") {
                 std.sys.Stdio.eprintln("Unknown option: $a")
                 return 2
@@ -48,10 +46,9 @@ pub fn main() -> u8 {
             i += 1
         }
         if repo.len() > 0 { save_last_repository(repo) }
-        if tui_mode { return start_ui() }
         let code = start_gui()
         if code == 2 {
-            std.sys.Stdio.eprintln("Could not open a window. Run git-client --tui for the terminal client.")
+            std.sys.Stdio.eprintln("Could not open a window. Check that a display is available (DISPLAY or WAYLAND_DISPLAY).")
             return 1
         }
         code

@@ -141,7 +141,7 @@ test "stage, unstage, commit and diff against a temporary repository" {
         assert status.unstaged_count >= 2
         assert status.staged_count == 0
 
-        stage_file(dir, "README.md", "")?
+        stage_file(dir, change_of("README.md", .Modified, .Unstaged))?
         let staged = status_of(mut state)
         assert staged.staged_count == 1
         let diff = diff_of(dir, "README.md", true, .Modified)?
@@ -149,7 +149,7 @@ test "stage, unstage, commit and diff against a temporary repository" {
         assert diff.added >= 1
         assert diff.diff.contains("changed")
 
-        unstage_file(dir, "README.md", "")?
+        unstage_file(dir, change_of("README.md", .Modified, .Staged))?
         let unstaged = status_of(mut state)
         assert unstaged.staged_count == 0
 
@@ -177,8 +177,8 @@ test "discard restores a tracked file and removes an untracked one" {
         std.sys.write_text(std.path.join(dir, "keep.txt"), "changed\n")?
         std.sys.write_text(std.path.join(dir, "scratch.txt"), "tmp\n")?
 
-        discard_file(dir, FileChange { id: "unstaged:keep.txt", path: "keep.txt", old_path: "", path_bytes: std.bytes.Bytes.from_vec(std.bytes.of_str("keep.txt")), old_path_bytes: std.bytes.Bytes.new(), kind: .Modified, section: .Unstaged, similarity: 0 })?
-        discard_file(dir, FileChange { id: "unstaged:scratch.txt", path: "scratch.txt", old_path: "", path_bytes: std.bytes.Bytes.from_vec(std.bytes.of_str("scratch.txt")), old_path_bytes: std.bytes.Bytes.new(), kind: .Untracked, section: .Unstaged, similarity: 0 })?
+        discard_file(dir, change_of("keep.txt", .Modified, .Unstaged))?
+        discard_file(dir, change_of("scratch.txt", .Untracked, .Unstaged))?
 
         let state = create_repo_state(dir)
         let status = status_of(mut state)
@@ -207,6 +207,20 @@ test "branches can be created and switched" {
     }
 }
 
+/// A change record for a plain path, as `status_of` builds one.
+fn change_of(path: str, kind: ChangeKind, section: FileSection) -> FileChange {
+    FileChange {
+        id: "",
+        path: path.clone(),
+        old_path: "",
+        path_bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(path)),
+        old_path_bytes: std.bytes.Bytes.new(),
+        kind: kind,
+        section: section,
+        similarity: 0,
+    }
+}
+
 test "stash hides work and pop restores it" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("gc-stash-")?
@@ -221,7 +235,35 @@ test "stash hides work and pop restores it" {
         let state = create_repo_state(dir)
         assert status_of(mut state).files.len() == 0
         assert list_stashes(dir).len() == 1
-        stash_pop(dir)?
+        stash_apply_at(dir, 0, true)?
+        assert status_of(mut state).unstaged_count >= 1
+        assert list_stashes(dir).len() == 0
+    }
+}
+
+test "per-stash apply and drop address the named entry" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gc-stash-each-")?
+        defer std.r#test.TempDir.close_quiet(tmp)
+        let dir = tmp.path()
+        init_repo(dir)
+        std.sys.write_text(std.path.join(dir, "a.txt"), "a\n")?
+        git_ok(dir, ["add", "--all"])
+        git_ok(dir, ["commit", "--quiet", "--message", "Initial"])
+        std.sys.write_text(std.path.join(dir, "a.txt"), "first\n")?
+        stash_push(dir)?
+        std.sys.write_text(std.path.join(dir, "a.txt"), "second\n")?
+        stash_push(dir)?
+        assert list_stashes(dir).len() == 2
+        // stash@{0} is the newest entry; dropping index 1 leaves it alone.
+        stash_drop_at(dir, 1)?
+        let left = list_stashes(dir)
+        assert left.len() == 1
+        assert left[0].subject.contains("Git Client stash")
+        // Applying without dropping keeps the entry.
+        stash_apply_at(dir, 0, false)?
+        assert list_stashes(dir).len() == 1
+        let state = create_repo_state(dir)
         assert status_of(mut state).unstaged_count >= 1
     }
 }

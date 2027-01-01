@@ -1,9 +1,8 @@
 name: Blood
 
-# Build and test the Blood client. The desktop window is the default front end;
-# the terminal client is `--tui`. The TypeScript browser client keeps its own
-# workflow. The build itself does not open a window; the last job smokes the real
-# window under Xvfb.
+# Build and test the Blood desktop client. The TypeScript browser client keeps its
+# own workflow. The build itself does not open a window; the last step smokes the
+# real window under Xvfb.
 #
 # Every external download is pinned to an exact version and checked against a
 # published SHA-256 digest, and the installed compiler version is asserted.

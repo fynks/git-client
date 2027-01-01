@@ -1,0 +1,31 @@
+/// Checks for the desktop workbench's pure logic: the command palette and the
+/// diff row cap. Window drawing is covered by the headless smoke test in CI.
+namespace git_client
+
+test "an empty palette query lists every command" {
+    assert palette_hits("").len() == gui_commands().len()
+}
+
+test "the palette filter ignores case and matches title, hint and group" {
+    let hits = palette_hits("STASH")
+    assert hits.len() == 1
+    assert gui_commands()[hits[0]].id == 12
+    // "Remote" is a group: every command in it matches.
+    let remote = palette_hits("remote")
+    assert remote.len() == 3
+}
+
+test "the palette filter returns nothing for an unknown query" {
+    assert palette_hits("no such command").len() == 0
+}
+
+test "every palette command sends a message" {
+    for c in gui_commands() {
+        assert command_msg(c.id) is .Some(_)
+    }
+    assert command_msg(0) is .None
+}
+
+test "the diff pane never draws fewer rows than the diff loader keeps" {
+    assert DIFF_ROW_LIMIT >= MAX_DIFF_LINES
+}

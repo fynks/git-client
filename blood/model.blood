@@ -1,4 +1,4 @@
-/// Shared types for the Git operations layer and the terminal UI.
+/// Shared types for the Git operations layer and the desktop UI.
 namespace git_client
 
 @derive(Copy, Eq, Show)

@@ -1,5 +1,5 @@
 /// Native desktop workbench, modelled on VS Code's Source Control view.
-/// Dark theme only. The terminal client stays available with `--tui`.
+/// Dark theme only.
 namespace git_client
 
 pub enum GuiMsg {
@@ -39,7 +39,10 @@ pub enum GuiMsg {
     BranchPick { index: u64 }
     BranchCreate
     StashPush
-    StashPop
+    StashApply { index: u64 }
+    StashPop { index: u64 }
+    StashDropAsk { index: u64 }
+    ConfirmStashDrop
     DoClone
     PalettePick { index: u64 }
     Quit
@@ -52,6 +55,7 @@ pub enum GuiDialog {
     Clone
     Branches
     ConfirmDiscard
+    ConfirmStashDrop
     Help
     Palette
 }
@@ -83,6 +87,7 @@ pub struct GuiApp {
     pub clone_dest: str
     pub open_path: str
     pub discard_index: u64
+    pub stash_index: u64
 }
 
 pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -116,6 +121,7 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         clone_dest: "",
         open_path: "",
         discard_index: 0,
+        stash_index: 0,
     }
     if app.status.open { load_gui_diff_boot(app) } else { app }
 }
@@ -197,30 +203,71 @@ fn run_git_dialog(program: str, args: Vec<str>) -> str needs { std.sys.Env, std.
     out.stdout.trim().clone()
 }
 
-fn gui_commands() -> Vec<tui.CommandSpec> {
+/// One command-palette entry. `id` selects the message it sends (see `command_msg`).
+pub struct GuiCommand {
+    pub id: u64
+    pub title: str
+    pub hint: str
+    pub shortcut: str
+    pub group: str
+}
+
+fn gui_commands() -> Vec<GuiCommand> {
     [
-        tui.CommandSpec { id: 1, title: "Refresh", hint: "Reload status", shortcut: "Ctrl+R", group: "View" },
-        tui.CommandSpec { id: 2, title: "Open repository", hint: "Choose a folder", shortcut: "Ctrl+O", group: "Repository" },
-        tui.CommandSpec { id: 3, title: "Fetch", hint: "Update remote-tracking refs", shortcut: "", group: "Remote" },
-        tui.CommandSpec { id: 4, title: "Pull", hint: "Fast-forward only", shortcut: "", group: "Remote" },
-        tui.CommandSpec { id: 5, title: "Push", hint: "Default branch only", shortcut: "", group: "Remote" },
-        tui.CommandSpec { id: 6, title: "Stage all", hint: "Stage every change", shortcut: "", group: "Changes" },
-        tui.CommandSpec { id: 7, title: "Unstage all", hint: "Unstage every change", shortcut: "", group: "Changes" },
-        tui.CommandSpec { id: 8, title: "Commit", hint: "Commit staged changes", shortcut: "Ctrl+Enter", group: "Changes" },
-        tui.CommandSpec { id: 9, title: "Toggle amend", hint: "Amend the last commit", shortcut: "", group: "Changes" },
-        tui.CommandSpec { id: 10, title: "Branches", hint: "Switch or create a branch", shortcut: "", group: "Repository" },
-        tui.CommandSpec { id: 11, title: "History", hint: "Show recent commits", shortcut: "", group: "View" },
-        tui.CommandSpec { id: 12, title: "Stash", hint: "Show the stash", shortcut: "", group: "View" },
-        tui.CommandSpec { id: 13, title: "Side-by-side diff", hint: "Toggle the diff layout", shortcut: "", group: "View" },
-        tui.CommandSpec { id: 14, title: "Help", hint: "Keyboard shortcuts", shortcut: "?", group: "View" },
-        tui.CommandSpec { id: 15, title: "Close repository", hint: "Return to the welcome screen", shortcut: "", group: "Repository" },
+        GuiCommand { id: 1, title: "Refresh", hint: "Reload status", shortcut: "Ctrl+R", group: "View" },
+        GuiCommand { id: 2, title: "Open repository", hint: "Choose a folder", shortcut: "Ctrl+O", group: "Repository" },
+        GuiCommand { id: 3, title: "Fetch", hint: "Update remote-tracking refs", shortcut: "", group: "Remote" },
+        GuiCommand { id: 4, title: "Pull", hint: "Fast-forward only", shortcut: "", group: "Remote" },
+        GuiCommand { id: 5, title: "Push", hint: "Default branch only", shortcut: "", group: "Remote" },
+        GuiCommand { id: 6, title: "Stage all", hint: "Stage every change", shortcut: "", group: "Changes" },
+        GuiCommand { id: 7, title: "Unstage all", hint: "Unstage every change", shortcut: "", group: "Changes" },
+        GuiCommand { id: 8, title: "Commit", hint: "Commit staged changes", shortcut: "Ctrl+Enter", group: "Changes" },
+        GuiCommand { id: 9, title: "Toggle amend", hint: "Amend the last commit", shortcut: "", group: "Changes" },
+        GuiCommand { id: 10, title: "Branches", hint: "Switch or create a branch", shortcut: "", group: "Repository" },
+        GuiCommand { id: 11, title: "History", hint: "Show recent commits", shortcut: "", group: "View" },
+        GuiCommand { id: 12, title: "Stash", hint: "Show the stash", shortcut: "", group: "View" },
+        GuiCommand { id: 13, title: "Side-by-side diff", hint: "Toggle the diff layout", shortcut: "", group: "View" },
+        GuiCommand { id: 14, title: "Help", hint: "Keyboard shortcuts", shortcut: "?", group: "View" },
+        GuiCommand { id: 15, title: "Close repository", hint: "Return to the welcome screen", shortcut: "", group: "Repository" },
     ]
 }
 
+/// Indices of the commands whose title, hint or group contains `query`,
+/// ignoring case. An empty query lists every command.
 fn palette_hits(query: str) -> Vec<u64> {
+    let needle = std.text.ascii_lower_str(query.trim())
+    let cmds = gui_commands()
     let hits: Vec<u64> = []
-    tui.filter_commands(gui_commands(), query, mut hits)
+    for i in 0..cmds.len() {
+        if needle.len() == 0 {
+            hits.push(i)
+            continue
+        }
+        let haystack = std.text.ascii_lower_str("${cmds[i].title} ${cmds[i].hint} ${cmds[i].group}")
+        if haystack.contains(needle.clone()) { hits.push(i) }
+    }
     hits
+}
+
+/// The message a command-palette entry sends. The palette and the toolbar
+/// share this one path, so a command behaves the same from either.
+fn command_msg(id: u64) -> Option<GuiMsg> {
+    if id == 1 { return .Some(.Refresh) }
+    if id == 2 { return .Some(.OpenRepo) }
+    if id == 3 { return .Some(.Fetch) }
+    if id == 4 { return .Some(.Pull) }
+    if id == 5 { return .Some(.Push) }
+    if id == 6 { return .Some(.StageAll) }
+    if id == 7 { return .Some(.UnstageAll) }
+    if id == 8 { return .Some(.Commit) }
+    if id == 9 { return .Some(.ToggleAmend) }
+    if id == 10 { return .Some(.OpenBranches) }
+    if id == 11 { return .Some(.ToggleHistory) }
+    if id == 12 { return .Some(.ToggleStash) }
+    if id == 13 { return .Some(.ToggleDiffMode) }
+    if id == 14 { return .Some(.Help) }
+    if id == 15 { return .Some(.CloseRepo) }
+    .None
 }
 
 pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -309,7 +356,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .StageOne { index } => {
             if index < app.status.files.len() {
                 let file = app.status.files[index].clone()
-                match try stage_file(app.status.repo_path, file.path, file.old_path) {
+                match try stage_file(app.status.repo_path, file.clone()) {
                     .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Staged ${file.path}") },
                     .Err(e) => gui_note(mut app, true, e.message),
                 }
@@ -318,7 +365,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .UnstageOne { index } => {
             if index < app.status.files.len() {
                 let file = app.status.files[index].clone()
-                match try unstage_file(app.status.repo_path, file.path, file.old_path) {
+                match try unstage_file(app.status.repo_path, file.clone()) {
                     .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Unstaged ${file.path}") },
                     .Err(e) => gui_note(mut app, true, e.message),
                 }
@@ -397,9 +444,26 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
                 .Err(e) => gui_note(mut app, true, e.message),
             }
         },
-        .StashPop => {
-            match try stash_pop(app.status.repo_path) {
+        .StashApply { index } => {
+            match try stash_apply_at(app.status.repo_path, index, false) {
                 .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Stash applied.") },
+                .Err(e) => gui_note(mut app, true, e.message),
+            }
+        },
+        .StashPop { index } => {
+            match try stash_apply_at(app.status.repo_path, index, true) {
+                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Stash popped.") },
+                .Err(e) => gui_note(mut app, true, e.message),
+            }
+        },
+        .StashDropAsk { index } => {
+            app.stash_index = index
+            app.dialog = .ConfirmStashDrop
+        },
+        .ConfirmStashDrop => {
+            app.dialog = .None
+            match try stash_drop_at(app.status.repo_path, app.stash_index) {
+                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Stash dropped.") },
                 .Err(e) => gui_note(mut app, true, e.message),
             }
         },
@@ -436,25 +500,8 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
                 let hit = hits[index]
                 if hit < cmds_list.len() {
                     app.dialog = .None
-                    let id = cmds_list[hit].id
-                    if id == 1 { reload_gui(mut app) }
-                    else if id == 2 { gui_update(mut app, .OpenRepo, mut cmds) }
-                    else if id == 3 { gui_update(mut app, .Fetch, mut cmds) }
-                    else if id == 4 { gui_update(mut app, .Pull, mut cmds) }
-                    else if id == 5 { gui_update(mut app, .Push, mut cmds) }
-                    else if id == 6 { gui_update(mut app, .StageAll, mut cmds) }
-                    else if id == 7 { gui_update(mut app, .UnstageAll, mut cmds) }
-                    else if id == 8 { gui_update(mut app, .Commit, mut cmds) }
-                    else if id == 9 { app.amend = !app.amend }
-                    else if id == 10 {
-                        app.dialog = .Branches
-                        if app.status.open { app.branches = list_branches(app.status.repo_path) }
-                    }
-                    else if id == 11 { gui_update(mut app, .ToggleHistory, mut cmds) }
-                    else if id == 12 { gui_update(mut app, .ToggleStash, mut cmds) }
-                    else if id == 13 { app.side_by_side = !app.side_by_side }
-                    else if id == 14 { app.dialog = .Help }
-                    else if id == 15 { gui_update(mut app, .CloseRepo, mut cmds) }
+                    let .Some(next) = command_msg(cmds_list[hit].id) else { return }
+                    gui_update(mut app, next, mut cmds)
                 }
             }
         },
@@ -768,11 +815,16 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                         v.label_styled("Stash", text_style(mut v, breeze_text()))
                         v.row("stash-actions", ui.Box { gap: 6.0 }) { mut v =>
                             tool_btn(mut v, "stash-push", "archive", "Stash", .StashPush)
-                            tool_btn(mut v, "stash-pop", "upload", "Pop", .StashPop)
                         }
                         if app.stashes.len() == 0 { v.label_styled("No stashes.", text_style(mut v, breeze_muted())) }
                         for i in 0..app.stashes.len() {
-                            v.text("st-$i", app.stashes[i].subject, text_style(mut v, breeze_text()))
+                            let entry = app.stashes[i].clone()
+                            v.text("st-$i", entry.subject.clone(), text_style(mut v, breeze_text()))
+                            v.row("st-actions-$i", ui.Box { gap: 6.0 }) { mut v =>
+                                tool_btn(mut v, "st-apply-$i", "download", "Apply", .StashApply { index: entry.index })
+                                tool_btn(mut v, "st-pop-$i", "upload", "Pop", .StashPop { index: entry.index })
+                                tool_btn(mut v, "st-drop-$i", "trash-2", "Drop", .StashDropAsk { index: entry.index })
+                            }
                         }
                     }
                 }
@@ -823,6 +875,15 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 v.label("Ctrl+Shift+P commands    Ctrl+R refresh    Ctrl+O open")
                 v.label("Ctrl+Enter commit    ? help    Esc closes a dialog")
                 v.button("help-close", "Close", .CloseDialog)
+            }
+        }
+        if app.dialog is .ConfirmStashDrop {
+            ui.kit.dialog(mut v, "stash-drop", true, "Drop stash", ui.tokens.Theme.Dark, .ConfirmNo) { mut v =>
+                v.label("Drop this stash? Its changes cannot be recovered afterwards.")
+                v.row("stash-drop-actions", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button("stash-drop-no", "Cancel", .ConfirmNo)
+                    v.button("stash-drop-yes", "Drop", .ConfirmStashDrop)
+                }
             }
         }
         if app.dialog is .ConfirmDiscard {
