@@ -2,7 +2,7 @@
 
 This is the second review of the editor work on `arena/0f1496b5-git-client`, after the
 performance pass, the design-system pass and the test trim. Everything below is measured
-from CI on this branch (last run `611c8e8`, green (`53148873149`), `ubuntu-26.04`, Clang 22.1.2) against the
+from CI on this branch (last run `53150115578` at `c786018`, green, `ubuntu-26.04`, Clang 22.1.2) against the
 last `main` build (`53110642548`), or is a direct code-level comparison. Nothing here is estimated unless it says
 so. Section 5a is the second pass: the file tree and hunk staging, which came after the
 measurements in sections 3 and 4 and updates their numbers.
@@ -70,8 +70,9 @@ caret, selection or clipboard code was added to this repository.
 | this branch, Clang 19 on `ubuntu-24.04` (`53144748779`) | 4,014,503 | 4.015 MB | 3.828 MiB |
 | this branch, Clang 22.1.2 on `ubuntu-26.04` (`53146711001`) | 4,036,765 | 4.037 MB | 3.850 MiB |
 | this branch, tabs and `Ctrl+F`, before the polish (`53147935195`) | 4,042,661 | 4.043 MB | 3.855 MiB |
-| this branch, after the sidebar and find polish (`53148873149`) | 4,043,618 | **4.044 MB** | **3.856 MiB** |
-| delta (last row vs `main`) | +78,800 | **+0.079 MB (+1.99 %)** | +0.074 MiB |
+| this branch, after the sidebar and find polish (`53148873149`) | 4,043,618 | 4.044 MB | 3.856 MiB |
+| this branch, after the wheel and the sidebar toggle (`53150115578`) | 4,044,944 | **4.045 MB** | **3.857 MiB** |
+| delta (last row vs `main`) | +80,126 | **+0.080 MB (+2.02 %)** | +0.076 MiB |
 
 These are the zipped CI artifacts, and the compiler is part of the number: Clang 22 builds a
 different binary from Clang 19, so the same source measures 4,014,503 bytes with one and
@@ -101,8 +102,9 @@ is the three `ubuntu-26.04` runs described below.
 
 The four 26.04 runs are `53146426522` (1 m 39 s, cold objects), `53146711001` (1 m 6 s),
 `53146931669` (1 m 45 s, 39 tests passing), `53147935195` (1 m 20 s, 42 tests passing) and
-`53148873149` (1 m 22 s, 43 tests passing). The span is the Test step, which links a native test
-binary on every run and took 22 s, 24 s, 49 s, 30 s and 28 s on the same sources.
+`53148873149` (1 m 22 s, 43 tests passing) and `53150115578` (1 m 39 s, 43 tests passing). The span
+is the Test step, which links a native test binary on every run and took 22 s, 24 s, 49 s, 30 s,
+28 s and 42 s on the same sources.
 
 ### The Ubuntu 26.04 runner
 

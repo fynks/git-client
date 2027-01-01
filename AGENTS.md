@@ -79,10 +79,22 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
   (`scm-sections`) so a long change list scrolls instead of pushing the commit box out of the
   window. Fixed-height lists inside a column cannot absorb a short window.
 - **The sidebar is two tabs behind an activity bar** (`SidebarTab`, `draw_activity`): Explorer is
-  the file tree and nothing else, Source Control is the change lists plus the commit box. There is
-  no path filter any more — `Ctrl+P` searches paths, `Ctrl+F` searches the open file.
+  the file tree and nothing else, Source Control is the commit box plus the change lists. There is
+  no path filter any more — `Ctrl+P` searches paths, `Ctrl+F` searches the open file. The tab
+  already open closes the panel (`sidebar_open`, `Ctrl+B`) and the strip stays one icon wide, so
+  the code can have the whole width; the active tab is only marked when the panel is open.
 - **A frame never scans the document.** In-file search runs in the update path (`refresh_find`)
   into `find_hits`; `draw_find_bar` only reads them. `find_matches` is pure and tested.
+- **The app owns the wheel, and a focused editor owns its own scroll.** `pkg/ui` does not route
+  the wheel into `View.editor`, so the editor node asks for `Wheel` and sends `EditorScroll` with
+  the node's own rect height as the viewport; the update clamps and writes `pane.scroll_y`. A
+  focused editable pane ignores that value and scrolls by its caret instead, so `EditorScroll`
+  clears the focus (`ui.Id.none()`) once, on the strength of `editor_focused`, which the click
+  handlers on the text and on the query field keep honest. Do not send on `Down` or `Up` from
+  `on_input`: `Reply.Send` consumes the press and the field loses its caret placement.
+- **A selection is painted only on a focused editor.** `slab/editor/chrome.blood` returns early
+  for an unfocused pane, so a find jump focuses the pane (`jump_to_hit` with `grab`). Typing a
+  query must not: the next character would land in the file instead of the field.
 - **A find jump moves the view itself.** `SharedDocument.position` writes the pane's selection and
   its `scroll_y` in one call, and only the scroll moves the view, so `jump_to_hit` passes
   `scroll_for_line` rather than the scroll it found. That function multiplies by
