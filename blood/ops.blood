@@ -271,7 +271,7 @@ pub fn stage_file(repo: str, file: FileChange) -> () needs { std.sys.Env, std.sy
     argv.push(word("add"))
     argv.push(word("-A"))
     argv.push(word("--"))
-    for p in change_paths(file) { argv.push(p) }
+    for p in change_paths(file) { argv.push(p.clone()) }
     ensure_ok("Staging the file", ["add"], run_git_bytes(repo, argv, .{ timeout_ms: 30000 }))?
 }
 
@@ -296,7 +296,7 @@ priv fn unstage_argv(repo: str, paths: Vec<std.bytes.Bytes>, recursive: bool) ->
         if recursive { argv.push(word("-r")) }
         argv.push(word("--"))
     }
-    for p in paths { argv.push(p) }
+    for p in paths { argv.push(p.clone()) }
     argv
 }
 
@@ -327,7 +327,7 @@ pub fn discard_file(repo: str, file: FileChange) -> () needs { std.sys.Env, std.
     argv.push(word("restore"))
     argv.push(word("--worktree"))
     argv.push(word("--"))
-    for p in change_paths(file) { argv.push(p) }
+    for p in change_paths(file) { argv.push(p.clone()) }
     ensure_ok("Discarding the file", ["restore"], run_git_bytes(repo, argv, .{ timeout_ms: 30000 }))?
 }
 

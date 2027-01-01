@@ -123,11 +123,13 @@ pub fn run_git(cwd: str, args: Vec<str>, opts: RunOpts) -> GitResult needs { std
 
 /// The `GitResult` both runners share: raw stdout bytes stay raw, and the text
 /// fields are the lossy view the UI reads.
-priv fn bytes_result(code: u8, out: std.sys.BytesOutput) -> GitResult {
+priv fn bytes_result(code: u8, move out: std.sys.BytesOutput) -> GitResult {
+    let text_out = std.text.from_utf8_lossy(out.stdout.view_of())
+    let text_err = std.text.from_utf8_lossy(out.stderr.view_of())
     GitResult {
-        stdout: std.text.from_utf8_lossy(out.stdout.view_of()),
+        stdout: text_out,
         stdout_bytes: out.stdout,
-        stderr: std.text.from_utf8_lossy(out.stderr.view_of()),
+        stderr: text_err,
         ok: code == 0 && !out.truncated && !out.timed_out,
         code: code,
         truncated: out.truncated,
