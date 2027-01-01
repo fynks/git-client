@@ -1411,7 +1411,7 @@ fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
             }
             spacer(mut v, "title-gap")
             button(mut v, "diff-open-file", "folder-open", "Open file", .Ghost, .EditorOpenPicker)
-            if editable_rel_path(file.path) {
+            if rel_path_ok(file.path) {
                 button(mut v, "diff-edit-file", "pencil", "Edit", .Secondary, .EditorOpenSelected)
             }
         }

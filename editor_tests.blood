@@ -81,11 +81,11 @@ test "repository-relative paths are shape-checked before the disk is touched" {
 }
 
 test "editable_rel_path accepts ordinary files and refuses escapes" {
-    assert editable_rel_path("main.blood")
-    assert editable_rel_path("docs/read me.md")
-    assert !editable_rel_path("..")
-    assert !editable_rel_path(".git/HEAD")
-    assert !editable_rel_path("/tmp/x")
+    assert rel_path_ok("main.blood")
+    assert rel_path_ok("docs/read me.md")
+    assert !rel_path_ok("..")
+    assert !rel_path_ok(".git/HEAD")
+    assert !rel_path_ok("/tmp/x")
 }
 
 test "paths resolve inside the repository and nowhere else" {
