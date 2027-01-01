@@ -83,6 +83,11 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
   no path filter any more — `Ctrl+P` searches paths, `Ctrl+F` searches the open file.
 - **A frame never scans the document.** In-file search runs in the update path (`refresh_find`)
   into `find_hits`; `draw_find_bar` only reads them. `find_matches` is pure and tested.
+- **A find jump moves the view itself.** `SharedDocument.position` writes the pane's selection and
+  its `scroll_y` in one call, and only the scroll moves the view, so `jump_to_hit` passes
+  `scroll_for_line` rather than the scroll it found. That function multiplies by
+  `EDITOR_LINE_H`, the same constant `editor_style` sets as the font's `line_height`: the pitch
+  the editor lays out with is the pitch the jump scrolls by, with no estimate in between.
 
 ## Workflow rules
 
