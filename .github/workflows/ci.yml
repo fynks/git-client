@@ -88,11 +88,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/apt-cache/partial
-          # ubuntu-26.04 ships a populated package index (102 list files, and clang-19
-          # and libxcb1-dev both resolve from it), so the install runs straight away and
-          # the index refresh only happens when it cannot resolve. The archives
-          # themselves come from the cache above, so a warm run downloads nothing.
-          packages="clang-19 unzip xvfb libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers"
+          # ubuntu-26.04 ships a populated package index (102 list files, and every
+          # name below resolves from it), so the install runs straight away and the
+          # index refresh only happens when it cannot resolve. The archives come from
+          # the cache above, so a warm run downloads nothing.
+          #
+          # No clang here on purpose: pkg/ui needs Clang 19 or newer and this image
+          # ships Clang 21.1.8, so its own compiler is enough (the image has no clang-19
+          # at all). The old pin to clang-19 was there because ubuntu-24.04 ships 18.
+          packages="unzip xvfb libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers"
           apt_install() {
             sudo apt-get -o Dir::Cache::Archives=/tmp/apt-cache -o APT::Sandbox::User=root \
               install -y -qq --no-install-recommends $packages
@@ -110,7 +114,7 @@ jobs:
           sudo mkdir -p /usr/local/include/webgpu /usr/local/lib
           sudo cp /tmp/wgpu/include/webgpu/*.h /usr/local/include/webgpu/
           sudo cp /tmp/wgpu/lib/libwgpu_native.a /usr/local/lib/
-          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
+          clang --version | head -1
 
       # apt leaves root-owned lock files in its cache; the cache step must read them.
       - name: Prepare the apt cache for saving
