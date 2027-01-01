@@ -736,7 +736,8 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             app.selected = index
             // While the editor fills the panel there is no diff on screen, so this
             // does not spend a `git diff` on every click; leaving Edit loads it.
-            if app.editor_mode && app.editor is .Some(_) {
+            if app.editor_mode {
+                // The editor fills the panel, so there is no patch to refresh.
                 app.selected = clamp_selected(app.selected, app.status.files.len())
             } else {
                 load_gui_diff(mut app)

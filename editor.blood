@@ -197,9 +197,9 @@ pub fn detect_newlines(text: str) -> NewlineStyle {
 /// disturb a multi-byte UTF-8 sequence.
 pub fn normalize_to_lf(text: str) -> str {
     let b: [u8] = text
-    // No CR anywhere: hand back an owned copy of the buffer. `.to_owned()` is what
-    // turns a view of the caller's text into an owner; a view cannot be returned.
-    if std.bytes.find_byte(b, 0u64, b.len, 13u8) >= b.len { return text.to_owned() }
+    // No CR anywhere: the buffer is already LF, so one pass over the bytes is all
+    // this costs. The result is an owned copy of `text`.
+    if std.bytes.find_byte(b, 0u64, b.len, 13u8) >= b.len { return text.clone() }
     let out: Vec<u8> = []
     let i: u64 = 0
     while i < b.len {
@@ -216,11 +216,11 @@ pub fn normalize_to_lf(text: str) -> str {
 }
 
 /// Serializes the LF buffer back to the file's own convention, with its BOM.
-/// The LF path copies the buffer once, CRLF and CR take one copy plus a single
-/// byte pass, so a save allocates its output once and never a line at a time.
+/// The LF path returns the buffer itself, so it costs one copy of the text, not
+/// one allocation per line; CRLF and CR take a single byte pass over the buffer.
 pub fn serialize_editor_text(text: str, newlines: NewlineStyle, bom: bool) -> str {
     if newlines is .Lf {
-        if !bom { return text.to_owned() }
+        if !bom { return text.clone() }
         return "$UTF8_BOM$text"
     }
     let b: [u8] = text
@@ -374,7 +374,10 @@ pub fn save_editor_document(mut ed: EditorState, repo_root: str, kind: SaveKind)
     }
     ed.save_state = .Saving
     ed.error = ""
-    let text = serialize_editor_text(ed.doc.text(), ed.newlines, ed.bom)
+    // Own the buffer before serializing: the serializers keep a view of their
+    // input, and `ed` is written to below.
+    let source = ed.doc.text().clone()
+    let text = serialize_editor_text(source, ed.newlines, ed.bom)
     let bytes = std.bytes.of_str(text)
     if bytes.len() > EDITOR_MAX_BYTES {
         ed.save_state = .Failed
