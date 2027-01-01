@@ -622,7 +622,7 @@ fn count_badge(mut v: ui.View<GuiMsg>, key: str, count: str) {
 
 /// Grows to fill the free space in a bar, which pushes the controls after it to the right.
 fn spacer(mut v: ui.View<GuiMsg>, key: str) {
-    v.row(key, ui.Box { w: .Fill, h: .Hug }) { mut v => }
+    v.row(key, ui.Box { w: .Fill, h: .Hug }) { _v => }
 }
 
 fn draw_file_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
