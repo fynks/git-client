@@ -321,9 +321,9 @@ test "staging one hunk leaves the other in the working tree" {
         let k: u64 = 1
         while k <= 30 {
             if k == 2 {
-                edited.push("LINE 2\n")
+                edited.push("ALPHA\n")
             } else if k == 28 {
-                edited.push("LINE 28\n")
+                edited.push("OMEGA\n")
             } else {
                 edited.push("line $k\n")
             }
@@ -347,11 +347,12 @@ test "staging one hunk leaves the other in the working tree" {
 
         // Only the first hunk reached the index.
         let staged = diff_of(dir, "lines.txt", true, .Modified)?
-        assert staged.diff.contains("LINE 2")
-        assert !staged.diff.contains("LINE 28")
+        // Distinct markers: "LINE 2" would also match "LINE 28".
+        assert staged.diff.contains("ALPHA")
+        assert !staged.diff.contains("OMEGA")
         let remaining = diff_of(dir, "lines.txt", false, .Modified)?
-        assert remaining.diff.contains("LINE 28")
-        assert !remaining.diff.contains("LINE 2")
+        assert remaining.diff.contains("OMEGA")
+        assert !remaining.diff.contains("ALPHA")
 
         // Unstaging that hunk puts the index back where it was.
         let staged_patch = match hunk_patch(staged.diff, 0u64) {
