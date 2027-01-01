@@ -979,6 +979,8 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
                 app.editor_focused = false
                 refresh_find(mut app)
                 focus_find(mut cmds)
+            } else {
+                gui_note(mut app, true, "Open a file first: Ctrl+F searches the file you are editing.")
             }
         },
         .FindClose => app.find_open = false,
@@ -1486,6 +1488,25 @@ fn count_pill(mut v: ui.View<GuiMsg>, key: str, count: str) {
     }
 }
 
+/// A panel with nothing in it: an icon, what the state is, and what to do next,
+/// centred in the space. An empty state pinned to the corner reads like a row that
+/// failed to load.
+fn empty_state(mut v: ui.View<GuiMsg>, key: str, icon: str, title: str, hint: str) {
+    let st = v.style(ui.Style { ..ui.Style.plain() })
+    v.col(key, ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
+        lucide_icon(mut v, "$key-ic", icon, 28.0, color_muted())
+        v.label_styled(title, title_style(mut v, color_text()))
+        if hint.len() > 0 {
+            v.label_styled(hint, text_style(mut v, color_muted()))
+        }
+    }
+    if hint.len() > 0 {
+        v.describe_label("$title $hint")
+    } else {
+        v.describe_label(title)
+    }
+}
+
 /// A full-width notice: the message on a tinted band.
 fn notice(mut v: ui.View<GuiMsg>, key: str, text: str, ink: ui.Color, tint: ui.Color) {
     let st = v.style(ui.Style { bg: .Some(tint), pad: pad_xy(SPACE_4, SPACE_2), ..ui.Style.plain() })
@@ -1968,20 +1989,15 @@ fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
             return
         }
         if !app.status.open {
-            v.label_styled("Open a repository to review changes.", text_style(mut v, color_muted()))
+            empty_state(mut v, "no-repo", "folder-open", "No repository is open", "Open one with Ctrl+O.")
             return
         }
         if app.status.files.len() == 0 {
-            v.row("clean", ui.Box { w: .Fill, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
-                lucide_icon(mut v, "clean-ic", "circle-check", ICON_MARK, color_ok())
-                v.label_styled("Working tree is clean.", text_style(mut v, color_muted()))
-            }
+            empty_state(mut v, "clean", "circle-check", "Working tree is clean", "Nothing to review, commit or push.")
             return
         }
         if app.selected >= app.status.files.len() {
-            v.row("diff-noselect", ui.Box { w: .Fill, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
-                v.label_styled("Select a file in the sidebar to see its diff.", text_style(mut v, color_muted()))
-            }
+            empty_state(mut v, "diff-noselect", "file", "No file is selected", "Pick a change on the left to see its diff.")
             return
         }
         let file = app.status.files[app.selected].clone()
@@ -2185,10 +2201,7 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 v.on_click(.EditorEngaged)
             },
             .None => {
-                v.row("ed-empty", ui.Box { w: .Fill, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
-                    lucide_icon(mut v, "ed-empty-ic", "file", ICON_MARK, color_muted())
-                    v.label_styled("No file is open. Pick one in the Explorer tab.", text_style(mut v, color_muted()))
-                }
+                empty_state(mut v, "ed-empty", "file", "No file is open", "Pick one in the Explorer tab.")
             },
         }
     }

@@ -294,7 +294,9 @@ pub fn paint_lucide(mut c: ui.canvas.Ctx, name: str, size: f32, ink: ui.Color) {
     if svg.len() == 0 { return }
     let pad = 1.0
     let scale = (size - pad * 2.0) / 24.0
-    let st = stroke_style(ink, 1.5 * scale)
+    // Lucide draws its 24-unit grid at 2: at 14 pt that is 1.17 pt, where 1.5 made a
+    // thin ghost of a folder that reads as nothing on a dark surface.
+    let st = stroke_style(ink, 2.0 * scale)
     let i: u64 = 0
     while i < svg.len() {
         let got = next_tag(svg, i)
