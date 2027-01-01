@@ -1287,7 +1287,7 @@ fn fill(mut v: ui.View<GuiMsg>, bg: ui.Color, fg: ui.Color) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(bg), color: .Some(fg), pad: pad_all(SPACE_3), ..ui.Style.plain() })
 }
 
-/// A full-width bar (header, action bar, status bar): side padding only; the caller sets the height.
+/// A full-width bar (header, status bar): side padding only; the caller sets the height.
 fn bar(mut v: ui.View<GuiMsg>, bg: ui.Color) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(bg), color: .Some(color_text()), pad: pad_xy(SPACE_3, 0.0), ..ui.Style.plain() })
 }
@@ -1530,6 +1530,12 @@ fn divider(mut v: ui.View<GuiMsg>, key: str) {
     v.row(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 16.0 }, style: st }) { _v => }
 }
 
+/// A 1 pt vertical rule, full height: the seam between two columns of the workbench.
+fn vrule(mut v: ui.View<GuiMsg>, key: str) {
+    let st = tint_style(mut v, color_border())
+    v.row(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: st }) { _v => }
+}
+
 /// Grows to fill the free space in a bar, which pushes the controls after it to the right.
 fn spacer(mut v: ui.View<GuiMsg>, key: str) {
     v.row(key, ui.Box { w: .Fill, h: .Hug }) { _v => }
@@ -1579,6 +1585,201 @@ fn draw_file_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
         }
     }
     v.on_click(.Select { index: index })
+}
+
+fn draw_tree_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
+    let path = app.tree_rows[index].path.clone()
+    let name = app.tree_rows[index].name.clone()
+    let depth = app.tree_rows[index].depth
+    let dir = app.tree_rows[index].dir
+    let open = app.tree_rows[index].open
+    let editing = match app.editor {
+        .Some(ed) => ed.path == path,
+        .None => false,
+    }
+    let bg = if editing { color_elevated() } else { color_surface() }
+    // Indentation by repeated addition: no numeric cast, and the depth is small.
+    let left = SPACE_2
+    let step: u64 = 0
+    while step < depth {
+        left += TREE_INDENT
+        step += 1
+    }
+    let row_style = v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(color_hover()),
+        pad: ui.Insets { left: left, top: 0.0, right: SPACE_1, bottom: 0.0, specified: true },
+        radius: RADIUS,
+        ..ui.Style.plain()
+    })
+    let key = "tree-$index"
+    v.row(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center, style: row_style }) { mut v =>
+        if dir {
+            lucide_icon(mut v, "$key-chev", if open { "chevron-down" } else { "chevron-right" }, ICON_ROW, color_muted())
+            lucide_icon(mut v, "$key-folder", if open { "folder-open" } else { "folder" }, ICON_ROW, color_muted())
+            v.text("$key-name", name, single_line_style(mut v, color_text()))
+        } else {
+            // A file keeps the chevron's width so names line up with folders.
+            v.row("$key-indent", ui.Box { w: .Fixed { pt: ICON_ROW }, h: .Hug }) { _v => }
+            lucide_icon(mut v, "$key-file", "file", ICON_ROW, color_muted())
+            if editing {
+                v.text("$key-name", name, single_line_title_style(mut v, color_text()))
+            } else {
+                v.text("$key-name", name, single_line_style(mut v, color_text()))
+            }
+            match app.tree_rows[index].kind {
+                .Some(kind) => { v.text("$key-kind", kind_letter(kind), text_style(mut v, kind_color(kind))) },
+                .None => {},
+            }
+        }
+    }
+    if dir {
+        v.on_click(.ToggleTreeDir { path: path.clone() })
+    } else {
+        v.on_click(.TreeFileOpen { path: path.clone() })
+    }
+}
+
+/// The Files section: every file Git knows about, folded.
+fn draw_file_tree(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    v.row("files-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+        let count = "${app.tree_files.len()}"
+        fold_head(mut v, "files", "Files", count, app.files_open, .ToggleFiles)
+    }
+    if !app.files_open { return }
+    v.scroll("tree-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if app.tree_rows.len() == 0 {
+            empty_row(mut v, "tree-empty", "No files")
+        }
+        for i in 0..app.tree_rows.len() {
+            draw_tree_row(app, mut v, i)
+        }
+        if app.tree_truncated {
+            empty_row(mut v, "tree-more", "More files than the tree lists. Use Ctrl+P to reach the rest.")
+        }
+    }
+}
+
+/// A section title that folds its list. Clicking the title toggles the list.
+/// The caller puts any section action after it, on the same row.
+fn fold_head(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: bool, move msg: GuiMsg) {
+    let chevron = if open { "chevron-down" } else { "chevron-right" }
+    v.row("${key}-toggle", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+        lucide_icon(mut v, "${key}-chev", chevron, ICON_ROW, color_muted())
+        v.label_styled(title, title_style(mut v, color_text()))
+        count_pill(mut v, "${key}-count", count)
+    }
+    v.on_click(move msg)
+}
+
+/// The left column: a filter, then every section in one scroll, then the commit box.
+/// The sections scroll together — one `Fill` inside the column — so a long tree or a
+/// long change list scrolls instead of pushing the commit box off the window.
+/// The left column: an activity bar, then the panel of the tab it selects.
+fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    // Closed, the strip stays: it is the way back, and it is one icon wide.
+    let width = if app.sidebar_open { SIDEBAR_W } else { ACTIVITY_W }
+    v.row("panes", ui.Box { w: .Fixed { pt: width }, h: .Fill, gap: 0.0 }) { mut v =>
+        draw_activity(app, mut v)
+        // Closed, the strip is canvas like the code panel beside it, so the two need
+        // a seam; open, the panel's own surface is the seam.
+        if !app.sidebar_open { vrule(mut v, "panes-rule") }
+        if app.sidebar_open {
+            match app.sidebar_tab {
+                .Explorer => draw_explorer(app, mut v),
+                .SourceControl => draw_source_control(app, mut v),
+            }
+        }
+    }
+}
+
+/// The two tabs, icon only. The strip is canvas and the panels are surface, so the
+/// bar reads as its own column without a border; the active tab is the only one
+/// with a background.
+fn draw_activity(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let strip = v.style(ui.Style {
+        bg: .Some(color_canvas()),
+        color: .Some(color_text()),
+        pad: pad_all(SPACE_1),
+        ..ui.Style.plain()
+    })
+    v.col("activity", ui.Box { w: .Fixed { pt: ACTIVITY_W }, h: .Fill, gap: SPACE_1, style: strip }) { mut v =>
+        tab_btn(mut v, "tab-explorer", "folder", app.sidebar_open && app.sidebar_tab is .Explorer, .ShowTab { tab: .Explorer })
+        tab_btn(mut v, "tab-scm", "git-branch", app.sidebar_open && app.sidebar_tab is .SourceControl, .ShowTab { tab: .SourceControl })
+    }
+}
+
+/// One activity-bar tab.
+fn tab_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, active: bool, move msg: GuiMsg) {
+    let bg = if active { color_elevated() } else { ui.Color.clear() }
+    let ink = if active { color_text() } else { color_muted() }
+    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(color_hover()), radius: RADIUS, ..ui.Style.plain() })
+    v.row(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ACTIVITY_TAB }, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
+        lucide_icon(mut v, "${key}-ic", icon, ICON_MARK, ink)
+    }
+    v.on_click(move msg)
+}
+
+/// Explorer: the repository's file tree, and nothing else.
+fn draw_explorer(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let panel = fill(mut v, color_surface(), color_text())
+    v.col("explorer", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, style: panel }) { mut v =>
+        draw_file_tree(app, mut v)
+    }
+}
+
+/// Source Control: the commit box, then the change lists. The lists scroll together
+/// under it, so a long change list scrolls instead of pushing the box away.
+fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let panel = fill(mut v, color_surface(), color_text())
+    let staged_n: u64 = 0
+    let changes_n: u64 = 0
+    for i in 0..app.status.files.len() {
+        if in_section(app, i, true) { staged_n += 1 }
+        if in_section(app, i, false) { changes_n += 1 }
+    }
+    let message_style = field_style(mut v)
+    v.col("scm", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, style: panel }) { mut v =>
+        // The message and the buttons first, then the lists: committing is what the
+        // tab is for, and VS Code puts the box there too.
+        v.field("commit", "Message (Ctrl+Enter to commit)", app.commit, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: COMMIT_H }, style: message_style }, { move text => GuiMsg.CommitEdited { text: text } })
+        v.row("commit-row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
+            let label = if app.amend { "Amend commit" } else { "Commit" }
+            // Commit needs staged changes, or an amend to rewrite.
+            if app.amend || app.status.staged_count > 0 {
+                button_wide(mut v, "commit-btn", "check", label, .Primary, .Commit)
+            } else {
+                disabled_btn(mut v, "commit-btn", "check", label, .Fill)
+            }
+            if app.amend {
+                button(mut v, "amend", "pencil", "Amend", .Warn, .ToggleAmend)
+            } else {
+                button(mut v, "amend", "pencil", "Amend", .Secondary, .ToggleAmend)
+            }
+        }
+        v.scroll("scm-sections", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("staged-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+                fold_head(mut v, "staged", "Staged", "${app.status.staged_count}", app.staged_open, .ToggleStaged)
+                if app.status.staged_count > 0 { action_btn(mut v, "unstage-all", "minus", "Unstage all", .Ghost, .UnstageAll) }
+            }
+            if app.staged_open {
+                if staged_n == 0 { empty_row(mut v, "staged-empty", "Nothing staged") }
+                for i in 0..app.status.files.len() {
+                    if in_section(app, i, true) { draw_file_row(app, mut v, i) }
+                }
+            }
+            v.row("changes-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+                fold_head(mut v, "changes", "Changes", "${app.status.unstaged_count}", app.changes_open, .ToggleChanges)
+                if app.status.unstaged_count > 0 { action_btn(mut v, "stage-all", "plus", "Stage all", .Ghost, .StageAll) }
+            }
+            if app.changes_open {
+                if changes_n == 0 { empty_row(mut v, "changes-empty", "No changes") }
+                for i in 0..app.status.files.len() {
+                    if in_section(app, i, false) { draw_file_row(app, mut v, i) }
+                }
+            }
+        }
+    }
 }
 
 fn row_color(kind: DiffRowKind) -> ui.Color {
@@ -1988,7 +2189,7 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
-/// The window: keys, header, action bar, notices, the two panes and the status bar.
+/// The window: keys, the header, notices, the two panes and the status bar.
 /// This is the column that shares its height, so nothing here can overlay.
 fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
     v.col("workbench", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -2172,8 +2373,8 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
 fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
     v.row("status", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: STATUS_H }, gap: SPACE_3, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
         if app.status.open {
-            // The branch is the one piece of state that belongs in the status bar:
-            // it is where the editor is, not what it is doing.
+            // The branch is the one piece of state that belongs in the status bar: it
+            // says where the work is going, not what it is doing.
             let branch = v.style(ui.Style {
                 bg: .Some(color_elevated()),
                 radius: RADIUS,
@@ -2214,127 +2415,6 @@ fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
-/// Dialogs and the picker: they draw over the workbench, in the root stack.
-fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    if app.dialog is .Help {
-        ui.kit.dialog(mut v, "help", true, "Keyboard shortcuts", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-            v.label("Ctrl+R   Refresh")
-            v.label("Ctrl+O   Open repository")
-            v.label("Ctrl+Enter   Commit")
-            v.label("Ctrl+S   Save the open file")
-            v.label("Ctrl+P   Open a file from this repository")
-            v.label("Ctrl+F   Find in the open file, Enter for the next match")
-            v.label("Ctrl+B   Show or hide the sidebar")
-            v.label("Ctrl+Z / Ctrl+Shift+Z   Undo / redo in the editor")
-            v.label("Ctrl+W   Close the open file")
-            v.label("Ctrl+Q   Quit")
-            v.label("? or Ctrl+/   Keyboard shortcuts")
-            v.label("Esc   Close a dialog")
-            v.row("help-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                button(mut v, "help-close", "", "Close", .Primary, .CloseDialog)
-            }
-        }
-    }
-    if app.dialog is .ConfirmDiscard {
-        ui.kit.dialog(mut v, "discard", true, "Discard changes", ui.tokens.Theme.Dark, .ConfirmNo) { mut v =>
-            if app.discard_index < app.status.files.len() {
-                v.label("Discard changes to ${app.status.files[app.discard_index].path}? This cannot be undone.")
-            } else {
-                v.label("Discard the selected change? This cannot be undone.")
-            }
-            v.row("discard-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                button(mut v, "discard-no", "", "Cancel", .Secondary, .ConfirmNo)
-                button(mut v, "discard-yes", "trash-2", "Discard", .Danger, .ConfirmYes)
-            }
-        }
-    }
-    if app.dialog is .Open {
-        ui.kit.dialog(mut v, "open", true, "Choose a folder", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-            v.label_styled(app.folder_path, text_style(mut v, color_muted()))
-            button(mut v, "up", "arrow-up", "Up one level", .Ghost, .FolderUp)
-            v.scroll("folders", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 220.0 } }) { mut v =>
-                for i in 0..app.folders.len() {
-                    list_btn(mut v, "dir-$i", "folder", app.folders[i].name, .FolderEnter { index: i })
-                }
-            }
-            v.field("open-path", "Path", app.open_path, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.OpenPathEdited { text: text } })
-            v.row("open-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                button(mut v, "open-cancel", "", "Cancel", .Secondary, .CloseDialog)
-                button(mut v, "open-ok", "folder-open", "Open folder", .Primary, .FolderSelect)
-            }
-        }
-    }
-    if app.dialog is .Clone {
-        ui.kit.dialog(mut v, "clone", true, "Clone repository", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-            v.field("clone-url", "Repository URL", app.clone_url, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.CloneUrlEdited { text: text } })
-            v.field("clone-dest", "Destination", app.clone_dest, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.CloneDestEdited { text: text } })
-            v.row("clone-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                button(mut v, "clone-cancel", "", "Cancel", .Secondary, .CloseDialog)
-                button(mut v, "clone-ok", "copy", "Clone", .Primary, .DoClone)
-            }
-        }
-    }
-    if app.dialog is .UndoCommit {
-        ui.kit.dialog(mut v, "undo-commit", true, "Undo last commit", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-            v.label("The commit is removed. Its changes stay staged, and its message goes back into the commit box.")
-            // With no commits ahead of the upstream, this commit is already on the remote.
-            if app.status.branch.upstream.len() > 0 && app.status.branch.ahead == 0 {
-                notice(mut v, "undo-pushed", "This commit is already on the remote. Undoing it needs a force push to update the remote.", color_warn(), color_warn_tint())
-            }
-            v.row("undo-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                button(mut v, "undo-cancel", "", "Cancel", .Secondary, .CloseDialog)
-                button(mut v, "undo-yes", "rotate-ccw", "Undo commit", .Warn, .UndoCommitYes)
-            }
-        }
-    }
-    if app.dialog is .Branches {
-        ui.kit.dialog(mut v, "branches", true, "Branches", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-            for i in 0..app.branches.len() {
-                let icon = if app.branches[i].current { "check" } else { "git-branch" }
-                list_btn(mut v, "br-$i", icon, app.branches[i].name, .BranchPick { index: i })
-            }
-            v.field("new-branch", "New branch", app.branch_name, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.BranchEdited { text: text } })
-            v.row("branch-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                button(mut v, "br-create", "plus", "Create branch", .Primary, .BranchCreate)
-            }
-        }
-    }
-    draw_editor_overlays(app, mut v)
-}
-
-/// Status bar: repository facts on the left, the last result and the key hint on the right.
-fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    v.row("status", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: STATUS_H }, gap: SPACE_3, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
-        if app.status.open {
-            v.label_styled(branch_label(app.status.branch), text_style(mut v, color_text()))
-            v.label_styled("${app.status.staged_count} staged", text_style(mut v, color_muted()))
-            v.label_styled("${app.status.unstaged_count} unstaged", text_style(mut v, color_muted()))
-            if !app.status.pull.allowed && app.status.pull.reason.len() > 0 {
-                v.label_styled("Pull: ${app.status.pull.reason}", single_line_style(mut v, color_muted()))
-            }
-            if !app.status.push.allowed && app.status.push.reason.len() > 0 {
-                v.label_styled("Push: ${app.status.push.reason}", single_line_style(mut v, color_muted()))
-            } else if app.status.push.default_branch.len() > 0 {
-                v.label_styled("Default: ${app.status.push.default_branch}", single_line_style(mut v, color_muted()))
-            }
-        } else if !app.status.git_available {
-            v.label_styled("Git is not installed", text_style(mut v, color_bad()))
-        } else {
-            v.label_styled("No repository", text_style(mut v, color_muted()))
-        }
-        if app.toast.len() > 0 {
-            v.label_styled(app.toast, text_style(mut v, if app.toast_error { color_bad() } else { color_ok() }))
-        }
-        spacer(mut v, "status-gap")
-        if app.status.open {
-            v.label_styled("Ctrl+O open  ·  Ctrl+P file  ·  ? shortcuts", text_style(mut v, color_muted()))
-        } else {
-            v.label_styled("Ctrl+O open  ·  ? shortcuts", text_style(mut v, color_muted()))
-        }
-    }
-}
-
-/// The two editor overlays: the file picker and the unsaved-changes guard.
 fn draw_editor_overlays(app: GuiApp, mut v: ui.View<GuiMsg>) {
     if app.picker_open {
         ui.kit.dialog(mut v, "picker", true, "Open a file", ui.tokens.Theme.Dark, .EditorPickerClose) { mut v =>
