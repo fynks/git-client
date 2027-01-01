@@ -468,9 +468,20 @@ fn title_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
     v.style(ui.Style { color: .Some(fg), font: ui.Font { face: ui.FACE_SEMIBOLD, explicit_face: true }, ..ui.Style.plain() })
 }
 
-/// Code in the diff. The monospace face keeps columns aligned.
+/// Code in the diff. The monospace face keeps columns aligned. Cap trimming keeps
+/// a long source line on one visual row instead of wrapping through the gutter.
 fn mono_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
-    v.style(ui.Style { color: .Some(fg), font: ui.Font { face: ui.FACE_MONO, explicit_face: true }, ..ui.Style.plain() })
+    v.style(ui.Style { color: .Some(fg), font: ui.Font { face: ui.FACE_MONO, explicit_face: true }, text_trim: .Cap, ..ui.Style.plain() })
+}
+
+/// One-line labels in rows with fixed height. Long paths stay clipped to their
+/// allocated width instead of increasing the row height or moving row actions.
+fn single_line_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(fg), text_trim: .Cap, ..ui.Style.plain() })
+}
+
+fn single_line_title_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(fg), font: ui.Font { face: ui.FACE_SEMIBOLD, explicit_face: true }, text_trim: .Cap, ..ui.Style.plain() })
 }
 
 fn tint_style(mut v: ui.View<GuiMsg>, bg: ui.Color) -> ui.StyleId {
@@ -721,12 +732,12 @@ fn draw_file_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
         v.text("k-$index", kind_letter(kind), text_style(mut v, kind_color(kind)))
         // The file name comes first; the folder follows in muted text.
         if selected {
-            v.text("p-$index", basename(app.status.files[index].path), title_style(mut v, color_text()))
+            v.text("p-$index", basename(app.status.files[index].path), single_line_title_style(mut v, color_text()))
         } else {
-            v.text("p-$index", basename(app.status.files[index].path), text_style(mut v, color_text()))
+            v.text("p-$index", basename(app.status.files[index].path), single_line_style(mut v, color_text()))
         }
         if folder != "." {
-            v.text("dir-$index", folder, text_style(mut v, color_muted()))
+            v.text("dir-$index", folder, single_line_style(mut v, color_muted()))
         }
         if staged {
             icon_btn(mut v, "u-$index", "minus", .Ghost, .UnstageOne { index: index })
@@ -848,7 +859,7 @@ pub const DIFF_ROW_LIMIT: u64 = 2000
 fn diff_line(mut v: ui.View<GuiMsg>, key: str, text: str, kind: DiffRowKind) {
     let band = tint_style(mut v, line_tint(kind))
     v.row(key, ui.Box { w: .Fill, h: .Hug, style: band }) { mut v =>
-        v.text("${key}-t", text, mono_style(mut v, row_color(kind)))
+        v.text_box("${key}-t", text, .Fill, .Hug, mono_style(mut v, row_color(kind)))
     }
 }
 
@@ -935,10 +946,10 @@ fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
         let file = app.status.files[app.selected].clone()
         let name = basename(file.path)
         let folder = dirname(file.path)
-        v.row("diff-title", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, align: ui.Align.Baseline }) { mut v =>
-            v.label_styled(name, title_style(mut v, color_text()))
+        v.row("diff-title", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Baseline }) { mut v =>
+            v.label_styled(name, single_line_title_style(mut v, color_text()))
             if folder != "." {
-                v.label_styled(folder, text_style(mut v, color_muted()))
+                v.label_styled(folder, single_line_style(mut v, color_muted()))
             }
         }
         v.row("diff-meta", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
@@ -1001,9 +1012,21 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.row("actions", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ACTIONBAR_H }, gap: SPACE_1, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
                 button(mut v, "refresh", "refresh-cw", "Refresh", .Ghost, .Refresh)
                 divider(mut v, "sep-actions")
-                button(mut v, "fetch", "download", "Fetch", .Ghost, .Fetch)
-                button(mut v, "pull", "arrow-down", "Pull", .Ghost, .Pull)
-                button(mut v, "push", "arrow-up", "Push", .Ghost, .Push)
+                if app.status.remotes.len() > 0 {
+                    button(mut v, "fetch", "download", "Fetch", .Ghost, .Fetch)
+                } else {
+                    disabled_btn(mut v, "fetch", "download", "Fetch", .Hug)
+                }
+                if app.status.pull.allowed {
+                    button(mut v, "pull", "arrow-down", "Pull", .Ghost, .Pull)
+                } else {
+                    disabled_btn(mut v, "pull", "arrow-down", "Pull", .Hug)
+                }
+                if app.status.push.allowed {
+                    button(mut v, "push", "arrow-up", "Push", .Ghost, .Push)
+                } else {
+                    disabled_btn(mut v, "push", "arrow-up", "Push", .Hug)
+                }
                 divider(mut v, "sep-undo")
                 button(mut v, "undo-commit", "rotate-ccw", "Undo commit", .Ghost, .UndoCommitAsk)
             }
@@ -1043,10 +1066,13 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 v.label_styled(branch_label(app.status.branch), text_style(mut v, color_text()))
                 v.label_styled("${app.status.staged_count} staged", text_style(mut v, color_muted()))
                 v.label_styled("${app.status.unstaged_count} unstaged", text_style(mut v, color_muted()))
+                if !app.status.pull.allowed && app.status.pull.reason.len() > 0 {
+                    v.label_styled("Pull: ${app.status.pull.reason}", single_line_style(mut v, color_muted()))
+                }
                 if !app.status.push.allowed && app.status.push.reason.len() > 0 {
-                    v.label_styled(app.status.push.reason, text_style(mut v, color_muted()))
+                    v.label_styled("Push: ${app.status.push.reason}", single_line_style(mut v, color_muted()))
                 } else if app.status.push.default_branch.len() > 0 {
-                    v.label_styled("Default: ${app.status.push.default_branch}", text_style(mut v, color_muted()))
+                    v.label_styled("Default: ${app.status.push.default_branch}", single_line_style(mut v, color_muted()))
                 }
             } else if !app.status.git_available {
                 v.label_styled("Git is not installed", text_style(mut v, color_bad()))

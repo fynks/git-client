@@ -107,6 +107,13 @@ test "diff headers are read only before the first hunk" {
     assert rows[6].text == "+++added line"
 }
 
+test "diff parser ignores the terminal newline separator" {
+    let rows = parse_diff("@@ -1 +1 @@\n-old\n+new\n")
+    assert rows.len() == 3
+    assert rows[2].text == "+new"
+    assert parse_diff("").len() == 0
+}
+
 test "the signed-in name comes from USER, then LOGNAME, then the home folder" {
     assert username_from_env("ada", "", "/home/ada") == "ada"
     assert username_from_env("  ", "ada", "/home/ada") == "ada"
@@ -119,6 +126,12 @@ test "push is allowed only on the remote default branch" {
     assert push_info(branch, "main").allowed
     assert !push_info(branch, "master").allowed
     assert !push_info(branch, "").allowed
+}
+
+test "remote symref parsing keeps a non-main default branch" {
+    let output = "ref: refs/heads/trunk\tHEAD\n4f00\tHEAD\n"
+    assert remote_head_branch(output) == "trunk"
+    assert remote_head_branch("4f00\tHEAD\n") == ""
 }
 
 test "stage, unstage, commit and diff against a temporary repository" {

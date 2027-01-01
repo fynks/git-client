@@ -60,7 +60,7 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
 
 ## Workflow rules
 
-- Commit to `arena/d84bed7d-git-client`, push to it, and open PRs from it. Do not create other branches.
+- Commit to the Arena-provided current branch, push only to it, and do not create other branches.
 - Compile checks and tests run in CI only. Watch the run for the HEAD SHA. `gh run watch` can pick a cancelled run.
 - To merge: `gh pr merge <n> --merge`. Do not use `--auto`.
 - `gh pr edit` fails on the Projects-classic deprecation. Use `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -F body=@file`.
@@ -68,11 +68,10 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
 
 ## Open items, in priority order
 
-1. **Single file.** The executable still needs `libwgpu_native.so` next to it. Look for a static option in later Blood releases, or bundle the library differently.
-2. **Visual check.** Nothing visual has been verified since the last screenshots. Ask for a screenshot after each UI change.
-3. **Long diff lines** wrap past the gutter. The UI library has no no-wrap option. Check for one in later Blood releases.
-4. **Long file paths** in the sidebar can wrap. Folder names are shown in muted text after the file name.
-5. **Unverified earlier items:** background Git off the UI thread (polling from `Cmds.after`), byte-exact filenames, remote default-branch detection tests. Confirm these in code before you rely on them.
+1. **Visual check.** Nothing visual has been verified since the last screenshots. Ask for a screenshot after each UI change.
+2. **Background Git.** Git commands still run from the update path, so a slow network operation can make the window wait. Move them behind a worker and poll with `Cmds.after` when Blood's task API is stable enough for the app.
+3. **Byte-exact diff previews.** Stage, unstage, and discard preserve raw filename bytes; the diff preview still uses the lossy display path for invalid UTF-8 names.
+4. **Remote default-branch tests.** The implementation asks Git for the remote HEAD, but the fallback paths need an integration test against a remote with a non-`main` default branch.
 
 ## Research sources
 

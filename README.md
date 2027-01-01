@@ -14,7 +14,7 @@ Written in [Blood](https://github.com/anomalyco/blood) 0.0.30, with Blood's `pkg
 - Blood 0.0.30 and Clang 19 or newer
 - Git
 - Window libraries: XCB, xkbcommon, Wayland, FreeType, HarfBuzz, Fontconfig
-- wgpu-native v29.0.1.1, shipped as `libwgpu_native.so` beside the executable
+- wgpu-native v29.0.1.1 when building (CI links it statically into the executable)
 
 The exact downloads and checksums are pinned in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
@@ -29,7 +29,7 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
 ./bin/git-client /path/to/repo   # opens a repository
 ```
 
-`bin/` holds `git-client` and `libwgpu_native.so`. Keep them in the same folder.
+`bin/` holds the self-contained `git-client` executable. CI and release archives add `SHA256SUMS` beside it. No wgpu-native shared library is needed at runtime.
 
 | Option          | Effect                                 |
 | --------------- | -------------------------------------- |
@@ -81,15 +81,14 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 2. Runs `blood check`, `blood lint --dead`, Bandage (`lint`, and `audit` on pull requests), and `blood test`.
 3. Builds the release executable and runs `--version`, `--healthcheck`, and `--help`.
 4. Starts the real window under Xvfb for 12 seconds.
-5. Uploads `git-client-linux-x86_64`: the executable, `libwgpu_native.so`, and `SHA256SUMS`.
+5. Uploads `git-client-linux-x86_64`: the self-contained executable and `SHA256SUMS`.
 
 [`Release`](.github/workflows/release.yml) runs on demand. It calls CI, then publishes the tested build as a tag named `YYYY-MM-DD-vN`, with `git-client-linux-x86_64.tar.gz`.
 
 ## Known limitations
 
 - Linux only. macOS and Windows are not built or tested.
-- The executable is not a single file. It needs `libwgpu_native.so` beside it. Blood v0.0.30 has no static option for Linux that removes this.
-- Long diff lines wrap past the gutter. The UI library has no option to stop wrapping.
+- The diff view clips very long lines at the pane edge so they do not wrap into the gutter. Open the file in an editor to read a line beyond the visible width.
 - Blood is pre-alpha and changes between releases. Pin the version.
 
 ## For contributors and agents
