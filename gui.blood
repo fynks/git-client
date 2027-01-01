@@ -326,7 +326,9 @@ fn open_file_picker(mut app: GuiApp) needs { std.sys.Fs } {
     app.picker_open = true
     app.picker_query = ""
     app.picker_files = list_repo_files(app.status.repo_path, PICKER_FILE_LIMIT)
-    app.picker_matches = filter_repo_files(app.picker_files.clone(), app.picker_query, PICKER_ROW_LIMIT)
+    // The filter borrows the file list: filtering a keystroke copies only the hits.
+    let matches = filter_repo_files(app.picker_files, app.picker_query, PICKER_ROW_LIMIT)
+    app.picker_matches = matches
 }
 
 fn pick_editor_file(mut app: GuiApp, index: u64) needs { std.sys.Fs } {
@@ -634,7 +636,8 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .EditorPickerClose => app.picker_open = false,
         .EditorPickerQueryEdited { text } => {
             app.picker_query = text
-            app.picker_matches = filter_repo_files(app.picker_files.clone(), app.picker_query, PICKER_ROW_LIMIT)
+            let matches = filter_repo_files(app.picker_files, app.picker_query, PICKER_ROW_LIMIT)
+            app.picker_matches = matches
         },
         .EditorPickerPick { index } => pick_editor_file(mut app, index),
         .EditorSaveAndContinue => save_then_continue(mut app),
