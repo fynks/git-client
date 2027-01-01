@@ -1010,7 +1010,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         // The tab already open closes the panel and leaves the strip: the code gets
         // the width back without losing the way to reopen it.
         .ShowTab { tab } => {
-            if app.sidebar_open && app.sidebar_tab is tab {
+            if app.sidebar_open && app.sidebar_tab == tab {
                 app.sidebar_open = false
             } else {
                 app.sidebar_open = true
