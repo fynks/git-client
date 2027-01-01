@@ -1,0 +1,260 @@
+/// Unified diffs: fetch one path on demand, then turn the text into display rows.
+namespace git_client
+
+pub const MAX_DIFF_BYTES: u64 = 2 * 1024 * 1024
+pub const MAX_DIFF_LINES: u64 = 2000
+pub const BINARY_SAMPLE: u64 = 8192
+pub const TRUNCATED_NOTE: str = "Diff truncated to the first 2000 lines (2.0 MB cap). Open the file in an editor to see the rest."
+
+priv fn size_label(bytes: u64) -> str {
+    if bytes >= 1024 * 1024 {
+        let whole = bytes / (1024 * 1024)
+        let frac = ((bytes % (1024 * 1024)) * 10) / (1024 * 1024)
+        "$whole.$frac MB"
+    } else {
+        let whole = bytes / 1024
+        let frac = ((bytes % 1024) * 10) / 1024
+        "$whole.$frac KB"
+    }
+}
+
+/// Changed lines, counted from the hunks of a unified diff.
+pub fn count_lines(diff: str) -> (u64, u64) {
+    let added: u64 = 0
+    let removed: u64 = 0
+    let in_hunk = false
+    for line in diff.split("\n") {
+        if line.starts_with("@@") { in_hunk = true }
+        else if !in_hunk { continue }
+        else if line.starts_with("+") && !line.starts_with("+++") { added += 1 }
+        else if line.starts_with("-") && !line.starts_with("---") { removed += 1 }
+    }
+    (added, removed)
+}
+
+priv fn header_line(line: str) -> bool {
+    line.starts_with("diff --git") || line.starts_with("--- ") || line.starts_with("+++ ") || line.starts_with("index ") || line.starts_with("new file") || line.starts_with("deleted file") || line.starts_with("similarity") || line.starts_with("dissimilarity") || line.starts_with("rename") || line.starts_with("copy") || line.starts_with("old mode") || line.starts_with("new mode") || line.starts_with("Binary") || line.starts_with("\\ No newline")
+}
+
+priv fn parse_hunk_starts(line: str) -> (u64, u64) {
+    // @@ -12,3 +12,4 @@
+    let old_no: u64 = 0
+    let new_no: u64 = 0
+    let b: [u8] = line
+    let i: u64 = 0
+    while i < b.len() && b[i] != '-' { i += 1 }
+    if i < b.len() && b[i] == '-' {
+        i += 1
+        while i < b.len() && b[i] >= '0' && b[i] <= '9' {
+            old_no = old_no * 10 + (b[i] - '0').to_u64()
+            i += 1
+        }
+    }
+    while i < b.len() && b[i] != '+' { i += 1 }
+    if i < b.len() && b[i] == '+' {
+        i += 1
+        while i < b.len() && b[i] >= '0' && b[i] <= '9' {
+            new_no = new_no * 10 + (b[i] - '0').to_u64()
+            i += 1
+        }
+    }
+    (old_no, new_no)
+}
+
+/// Turn a unified diff into display rows with line numbers.
+/// Diff headers only occur before the first hunk: inside a hunk, a line
+/// starting with `+++` or `---` is added or removed source code, not a header.
+pub fn parse_diff(diff: str) -> Vec<DiffRow> {
+    let rows: Vec<DiffRow> = []
+    let old_no: u64 = 0
+    let new_no: u64 = 0
+    let in_hunk = false
+    for line in diff.split("\n") {
+        if line.starts_with("@@") {
+            in_hunk = true
+            let starts = parse_hunk_starts(line)
+            old_no = starts.0
+            new_no = starts.1
+            rows.push(DiffRow { kind: .Hunk, old_no: 0, new_no: 0, has_old: false, has_new: false, text: line.clone() })
+            continue
+        }
+        if line.starts_with("\\ No newline") || (!in_hunk && header_line(line)) {
+            rows.push(DiffRow { kind: .Header, old_no: 0, new_no: 0, has_old: false, has_new: false, text: line.clone() })
+            continue
+        }
+        if line.starts_with("+") {
+            rows.push(DiffRow { kind: .Add, old_no: 0, new_no: new_no, has_old: false, has_new: true, text: line.clone() })
+            new_no += 1
+        } else if line.starts_with("-") {
+            rows.push(DiffRow { kind: .Del, old_no: old_no, new_no: 0, has_old: true, has_new: false, text: line.clone() })
+            old_no += 1
+        } else {
+            rows.push(DiffRow { kind: .Context, old_no: old_no, new_no: new_no, has_old: true, has_new: true, text: line.clone() })
+            old_no += 1
+            new_no += 1
+        }
+    }
+    rows
+}
+
+priv fn sample_untracked(repo_path: str, file_path: str) -> (bool, u64) needs { std.sys.Fs } {
+    let path = std.path.join(repo_path, file_path)
+    let st = match try std.sys.Fs.lstat(path) {
+        .Ok(v) => v,
+        .Err(_) => return (false, 0),
+    }
+    if !(st.kind is .File) || st.len == 0 { return (false, 0) }
+    let take = if st.len < BINARY_SAMPLE { st.len } else { BINARY_SAMPLE }
+    let bytes = match try std.sys.Fs.read_regular_bounded(path, take) {
+        .Ok(v) => v,
+        .Err(_) => return (false, st.len),
+    }
+    let view = bytes.view_of()
+    for i in 0..view.len() {
+        if view[i] == 0 { return (true, st.len) }
+    }
+    (false, st.len)
+}
+
+pub struct LoadedDiff {
+    pub diff: DiffResult
+    pub rows: Vec<DiffRow>
+    pub error: str
+}
+
+/// Load the diff for the selected file, or an empty result when nothing is selected.
+pub fn load_selected_diff(status: RepoStatus, selected: u64) -> LoadedDiff needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(file) = selected_file_at(status, selected) else {
+        return LoadedDiff { diff: blank_diff(), rows: [], error: "" }
+    }
+    match try diff_of(status.repo_path, file.path, file.section is .Staged, file.kind) {
+        .Ok(d) => LoadedDiff { rows: parse_diff(d.diff), diff: d, error: "" },
+        .Err(e) => LoadedDiff { diff: blank_diff(), rows: [], error: e.message.clone() },
+    }
+}
+
+/// Keep a selection inside the current file list.
+pub fn clamp_selected(selected: u64, len: u64) -> u64 {
+    if len == 0 { return 0 }
+    if selected >= len { len - 1 } else { selected }
+}
+
+/// Clamp the selected file index and return that change, if any.
+pub fn selected_file_at(status: RepoStatus, selected: u64) -> Option<FileChange> {
+    if !status.open || status.files.len() == 0 { return .None }
+    .Some(status.files[clamp_selected(selected, status.files.len())].clone())
+}
+
+/// An empty diff, used before a file is selected.
+pub fn blank_diff() -> DiffResult {
+    empty_diff("", false, .Modified)
+}
+
+/// Old and new line numbers for a diff row, padded for a gutter.
+pub fn diff_gutter(row: DiffRow) -> str {
+    let left = if row.has_old { pad_no(row.old_no) } else { "    " }
+    let right = if row.has_new { pad_no(row.new_no) } else { "    " }
+    "$left $right"
+}
+
+priv fn pad_no(n: u64) -> str {
+    let text = "$n"
+    if text.len() >= 4 { return text }
+    if text.len() == 3 { return " $text" }
+    if text.len() == 2 { return "  $text" }
+    "   $text"
+}
+
+priv fn empty_diff(path: str, staged: bool, kind: ChangeKind) -> DiffResult {
+    DiffResult {
+        path: path.clone(),
+        staged: staged,
+        kind: kind,
+        is_binary: false,
+        truncated: false,
+        too_large: false,
+        added: 0,
+        removed: 0,
+        diff: "",
+        truncated_note: "",
+    }
+}
+
+/// The changes of one path, without scanning the whole tree.
+pub fn diff_of(repo_path: str, file_path: str, staged: bool, kind: ChangeKind) -> DiffResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let base = empty_diff(file_path, staged, kind)
+    if kind is .Untracked {
+        let sample = sample_untracked(repo_path, file_path)
+        if sample.0 { return DiffResult { is_binary: true, ..base } }
+        if sample.1 > MAX_DIFF_BYTES {
+            let note = "This untracked file is ${size_label(sample.1)}; the diff is not shown here."
+            return DiffResult { too_large: true, truncated_note: note, ..base }
+        }
+        let result = run_git(repo_path, ["diff", "--no-index", "--no-color", "--", "/dev/null", file_path.clone()], .{
+            timeout_ms: 20000,
+            max_bytes: MAX_DIFF_BYTES,
+        })
+        let truncated = result.truncated
+        if !result.ok && !truncated && !(result.code == 1 && !result.timed_out && !result.missing_git) {
+            ensure_ok("Reading the file's diff", ["diff"], result)?
+        }
+        let counts = count_lines(result.stdout)
+        if truncated {
+            return DiffResult {
+                diff: result.stdout,
+                added: counts.0,
+                removed: counts.1,
+                truncated: true,
+                truncated_note: TRUNCATED_NOTE,
+                ..base
+            }
+        }
+        return DiffResult { diff: result.stdout, added: counts.0, removed: counts.1, ..base }
+    }
+
+    let stats_args: Vec<str> = ["diff"]
+    if staged { stats_args.push("--cached") }
+    stats_args.push("--numstat")
+    stats_args.push("-z")
+    stats_args.push("--")
+    stats_args.push(file_path.clone())
+    let stats = run_git(repo_path, stats_args, .{ read_only: true, timeout_ms: 20000, max_bytes: 1024 * 1024 })
+    ensure_ok("Reading diff stats", ["diff"], stats)?
+    let added: u64 = 0
+    let removed: u64 = 0
+    let binary = false
+    let records = stats.stdout.split("\0")
+    for record in records {
+        if record.len() == 0 { continue }
+        let cols = record.split("\t")
+        if cols.len() >= 2 && cols[0] == "-" && cols[1] == "-" { binary = true }
+        if cols.len() >= 1 { added += std.num.parse_u64(cols[0].clone()) ?? 0 }
+        if cols.len() >= 2 { removed += std.num.parse_u64(cols[1].clone()) ?? 0 }
+    }
+    if binary { return DiffResult { is_binary: true, ..base } }
+    if added + removed > MAX_DIFF_LINES {
+        let note = "Diff has ${added + removed} changed lines; preview skipped. Open the file in an editor to see the changes."
+        return DiffResult { added: added, removed: removed, too_large: true, truncated: true, truncated_note: note, ..base }
+    }
+
+    let diff_args: Vec<str> = ["diff"]
+    if staged { diff_args.push("--cached") }
+    diff_args.push("--no-ext-diff")
+    diff_args.push("--no-color")
+    diff_args.push("--unified=3")
+    diff_args.push("--")
+    diff_args.push(file_path.clone())
+    let result = run_git(repo_path, diff_args, .{ read_only: true, timeout_ms: 30000, max_bytes: MAX_DIFF_BYTES })
+    if !result.ok && !result.truncated { ensure_ok("Reading the diff", ["diff"], result)? }
+    if result.truncated {
+        return DiffResult {
+            diff: result.stdout,
+            added: added,
+            removed: removed,
+            truncated: true,
+            truncated_note: TRUNCATED_NOTE,
+            ..base
+        }
+    }
+    DiffResult { diff: result.stdout, added: added, removed: removed, ..base }
+}

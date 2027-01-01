@@ -1,0 +1,215 @@
+/// Shared types for the Git operations layer and the terminal UI.
+namespace git_client
+
+@derive(Copy, Eq, Show)
+pub enum ChangeKind {
+    Modified
+    Added
+    Deleted
+    Renamed
+    Copied
+    Untracked
+    Unmerged
+    Typechange
+}
+
+@derive(Copy, Eq, Show)
+pub enum FileSection {
+    Staged
+    Unstaged
+}
+
+/// One appearance of a file in the staged or the unstaged list.
+/// A path with both staged and unstaged edits yields two entries.
+pub struct FileChange {
+    pub id: str
+    pub path: str
+    pub old_path: str
+    pub kind: ChangeKind
+    pub section: FileSection
+    pub similarity: u64
+}
+
+pub struct BranchInfo {
+    pub head: str
+    pub unborn: bool
+    pub detached: bool
+    pub upstream: str
+    pub ahead: u64
+    pub behind: u64
+    pub has_ahead: bool
+    pub has_behind: bool
+}
+
+pub struct PushInfo {
+    pub allowed: bool
+    pub reason: str
+    pub remote: str
+    pub default_branch: str
+}
+
+pub struct PullInfo {
+    pub allowed: bool
+    pub reason: str
+}
+
+pub struct RepoStatus {
+    pub open: bool
+    pub repo_path: str
+    pub git_available: bool
+    pub error: str
+    pub branch: BranchInfo
+    pub files: Vec<FileChange>
+    pub staged_count: u64
+    pub unstaged_count: u64
+    pub remotes: Vec<str>
+    pub default_remote: str
+    pub remote_url: str
+    pub remote_default_branch: str
+    pub push: PushInfo
+    pub pull: PullInfo
+    pub home: str
+    pub user: str
+}
+
+pub struct DiffResult {
+    pub path: str
+    pub staged: bool
+    pub kind: ChangeKind
+    pub is_binary: bool
+    pub truncated: bool
+    pub too_large: bool
+    pub added: u64
+    pub removed: u64
+    pub diff: str
+    pub truncated_note: str
+}
+
+@derive(Copy, Eq)
+pub enum DiffRowKind {
+    Add
+    Del
+    Context
+    Hunk
+    Header
+}
+
+pub struct DiffRow {
+    pub kind: DiffRowKind
+    pub old_no: u64
+    pub new_no: u64
+    pub has_old: bool
+    pub has_new: bool
+    pub text: str
+}
+
+pub struct HistoryEntry {
+    pub hash: str
+    pub subject: str
+    pub author: str
+    pub when: str
+}
+
+pub struct StashEntry {
+    pub index: u64
+    pub name: str
+    pub subject: str
+}
+
+pub struct BranchEntry {
+    pub name: str
+    pub current: bool
+    pub remote: bool
+}
+
+pub struct FsEntry {
+    pub name: str
+    pub path: str
+    pub is_directory: bool
+}
+
+/// A failure the UI can show as-is.
+pub struct Fail {
+    pub message: str
+    pub code: str
+}
+
+pub fn empty_branch() -> BranchInfo {
+    BranchInfo {
+        head: "",
+        unborn: false,
+        detached: false,
+        upstream: "",
+        ahead: 0,
+        behind: 0,
+        has_ahead: false,
+        has_behind: false,
+    }
+}
+
+pub fn kind_letter(kind: ChangeKind) -> str {
+    match kind {
+        .Modified => "M",
+        .Added => "A",
+        .Deleted => "D",
+        .Renamed => "R",
+        .Copied => "C",
+        .Untracked => "?",
+        .Unmerged => "U",
+        .Typechange => "T",
+    }
+}
+
+pub fn kind_name(kind: ChangeKind) -> str {
+    match kind {
+        .Modified => "modified",
+        .Added => "added",
+        .Deleted => "deleted",
+        .Renamed => "renamed",
+        .Copied => "copied",
+        .Untracked => "untracked",
+        .Unmerged => "unmerged",
+        .Typechange => "typechange",
+    }
+}
+
+pub fn branch_label(branch: BranchInfo) -> str {
+    if branch.detached { return "detached HEAD" }
+    if branch.unborn { return "unborn" }
+    if branch.head.len() == 0 { return "HEAD" }
+    branch.head.clone()
+}
+
+pub fn basename(path: str) -> str {
+    let b: [u8] = path
+    let cut: u64 = 0
+    let found = false
+    for i in 0..b.len() {
+        if b[i] == '/' || b[i] == '\\' {
+            cut = i
+            found = true
+        }
+    }
+    if !found { return path.clone() }
+    if cut + 1 >= path.len() { return path.clone() }
+    path[cut + 1..path.len()].clone()
+}
+
+pub fn dirname(path: str) -> str {
+    let trimmed = path.clone()
+    while trimmed.len() > 1 && trimmed.ends_with("/") {
+        trimmed = trimmed[0..trimmed.len() - 1].clone()
+    }
+    let b: [u8] = trimmed
+    let cut: u64 = 0
+    let found = false
+    for i in 0..b.len() {
+        if b[i] == '/' {
+            cut = i
+            found = true
+        }
+    }
+    if !found { return "." }
+    if cut == 0 { return "/" }
+    trimmed[0..cut].clone()
+}

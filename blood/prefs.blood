@@ -1,0 +1,70 @@
+/// The repository to reopen on the next launch.
+namespace git_client
+
+priv fn config_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) {
+        if xdg.trim().len() > 0 { return std.path.join(xdg, "git-client") }
+    }
+    let home = std.sys.home_dir() ?? "."
+    std.path.join(std.path.join(home, ".config"), "git-client")
+}
+
+/// Last opened repository, if the preferences file names one.
+pub fn read_last_repository() -> str needs { std.sys.Env, std.sys.Fs } {
+    let path = std.path.join(config_dir(), "config.json")
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return "",
+        std.Malformed { .. } => return "",
+    }
+    let value = match try std.json.decode_value_bytes(text, std.json.MAX_VALUE_DEPTH) {
+        .Ok(v) => v,
+        .Err(_) => return "",
+    }
+    match value {
+        .Object { .. } => {
+            let field = match try value.get("lastRepositoryPath") {
+                .Ok(v) => v,
+                .Err(_) => return "",
+            }
+            match field {
+                .Str { value } => value,
+                .Null | .Bool { .. } | .Number { .. } | .List { .. } | .Object { .. } => "",
+            }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => "",
+    }
+}
+
+/// Record the open repository for the next launch; best effort.
+pub fn save_last_repository(path: str) needs { std.sys.Env, std.sys.Fs } {
+    let dir = config_dir()
+    match try std.sys.Fs.make_dir_all(dir) {
+        .Ok(_) => {},
+        .Err(_) => return,
+    }
+    let body = if path.len() == 0 {
+        "{\n  \"schemaVersion\": 1\n}\n"
+    } else {
+        let escaped = path.replace("\\", "\\\\").replace("\"", "\\\"")
+        "{\n  \"schemaVersion\": 1,\n  \"lastRepositoryPath\": \"$escaped\"\n}\n"
+    }
+    let dest = std.path.join(dir, "config.json")
+    match try std.sys.Fs.write_atomic(dest, body) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
+}
+
+pub fn username_from_env(user: str, logname: str, home: str) -> str {
+    if user.trim().len() > 0 { return user.trim() }
+    if logname.trim().len() > 0 { return logname.trim() }
+    let name = basename(home)
+    if name.len() == 0 || name == "/" { "user" } else { name }
+}
+
+pub fn local_username() -> str needs { std.sys.Env } {
+    let user = std.sys.Env.var("USER") ?? ""
+    let logname = std.sys.Env.var("LOGNAME") ?? ""
+    let home = std.sys.home_dir() ?? ""
+    username_from_env(user, logname, home)
+}
