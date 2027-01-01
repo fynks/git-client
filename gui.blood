@@ -57,7 +57,6 @@ pub enum GuiMsg {
     FindClose
     FindQueryEdited { text: str }
     FindStep { forward: bool }
-    FindPick { index: u64 }
     /// A wheel or touchpad scroll over the file's text: `dy` points down, and the
     /// editor's own height, which is the viewport the scroll is clamped to.
     EditorScroll { dy: f32, view_h: f32 }
@@ -991,7 +990,6 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             if app.find_hits.len() > 0 { jump_to_hit(mut app, 0u64, false, mut cmds) }
         },
         .FindStep { forward } => step_find(mut app, forward, mut cmds),
-        .FindPick { index } => jump_to_hit(mut app, index, true, mut cmds),
         .ToggleStaged => app.staged_open = !app.staged_open,
         .ToggleChanges => app.changes_open = !app.changes_open,
         .ToggleAmend => app.amend = !app.amend,
@@ -1216,9 +1214,7 @@ const SIDEBAR_W: f32 = 288.0
 const ACTIVITY_W: f32 = 40.0
 const ACTIVITY_TAB: f32 = 38.0
 // Matches the find row lists before it scrolls.
-const FIND_ROWS: u64 = 5
 // Width of a find match's line-number column, so the snippets line up.
-const HIT_LINE_W: f32 = 36.0
 // The commit message box: a summary and a couple of detail lines, then it scrolls.
 const COMMIT_H: f32 = 56.0
 // Icon sizes by context: 14 in list rows, 16 in buttons, 18 for the app mark and empty states.
@@ -2112,46 +2108,24 @@ fn draw_find_bar(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
         v.on_key(.Enter, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .FindStep { forward: true })
         v.on_click(.FindEngaged)
         v.label_styled(find_count(app), text_style(mut v, color_muted()))
-        spacer(mut v, "find-gap")
+        // No list of matches: `pkg/ui` paints one selection range and no decorations, so
+        // the editor itself is the highlight and the bar names the line under the caret.
+        // The arrows are the way through the rest.
+        if app.find_index < app.find_hits.len() {
+            let hit = app.find_hits[app.find_index]
+            let text = ed.doc.text()
+            v.row("find-line", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+                v.label_styled("${hit.line}", text_style(mut v, color_muted()))
+                v.text("find-snippet", line_text(text, hit.line_at), single_line_style(mut v, color_text()))
+                v.describe_label("Line ${hit.line}")
+            }
+        } else {
+            spacer(mut v, "find-gap")
+        }
         icon_btn(mut v, "find-prev", "chevron-up", "Previous match", .Ghost, .FindStep { forward: false })
         icon_btn(mut v, "find-next", "chevron-down", "Next match", .Ghost, .FindStep { forward: true })
         icon_btn(mut v, "find-close", "x", "Close find", .Ghost, .FindClose)
     }
-    if app.find_hits.len() > 0 {
-        let text = ed.doc.text()
-        let list = v.style(ui.Style {
-            bg: .Some(color_surface()),
-            radius: RADIUS,
-            pad: pad_xy(SPACE_1, SPACE_1),
-            ..ui.Style.plain()
-        })
-        v.scroll("find-hits", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: find_list_height(app) }, style: list }) { mut v =>
-            for i in 0..app.find_hits.len() {
-                hit_row(app, text, i, mut v)
-            }
-        }
-    }
-}
-
-/// One match: its line number, then the text of that line. The row the caret is on
-/// is tinted so the list and the editor agree.
-fn hit_row(app: GuiApp, text: str, index: u64, mut v: ui.View<GuiMsg>) {
-    let hit = app.find_hits[index]
-    let snippet = line_text(text, hit.line_at)
-    let bg = if app.find_index == index { color_hover() } else { color_surface() }
-    let st = v.style(ui.Style {
-        bg: .Some(bg),
-        hover_bg: .Some(color_elevated()),
-        radius: RADIUS,
-        ..ui.Style.plain()
-    })
-    v.row("hit-$index", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center, style: st }) { mut v =>
-        v.row("hit-$index-line", ui.Box { w: .Fixed { pt: HIT_LINE_W }, h: .Hug, justify: ui.Justify.End }) { mut v =>
-            v.text("hit-$index-n", "${hit.line}", text_style(mut v, color_muted()))
-        }
-        v.text("hit-$index-text", snippet, single_line_style(mut v, color_text()))
-    }
-    v.on_click(.FindPick { index: index })
 }
 
 /// Where the caret is among the matches, in as few words as possible.
@@ -2164,11 +2138,6 @@ fn find_count(app: GuiApp) -> str {
 }
 
 /// Height of the match list: up to five rows, the rest scroll.
-fn find_list_height(app: GuiApp) -> f32 {
-    let rows = if app.find_hits.len() > FIND_ROWS { FIND_ROWS } else { app.find_hits.len() }
-    rows.to_f32() * COMPACT_H
-}
-
 fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
     // No padding of its own: the diff panel's margin is the only one, so the code
     // starts as close to the edge as the editor's own text inset allows.

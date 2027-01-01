@@ -99,6 +99,11 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
   file name its last characters at 288 pt; discard appears on the selected row only.
 - **A frame never scans the document.** In-file search runs in the update path (`refresh_find`)
   into `find_hits`; `draw_find_bar` only reads them. `find_matches` is pure and tested.
+- **The find bar is one row, and the editor is the highlight.** `pkg/ui` 0.0.30 paints one
+  selection range and has no decoration or multi-range API, so the app cannot tint every match
+  without re-implementing the editor's soft-wrap layout. The bar carries the count and the line
+  under the caret instead of a scrollable list of matches; the arrows and `Enter` move the
+  selection, which is the highlight.
 - **The app owns the wheel, and a focused editor owns its own scroll.** `pkg/ui` does not route
   the wheel into `View.editor`, so the editor node asks for `Wheel` and sends `EditorScroll` with
   the node's own rect height as the viewport; the update clamps and writes `pane.scroll_y`. A
