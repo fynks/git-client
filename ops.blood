@@ -331,6 +331,44 @@ pub fn discard_file(repo: str, file: FileChange) -> () needs { std.sys.Env, std.
     ensure_ok("Discarding the file", ["restore"], run_git_bytes(repo, argv, .{ timeout_ms: 30000 }))?
 }
 
+// Which way a patch moves a hunk: into the index, or back out of it.
+@derive(Copy, Eq)
+pub enum PatchDirection {
+    Stage
+    Unstage
+}
+
+/// Apply one hunk of a patch to the index, leaving the working tree alone.
+///
+/// `--cached` is what makes this a stage: the index takes the hunk, the file on
+/// disk keeps everything. `Unstage` reverses the same patch out of the index.
+/// Both are one `git apply`, so Git decides whether the hunk still fits.
+pub fn apply_index_patch(repo: str, patch: str, direction: PatchDirection) -> ()
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let args: Vec<str> = ["apply", "--cached", "--whitespace=nowarn"]
+    if direction is .Unstage { args.push("--reverse") }
+    args.push("-")
+    let label = if direction is .Unstage { "Unstaging the hunk" } else { "Staging the hunk" }
+    ensure_ok(label, ["apply"], run_git(repo, args, .{ timeout_ms: 30000, stdin: patch, has_stdin: true }))?
+}
+
+/// The repository's own file list: tracked files plus the untracked ones Git does
+/// not ignore. `git ls-files` is asked, so `.gitignore` is honoured by Git and
+/// the app never parses it. Sorted, because the tree folds a sorted list.
+pub fn list_git_files(repo: str, limit: u64) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let out: Vec<str> = []
+    if repo.len() == 0 { return out }
+    let listing = run_git(repo, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], .{
+        read_only: true,
+        timeout_ms: 15000,
+        max_bytes: 8 * 1024 * 1024,
+    })
+    if !listing.ok { return out }
+    out = parse_file_list(listing.stdout_bytes.view_of(), limit)
+    sort_paths(mut out)
+    out
+}
+
 pub fn commit_message(repo: str, message: str, amend: bool) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
     let text = message.trim()
     if text.len() == 0 { fail Fail { message: "Commit message cannot be empty.", code: "empty_message" } }

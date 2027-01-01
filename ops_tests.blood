@@ -283,3 +283,85 @@ test "folders lists directories only, sorted by name" {
         assert entries[1].name == "zeta"
     }
 }
+
+test "a hunk patch is the file header plus that hunk alone" {
+    let diff = "diff --git a/f.txt b/f.txt\nindex 1111111..2222222 100644\n--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n@@ -8,3 +8,3 @@\n eight\n-nine\n+NINE\n ten\n"
+    let patch = match hunk_patch(diff, 0u64) {
+        .Some(text) => text,
+        .None => "",
+    }
+    assert patch.starts_with("diff --git a/f.txt b/f.txt\n")
+    assert patch.contains("--- a/f.txt")
+    assert patch.contains("-two\n+TWO")
+    // The second hunk stays out of the first hunk's patch.
+    assert !patch.contains("NINE")
+    assert hunk_patch(diff, 1u64) is .Some(_)
+    assert hunk_patch(diff, 2u64) is .None
+    assert hunk_patch("", 0u64) is .None
+}
+
+test "staging one hunk leaves the other in the working tree" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gc-hunk-")?
+        defer std.r#test.TempDir.close_quiet(tmp)
+        let dir = tmp.path()
+        init_repo(dir)
+        std.sys.write_text(std.path.join(dir, "lines.txt"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n")?
+        git_ok(dir, ["add", "--all"])
+        git_ok(dir, ["commit", "--quiet", "--message", "Initial"])
+        // Two changes far enough apart to land in two hunks.
+        std.sys.write_text(std.path.join(dir, "lines.txt"), "one\nTWO\nthree\nfour\nfive\nsix\nseven\nEIGHT\n")?
+
+        let work = diff_of(dir, "lines.txt", false, .Modified)?
+        let work_patch = match hunk_patch(work.diff, 0u64) {
+            .Some(text) => text,
+            .None => "",
+        }
+        assert work_patch.len() > 0
+        apply_index_patch(dir, work_patch, .Stage)?
+
+        // Only the first hunk reached the index.
+        let staged = diff_of(dir, "lines.txt", true, .Modified)?
+        assert staged.diff.contains("TWO")
+        assert !staged.diff.contains("EIGHT")
+        let remaining = diff_of(dir, "lines.txt", false, .Modified)?
+        assert remaining.diff.contains("EIGHT")
+        assert !remaining.diff.contains("TWO")
+
+        // Unstaging that hunk puts the index back where it was.
+        let staged_patch = match hunk_patch(staged.diff, 0u64) {
+            .Some(text) => text,
+            .None => "",
+        }
+        apply_index_patch(dir, staged_patch, .Unstage)?
+        let clean = diff_of(dir, "lines.txt", true, .Modified)?
+        assert clean.added == 0
+        assert clean.removed == 0
+    }
+}
+
+test "the repository file list honours .gitignore and includes untracked files" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gc-files-")?
+        defer std.r#test.TempDir.close_quiet(tmp)
+        let dir = tmp.path()
+        init_repo(dir)
+        std.sys.write_text(std.path.join(dir, "tracked.txt"), "a\n")?
+        std.sys.write_text(std.path.join(dir, ".gitignore"), "build/\n")?
+        std.sys.Fs.make_dir_all(std.path.join(dir, "build"))?
+        std.sys.write_text(std.path.join(dir, "build/out.bin"), "x\n")?
+        std.sys.Fs.make_dir_all(std.path.join(dir, "src"))?
+        std.sys.write_text(std.path.join(dir, "src/new.blood"), "fn x() {}\n")?
+        git_ok(dir, ["add", "--all"])
+
+        let files = list_git_files(dir, 100u64)
+        assert list_has(files, "tracked.txt")
+        assert list_has(files, ".gitignore")
+        assert list_has(files, "src/new.blood")
+        // Ignored, so Git does not list it and the tree never shows it.
+        assert !list_has(files, "build/out.bin")
+        // Sorted, which is what the tree folding relies on.
+        assert files[0] == ".gitignore"
+        assert list_git_files(dir, 2u64).len() == 2
+    }
+}

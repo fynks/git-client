@@ -19,6 +19,10 @@ pub enum GuiMsg {
     ToggleStaged
     ToggleChanges
     OpenBranches
+    ToggleFiles
+    ToggleTreeDir { path: str }
+    TreeFileOpen { path: str }
+    HunkApply { index: u64 }
     Help
     CloseDialog
     CloseRepo
@@ -120,8 +124,18 @@ pub struct GuiApp {
     pub pending: EditorPending
     pub picker_open: bool
     pub picker_query: str
-    pub picker_files: Vec<str>
     pub picker_matches: Vec<str>
+    /// Whether the sidebar's Files section is unfolded.
+    pub files_open: bool
+    /// Git's file list for this repository, sorted. Read by the tree and by the
+    /// `Ctrl+P` picker, so neither walks the directory tree itself.
+    pub tree_files: Vec<str>
+    /// The rows the tree draws, rebuilt when the list, the expansion or the Git
+    /// state changes. Drawing never folds the list again.
+    pub tree_rows: Vec<TreeRow>
+    /// Expanded directory paths.
+    pub tree_open: Vec<str>
+    pub tree_truncated: bool
 }
 
 pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -158,16 +172,68 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         pending: .None,
         picker_open: false,
         picker_query: "",
-        picker_files: [],
         picker_matches: [],
+        files_open: true,
+        tree_files: [],
+        tree_rows: [],
+        tree_open: [],
+        tree_truncated: false,
     }
     if app.status.open { load_gui_diff_boot(app) } else { app }
 }
 
 fn load_gui_diff_boot(move app: GuiApp) -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let next = app
+    load_tree(mut next)
     load_gui_diff(mut next)
     next
+}
+
+/// Re-reads Git's file list and folds it again. This is the only place that asks
+/// Git for the list, so a refresh costs one `git ls-files`.
+fn load_tree(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if app.status.open {
+        app.tree_files = list_git_files(app.status.repo_path, TREE_FILE_LIMIT)
+    } else {
+        app.tree_files = []
+    }
+    rebuild_tree(mut app)
+}
+
+/// Folds the cached file list into rows. No Git command runs here: a refresh
+/// after a save, an expand click and a keystroke in the filter all land here.
+fn rebuild_tree(mut app: GuiApp) {
+    if !app.status.open {
+        app.tree_rows = []
+        app.tree_truncated = false
+        return
+    }
+    let query = app.file_query.trim().clone()
+    if query.len() == 0 {
+        let view = build_tree(app.tree_files, app.tree_open, app.status.files, TREE_ROW_LIMIT)
+        app.tree_rows = view.rows
+        app.tree_truncated = view.truncated
+        return
+    }
+    // Filtering the tree shows the matching paths flat: a folder whose children
+    // match is noise when the query is the point.
+    let matches = filter_repo_files(app.tree_files, query, TREE_ROW_LIMIT)
+    let view = build_tree(matches, app.tree_open, app.status.files, TREE_ROW_LIMIT)
+    app.tree_rows = view.rows
+    app.tree_truncated = view.truncated
+}
+
+/// Folds or unfolds one directory. The rows are rebuilt because every row under
+/// it appears or disappears.
+fn toggle_tree_dir(mut app: GuiApp, path: str) {
+    let next: Vec<str> = []
+    let found = false
+    for open in app.tree_open {
+        if open == path { found = true } else { next.push(open.clone()) }
+    }
+    if !found { next.push(path.clone()) }
+    app.tree_open = next
+    rebuild_tree(mut app)
 }
 
 fn gui_note(mut app: GuiApp, error: bool, message: str) {
@@ -186,8 +252,11 @@ fn load_gui_diff(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Proce
 fn reload_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     app.status = status_of(mut app.state)
     if app.status.open {
+        load_tree(mut app)
         load_gui_diff(mut app)
     } else {
+        app.tree_files = []
+        app.tree_rows = []
         app.diff = blank_diff()
         app.diff_rows.clear()
     }
@@ -198,6 +267,9 @@ fn reload_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process 
 fn refresh_after_save(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     app.status = status_of(mut app.state)
     app.selected = clamp_selected(app.selected, app.status.files.len())
+    // The file list itself cannot change from a save, so the tree only refolds
+    // what it already has; no second Git command runs here.
+    rebuild_tree(mut app)
     if !app.editor_mode { load_gui_diff(mut app) }
 }
 
@@ -302,7 +374,7 @@ fn enter_edit_mode(mut app: GuiApp) needs { std.sys.Fs } {
         return
     }
     if app.selected >= app.status.files.len() {
-        gui_note(mut app, true, "Select a file to edit, or open one with Ctrl+P.")
+        gui_note(mut app, true, "Pick a file in the sidebar, or press Ctrl+P.")
         return
     }
     let path = app.status.files[app.selected].path.clone()
@@ -320,9 +392,8 @@ fn open_file_picker(mut app: GuiApp) needs { std.sys.Fs } {
     }
     app.picker_open = true
     app.picker_query = ""
-    app.picker_files = list_repo_files(app.status.repo_path, PICKER_FILE_LIMIT)
     // The filter borrows the file list: filtering a keystroke copies only the hits.
-    let matches = filter_repo_files(app.picker_files, app.picker_query, PICKER_ROW_LIMIT)
+    let matches = filter_repo_files(app.tree_files, app.picker_query, PICKER_ROW_LIMIT)
     app.picker_matches = matches
 }
 
@@ -679,8 +750,68 @@ fn leave_edit_mode(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
 /// only the matches.
 fn refilter_picker(mut app: GuiApp, text: str) {
     app.picker_query = text.clone()
-    let matches = filter_repo_files(app.picker_files, app.picker_query, PICKER_ROW_LIMIT)
+    let matches = filter_repo_files(app.tree_files, app.picker_query, PICKER_ROW_LIMIT)
     app.picker_matches = matches
+}
+
+/// Stages or unstages the hunk under the cursor's button, then re-selects the
+/// same path in its new section so the panel does not jump to another file.
+fn apply_hunk(mut app: GuiApp, index: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !app.status.open { return }
+    if !hunk_actions_enabled(app) {
+        gui_note(mut app, true, "This view is a preview. Stage the whole file instead.")
+        return
+    }
+    let .Some(patch) = hunk_patch(app.diff.diff, index) else {
+        gui_note(mut app, true, "That hunk is no longer in the diff. Refresh and try again.")
+        return
+    }
+    let path = app.diff.path.clone()
+    let staged = app.diff.staged
+    let direction = if staged { PatchDirection.Unstage } else { PatchDirection.Stage }
+    match try apply_index_patch(app.status.repo_path, patch, direction) {
+        .Ok(_) => {
+            reload_gui(mut app)
+            select_change_path(mut app, path, !staged)
+            gui_note(mut app, false, if staged { "Unstaged that hunk." } else { "Staged that hunk." })
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+/// Points the Source Control selection at `path` when the repository has a change
+/// for it. No diff is loaded: the caller either shows the editor or loads one.
+fn focus_change_for(mut app: GuiApp, path: str) {
+    let i: u64 = 0
+    while i < app.status.files.len() {
+        if app.status.files[i].path == path {
+            app.selected = i
+            return
+        }
+        i += 1
+    }
+}
+
+/// Selects the change for `path` in `staged`, when it is still there. `prefer`
+/// is the section to land on: the one the hunk just moved into.
+fn select_change_path(mut app: GuiApp, path: str, staged: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let found: u64 = 0
+    let any = false
+    let i: u64 = 0
+    while i < app.status.files.len() {
+        if app.status.files[i].path == path {
+            if !any { found = i }
+            any = true
+            if (app.status.files[i].section is .Staged) == staged {
+                found = i
+                break
+            }
+        }
+        i += 1
+    }
+    if any { app.selected = found }
+    app.selected = clamp_selected(app.selected, app.status.files.len())
+    load_gui_diff(mut app)
 }
 
 pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -713,6 +844,15 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .Quit => quit_guarded(mut app, mut cmds),
         .Refresh => refresh_gui(mut app),
         .SetDiffMode { side } => app.side_by_side = side,
+        .ToggleFiles => app.files_open = !app.files_open,
+        .ToggleTreeDir { path } => toggle_tree_dir(mut app, path),
+        .TreeFileOpen { path } => {
+            request_editor_open(mut app, path)
+            // Land the Source Control selection on the file that was opened, so the
+            // panel's Diff button shows this file and not whichever row was selected.
+            focus_change_for(mut app, path)
+        },
+        .HunkApply { index } => apply_hunk(mut app, index),
         .ToggleStaged => app.staged_open = !app.staged_open,
         .ToggleChanges => app.changes_open = !app.changes_open,
         .ToggleAmend => app.amend = !app.amend,
@@ -724,8 +864,14 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .CloseDialog => dismiss_overlays(mut app),
         .CloseRepo => close_repo_guarded(mut app),
         .CommitEdited { text } => app.commit = text,
-        .FileQueryEdited { text } => app.file_query = text,
-        .ClearFileQuery => app.file_query = "",
+        .FileQueryEdited { text } => {
+            app.file_query = text
+            rebuild_tree(mut app)
+        },
+        .ClearFileQuery => {
+            app.file_query = ""
+            rebuild_tree(mut app)
+        },
         .BranchEdited { text } => app.branch_name = text,
         .CloneUrlEdited { text } => app.clone_url = text,
         .CloneDestEdited { text } => app.clone_dest = text,
@@ -1250,6 +1396,82 @@ fn draw_file_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
     v.on_click(.Select { index: index })
 }
 
+/// One row of the file tree: a folder that folds, or a file that opens in the
+/// editor. A changed file carries the same letter the Source Control list uses.
+fn draw_tree_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
+    let path = app.tree_rows[index].path.clone()
+    let name = app.tree_rows[index].name.clone()
+    let depth = app.tree_rows[index].depth
+    let dir = app.tree_rows[index].dir
+    let open = app.tree_rows[index].open
+    let editing = match app.editor {
+        .Some(ed) => ed.path == path,
+        .None => false,
+    }
+    let bg = if editing { color_elevated() } else { color_surface() }
+    // Indentation by repeated addition: no numeric cast, and the depth is small.
+    let left = SPACE_2
+    let step: u64 = 0
+    while step < depth {
+        left += TREE_INDENT
+        step += 1
+    }
+    let row_style = v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(color_hover()),
+        pad: ui.Insets { left: left, top: 0.0, right: SPACE_1, bottom: 0.0, specified: true },
+        radius: RADIUS,
+        ..ui.Style.plain()
+    })
+    let key = "tree-$index"
+    v.row(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center, style: row_style }) { mut v =>
+        if dir {
+            lucide_icon(mut v, "$key-chev", if open { "chevron-down" } else { "chevron-right" }, ICON_ROW, color_muted())
+            lucide_icon(mut v, "$key-folder", if open { "folder-open" } else { "folder" }, ICON_ROW, color_muted())
+            v.text("$key-name", name, single_line_style(mut v, color_text()))
+        } else {
+            // A file keeps the chevron's width so names line up with folders.
+            lucide_icon(mut v, "$key-file", "file", ICON_ROW, color_muted())
+            if editing {
+                v.text("$key-name", name, single_line_title_style(mut v, color_text()))
+            } else {
+                v.text("$key-name", name, single_line_style(mut v, color_text()))
+            }
+            match app.tree_rows[index].kind {
+                .Some(kind) => { v.text("$key-kind", kind_letter(kind), text_style(mut v, kind_color(kind))) },
+                .None => {},
+            }
+        }
+    }
+    if dir {
+        v.on_click(.ToggleTreeDir { path: path.clone() })
+    } else {
+        v.on_click(.TreeFileOpen { path: path.clone() })
+    }
+}
+
+/// The Files section: every file Git knows about, folded.
+fn draw_file_tree(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let filtering = app.file_query.trim().len() > 0
+    v.row("files-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+        let count = "${app.tree_files.len()}"
+        fold_head(mut v, "files", "Files", count, app.files_open, .ToggleFiles)
+        if filtering { v.text("files-filter", "filtered", text_style(mut v, color_muted())) }
+    }
+    if !app.files_open { return }
+    v.scroll("file-tree", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if app.tree_rows.len() == 0 {
+            empty_row(mut v, "tree-empty", if filtering { "No matching files" } else { "No files" })
+        }
+        for i in 0..app.tree_rows.len() {
+            draw_tree_row(app, mut v, i)
+        }
+        if app.tree_truncated {
+            empty_row(mut v, "tree-more", "More files than can be listed. Type in the filter to narrow them.")
+        }
+    }
+}
+
 /// A section title that folds its list. Clicking the title toggles the list.
 /// The caller puts any section action after it, on the same row.
 fn fold_head(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: bool, move msg: GuiMsg) {
@@ -1278,6 +1500,7 @@ fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.field("file-search", "Filter files", app.file_query, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: CTRL_H }, style: search_style }, { move text => GuiMsg.FileQueryEdited { text: text } })
             if app.file_query.len() > 0 { icon_btn(mut v, "search-clear", "x", .Ghost, .ClearFileQuery) }
         }
+        draw_file_tree(app, mut v)
         // Stage all and Unstage all act on the whole list, so they are hidden while a filter narrows it.
         v.row("staged-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
             fold_head(mut v, "staged", "Staged", "${app.status.staged_count}", app.staged_open, .ToggleStaged)
@@ -1356,6 +1579,34 @@ fn inline_text(row: DiffRow) -> str {
 /// loaded diff is never cut short here; anything beyond it is reported, not hidden.
 pub const DIFF_ROW_LIMIT: u64 = 2000
 
+/// Whether the hunk buttons can act on this diff.
+///
+/// Only a changed tracked file can take a hunk: a new file has no index entry to
+/// patch piecewise, a binary or truncated diff is a preview (a partial hunk would
+/// silently stage less than it shows), and a deleted or renamed path is a whole
+/// -file change. The file-level buttons cover every one of those cases.
+fn hunk_actions_enabled(app: GuiApp) -> bool {
+    if !app.status.open || app.diff.path.len() == 0 { return false }
+    if app.diff.is_binary || app.diff.truncated || app.diff.too_large { return false }
+    app.diff.kind is .Modified
+}
+
+/// One hunk header line, with the button that moves that hunk in or out of the
+/// index. Everything else in the diff stays read-only text.
+fn hunk_line(app: GuiApp, mut v: ui.View<GuiMsg>, key: str, text: str, index: u64) {
+    let band = tint_style(mut v, line_tint(.Hunk))
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, align: ui.Align.Center, style: band }) { mut v =>
+        v.text_box("${key}-t", text, .Fill, .Hug, mono_style(mut v, color_accent()))
+        if hunk_actions_enabled(app) {
+            if app.diff.staged {
+                action_btn(mut v, "${key}-hunk", "minus", "Unstage hunk", .Ghost, .HunkApply { index: index })
+            } else {
+                action_btn(mut v, "${key}-hunk", "plus", "Stage hunk", .Ghost, .HunkApply { index: index })
+            }
+        }
+    }
+}
+
 /// One full-width diff line on its band.
 fn diff_line(mut v: ui.View<GuiMsg>, key: str, text: str, kind: DiffRowKind) {
     let band = tint_style(mut v, line_tint(kind))
@@ -1377,12 +1628,21 @@ fn draw_diff_rows(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let shown: u64 = 0
     let total = app.diff_rows.len()
     let next: u64 = 0
+    // Hunks are numbered in drawn order, which is the order `hunk_patch` counts.
+    let hunks: u64 = 0
     if app.side_by_side {
         let i: u64 = 0
         while i < total {
             if shown >= DIFF_ROW_LIMIT { break }
             let kind = app.diff_rows[i].kind
-            if kind is .Hunk || kind is .Header {
+            if kind is .Hunk {
+                hunk_line(app, mut v, "d-$shown", app.diff_rows[i].text, hunks)
+                hunks += 1
+                shown += 1
+                i += 1
+                continue
+            }
+            if kind is .Header {
                 diff_line(mut v, "d-$shown", app.diff_rows[i].text, kind)
                 shown += 1
                 i += 1
@@ -1412,7 +1672,13 @@ fn draw_diff_rows(app: GuiApp, mut v: ui.View<GuiMsg>) {
         let i: u64 = 0
         while i < total {
             if shown >= DIFF_ROW_LIMIT { break }
-            diff_line(mut v, "d-$shown", inline_text(app.diff_rows[i]), app.diff_rows[i].kind)
+            let kind = app.diff_rows[i].kind
+            if kind is .Hunk {
+                hunk_line(app, mut v, "d-$shown", app.diff_rows[i].text, hunks)
+                hunks += 1
+            } else {
+                diff_line(mut v, "d-$shown", inline_text(app.diff_rows[i]), kind)
+            }
             shown += 1
             i += 1
         }
@@ -1796,7 +2062,7 @@ fn draw_editor_overlays(app: GuiApp, mut v: ui.View<GuiMsg>) {
     if app.picker_open {
         ui.kit.dialog(mut v, "picker", true, "Open a file", ui.tokens.Theme.Dark, .EditorPickerClose) { mut v =>
             v.field("picker-query", "Filter by path", app.picker_query, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.EditorPickerQueryEdited { text: text } })
-            v.label_styled("Regular files only · up to ${PICKER_FILE_LIMIT} files · ${PICKER_ROW_LIMIT} matches shown — type to narrow.", text_style(mut v, color_muted()))
+            v.label_styled("Files Git lists · up to ${TREE_FILE_LIMIT} files · ${PICKER_ROW_LIMIT} matches shown — type to narrow.", text_style(mut v, color_muted()))
             v.scroll("picker-list", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 260.0 } }) { mut v =>
                 if app.picker_matches.len() == 0 {
                     empty_row(mut v, "picker-empty", "No matching files")

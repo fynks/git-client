@@ -147,7 +147,7 @@ test "a save keeps the mode and never overwrites an external change" {
     }
 }
 
-test "stale auto-saves are rejected and the picker stays bounded" {
+test "stale auto-saves are rejected" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("gc-editor-state-")?
         defer std.r#test.TempDir.close_quiet(tmp)
@@ -170,15 +170,107 @@ test "stale auto-saves are rejected and the picker stays bounded" {
         ed.conflict = .ExternalChange
         assert !autosave_eligible(ed, 7u64, rev)          // a conflict outranks it
 
-        let files = list_repo_files(dir, 100u64)
-        assert files.len() == 2
-        assert files[0] == "notes.txt"
-        assert files[1] == "src/main.blood"
-        assert list_repo_files(dir, 1u64).len() == 1
-
-        assert filter_repo_files(files, "BLOOD", 10u64).len() == 1
-        assert filter_repo_files(files, "nothing", 10u64).len() == 0
         assert save_state_label(.Unsaved) == "Unsaved changes"
         assert save_state_label(.Failed) == "Save failed"
     }
+}
+
+/// A change record for a plain path, as `status_of` builds one.
+fn tree_change(path: str, kind: ChangeKind, section: FileSection) -> FileChange {
+    FileChange {
+        id: "",
+        path: path.clone(),
+        old_path: "",
+        path_bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(path)),
+        old_path_bytes: std.bytes.Bytes.new(),
+        kind: kind,
+        section: section,
+        similarity: 0,
+    }
+}
+
+/// The kind a tree row reports, or `.Untracked` when it reports none. The tests
+/// that use it assert the badge separately, so this stays total.
+fn tree_kind(view: TreeView, index: u64) -> ChangeKind {
+    match view.rows[index].kind {
+        .Some(kind) => kind,
+        .None => .Untracked,
+    }
+}
+
+test "the file tree folds folders and keeps files closed by default" {
+    let files: Vec<str> = ["README.md", "src/gui.blood", "src/deep/tree.blood", "src/main.blood"]
+    let nothing: Vec<str> = []
+    let none: Vec<FileChange> = []
+
+    // Nothing expanded: only the top level, with `src` folded into one row.
+    let closed = build_tree(files, nothing, none, 400u64)
+    assert closed.rows.len() == 2
+    assert closed.rows[0].name == "README.md"
+    assert closed.rows[0].depth == 0
+    assert !closed.rows[0].dir
+    assert closed.rows[1].name == "src"
+    assert closed.rows[1].dir
+    assert !closed.rows[1].open
+    assert !closed.truncated
+
+    // `src` open: its two files, and `src/deep` still folded.
+    let src: Vec<str> = ["src"]
+    let open_src = build_tree(files, src, none, 400u64)
+    assert open_src.rows.len() == 4
+    assert open_src.rows[1].open
+    assert open_src.rows[2].path == "src/deep"
+    assert open_src.rows[2].depth == 1
+    assert !open_src.rows[2].open
+    assert open_src.rows[3].path == "src/main.blood"
+
+    // Both open: the deepest file sits two levels in.
+    let both: Vec<str> = ["src", "src/deep"]
+    let all = build_tree(files, both, none, 400u64)
+    assert all.rows.len() == 5
+    assert all.rows[3].path == "src/deep/tree.blood"
+    assert all.rows[3].depth == 2
+    assert all.rows[4].path == "src/main.blood"
+}
+
+test "the file tree carries the change Git reports, work tree first" {
+    let files: Vec<str> = ["a.txt", "b.txt", "c.txt"]
+    let empty: Vec<str> = []
+    let changes: Vec<FileChange> = [
+        tree_change("a.txt", .Modified, .Unstaged),
+        tree_change("b.txt", .Added, .Staged),
+        tree_change("c.txt", .Modified, .Staged),
+        tree_change("c.txt", .Modified, .Unstaged),
+    ]
+    let view = build_tree(files, empty, changes, 400u64)
+    assert view.rows.len() == 3
+    assert tree_kind(view, 1u64) is .Added
+    assert view.rows[1].staged
+    // A path with both a staged and a work-tree change shows the work-tree one.
+    assert tree_kind(view, 2u64) is .Modified
+    assert !view.rows[2].staged
+    assert tree_kind(view, 0u64) is .Modified
+    assert !view.rows[0].staged
+}
+
+test "the file tree stops at its row cap and says so" {
+    let files: Vec<str> = ["a", "b", "c", "d"]
+    let empty: Vec<str> = []
+    let none: Vec<FileChange> = []
+    let view = build_tree(files, empty, none, 2u64)
+    assert view.rows.len() == 2
+    assert view.truncated
+    assert !build_tree(files, empty, none, 9u64).truncated
+}
+
+test "the file list is NUL-separated and filtered case-insensitively" {
+    let raw = std.bytes.of_str("a.txt\0src/main.blood\0")
+    let files = parse_file_list(raw.view_of(), 10u64)
+    assert files.len() == 2
+    assert files[1] == "src/main.blood"
+    assert parse_file_list(raw.view_of(), 1u64).len() == 1
+    assert filter_repo_files(files, "BLOOD", 10u64).len() == 1
+    assert filter_repo_files(files, "nothing", 10u64).len() == 0
+    assert list_has(["src", "src/deep"], "src/deep")
+    assert !list_has(["src", "src/deep"], "sr")
 }

@@ -1,0 +1,201 @@
+/// The sidebar's file tree: Git's own list of repository files folded into rows.
+///
+/// Pure. It reads the path list and the set of expanded directories and returns
+/// the rows to draw, so the whole tree can be tested without a window. Git owns
+/// the list (`git ls-files`), which is why `.gitignore` needs no parser here.
+namespace git_client
+
+/// Files read from Git for the tree and the `Ctrl+P` picker.
+pub const TREE_FILE_LIMIT: u64 = 4000
+/// Rows drawn in the tree. Every row is a view per frame, so the list is bounded
+/// and the extra ones are reported instead of silently dropped.
+pub const TREE_ROW_LIMIT: u64 = 400
+/// One directory level of indentation.
+pub const TREE_INDENT: f32 = 12.0
+
+/// One drawn row: a directory, or a file inside the repository.
+pub struct TreeRow {
+    /// Last path segment, which is what the row shows.
+    pub name: str
+    /// Repository-relative path, forward slashes.
+    pub path: str
+    /// Directory nesting, 0 for a top-level entry.
+    pub depth: u64
+    pub dir: bool
+    /// Directories only: whether the row is expanded.
+    pub open: bool
+    /// Files only: the change Git reports for this path, if any.
+    pub kind: Option<ChangeKind>
+    /// Whether that change is staged. A path with both shows its work-tree kind.
+    pub staged: bool
+}
+
+/// The rows to draw, and whether the row cap cut the tree short.
+pub struct TreeView {
+    pub rows: Vec<TreeRow>
+    pub truncated: bool
+}
+
+/// Split `git ls-files -z` output into repository-relative display paths, up to
+/// `limit`. Paths are handed on in the order Git wrote them; the caller sorts.
+pub fn parse_file_list(raw: [u8], limit: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == 0 {
+            if i > start && out.len() < limit {
+                out.push(path_view(raw, start, i))
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < raw.len() && out.len() < limit {
+        out.push(path_view(raw, start, raw.len()))
+    }
+    out
+}
+
+/// One path: the exact name when it is valid UTF-8, otherwise the lossy view,
+/// which is what Git's own porcelain output gives the rest of the UI.
+priv fn path_view(raw: [u8], from: u64, to: u64) -> str {
+    let body: Vec<u8> = []
+    let i = from
+    while i < to {
+        body.push_byte(raw[i])
+        i += 1
+    }
+    std.text.from_utf8_lossy(body)
+}
+
+/// Whether `list` already holds `value`. The lists here are the expanded
+/// directories and a filter's matches, both small next to a repository.
+pub fn list_has(list: Vec<str>, value: str) -> bool {
+    for item in list {
+        if item == value { return true }
+    }
+    false
+}
+
+/// The path's segments, outermost first.
+priv fn parts_of(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in path.split("/") {
+        out.push(part.clone())
+    }
+    out
+}
+
+/// The path formed by the first `end` segments of a split path.
+priv fn join_parts(parts: Vec<str>, end: u64) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < end && i < parts.len() {
+        if i > 0 { out.push("/") }
+        out.push(parts[i].clone())
+        i += 1
+    }
+    out
+}
+
+/// Whether `path` sits inside directory `dir`.
+priv fn under(path: str, dir: str) -> bool {
+    if path.len() <= dir.len() { return false }
+    if !path.starts_with(dir) { return false }
+    let b: [u8] = path
+    b[dir.len()] == 47u8
+}
+
+/// The change Git reports for `path`, work-tree kind first.
+priv fn change_of_path(changes: Vec<FileChange>, path: str) -> (Option<ChangeKind>, bool) {
+    let staged: Option<ChangeKind> = .None
+    for change in changes {
+        if change.path != path { continue }
+        if change.section is .Unstaged { return (.Some(change.kind), false) }
+        staged = .Some(change.kind)
+    }
+    match staged {
+        .Some(kind) => (.Some(kind), true),
+        .None => (.None, false),
+    }
+}
+
+/// Fold the sorted `files` into rows, opening only the directories in
+/// `expanded`. A collapsed directory contributes one row and nothing under it.
+///
+/// The input is sorted, so every path under a directory is contiguous: a
+/// collapsed directory is skipped by remembering its path and dropping the
+/// following paths that sit inside it.
+pub fn build_tree(files: Vec<str>, expanded: Vec<str>, changes: Vec<FileChange>, limit: u64) -> TreeView {
+    let rows: Vec<TreeRow> = []
+    let truncated = false
+    // The directories on the path of the file being placed, outermost first.
+    let stack: Vec<str> = []
+    // A collapsed directory whose contents are being skipped, or empty.
+    let closed: str = ""
+    for path in files {
+        if rows.len() >= limit {
+            truncated = true
+            break
+        }
+        if path.len() == 0 { continue }
+        if closed.len() > 0 {
+            if under(path, closed) { continue }
+            closed = ""
+        }
+        let parts = parts_of(path)
+        if parts.len() == 0 { continue }
+        let parents = parts.len() - 1
+        // How much of the open path this file still shares with the stack.
+        let common: u64 = 0
+        while common < stack.len() && common < parents {
+            if stack[common] != join_parts(parts, common + 1) { break }
+            common += 1
+        }
+        while stack.len() > common {
+            let .Some(_) = stack.try_pop() else { break }
+        }
+        let level = common
+        while level < parents {
+            let dir_path = join_parts(parts, level + 1)
+            let open = list_has(expanded, dir_path)
+            rows.push(TreeRow {
+                name: parts[level].clone(),
+                path: dir_path.clone(),
+                depth: level,
+                dir: true,
+                open: open,
+                kind: .None,
+                staged: false,
+            })
+            stack.push(dir_path.clone())
+            if !open {
+                closed = dir_path
+                break
+            }
+            level += 1
+        }
+        if closed.len() > 0 { continue }
+        if rows.len() >= limit {
+            truncated = true
+            break
+        }
+        let reported = change_of_path(changes, path)
+        rows.push(TreeRow {
+            name: parts[parents].clone(),
+            path: path.clone(),
+            depth: parents,
+            dir: false,
+            open: false,
+            kind: reported.0,
+            staged: reported.1,
+        })
+    }
+    TreeView { rows: rows, truncated: truncated }
+}
+
+/// Sorts `files` the way the tree reads them: repository paths, byte order.
+pub fn sort_paths(mut files: Vec<str>) {
+    files.sort_by { a, b => a.cmp(b) }
+}
