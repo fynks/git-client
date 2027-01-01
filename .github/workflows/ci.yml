@@ -149,7 +149,8 @@ jobs:
       - name: Test
         run: |
           set -o pipefail
-          blood test --timeout 60 2>&1 | tee /tmp/test.log
+          blood test --timeout 60 --slowest 15 2>&1 | tee /tmp/test.log
+          false  # TEMPORARY: publishes the test log so the timings can be read
 
       - name: Build
         run: |
