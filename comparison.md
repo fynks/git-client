@@ -47,8 +47,8 @@ caret, selection or clipboard code was added to this repository.
 | build | bytes |
 | --- | --- |
 | `main` CI artifact (`53110642548`) | 3,964,818 |
-| this branch CI artifact (`53120753024`) | 4,006,149 |
-| delta | **+41,331 (+1.04 %)** |
+| this branch CI artifact (`53122307759`) | 4,006,349 |
+| delta | **+41,531 (+1.05 %)** |
 
 For reference the last release artifact of `main` measured 3,965,211 bytes, so the branch costs
 about 1 % of the executable, almost all of it the editor widget and the doc/history code it
@@ -60,11 +60,11 @@ Same workflow, warm caches, same runner class.
 
 | step | `main` | this branch | delta |
 | --- | --- | --- | --- |
-| Check | 4 s | 5 s | +1 s |
+| Check | 4 s | 3–5 s | 0 to +1 s |
 | Lint (`blood lint --dead`) | < 1 s | 1 s | 0 |
 | Bandage | < 1 s | < 1 s | 0 |
-| Test | 9 s | 19–32 s | **+10 to +23 s** |
-| Build | 12 s | 12–16 s | 0 to +4 s |
+| Test | 9 s | 16–32 s | **+7 to +23 s** |
+| Build | 12 s | 8–16 s | −4 to +4 s |
 | Headless GUI smoke (Xvfb) | 12 s | 12 s | 0 |
 
 The ranges are three consecutive green-ish runs on the same runner class: the object cache is
