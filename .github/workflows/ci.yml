@@ -65,6 +65,10 @@ jobs:
           fi
           echo "BLOOD_CC=$cc" >> "$GITHUB_ENV"
           echo "CLANG_MAJOR=$major" >> "$GITHUB_ENV"
+          # Visible in the run's annotations, so the compiler a build used is a fact
+          # in the run rather than a guess from the image's notes.
+          echo "::notice title=Clang::${cc}: ${version}"
+          echo "::notice title=Image::${ImageOS:-unknown} ${ImageVersion:-unknown}"
 
       # The pinned downloads are keyed by their digests, so a cache entry can only
       # ever hold the bytes that the checksum steps below accept.
