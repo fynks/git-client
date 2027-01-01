@@ -4,7 +4,7 @@ namespace git_client
 pub const MAX_DIFF_BYTES: u64 = 2 * 1024 * 1024
 pub const MAX_DIFF_LINES: u64 = 2000
 pub const BINARY_SAMPLE: u64 = 8192
-pub const TRUNCATED_NOTE: str = "Diff truncated to the first 2000 lines (2.0 MB cap). Open the file in an editor to see the rest."
+pub const TRUNCATED_NOTE: str = "Showing the first 2000 lines (2 MB limit). Open the file in an editor for the rest."
 
 priv fn size_label(bytes: u64) -> str {
     if bytes >= 1024 * 1024 {
@@ -187,7 +187,7 @@ pub fn diff_of(repo_path: str, file_path: str, staged: bool, kind: ChangeKind) -
         let sample = sample_untracked(repo_path, file_path)
         if sample.0 { return DiffResult { is_binary: true, ..base } }
         if sample.1 > MAX_DIFF_BYTES {
-            let note = "This untracked file is ${size_label(sample.1)}; the diff is not shown here."
+            let note = "Untracked file, ${size_label(sample.1)}. No preview."
             return DiffResult { too_large: true, truncated_note: note, ..base }
         }
         let result = run_git(repo_path, ["diff", "--no-index", "--no-color", "--", "/dev/null", file_path.clone()], .{
@@ -233,7 +233,7 @@ pub fn diff_of(repo_path: str, file_path: str, staged: bool, kind: ChangeKind) -
     }
     if binary { return DiffResult { is_binary: true, ..base } }
     if added + removed > MAX_DIFF_LINES {
-        let note = "Diff has ${added + removed} changed lines; preview skipped. Open the file in an editor to see the changes."
+        let note = "${added + removed} changed lines, too many to preview. Open the file in an editor."
         return DiffResult { added: added, removed: removed, too_large: true, truncated: true, truncated_note: note, ..base }
     }
 

@@ -226,7 +226,7 @@ fn gui_commands() -> Vec<GuiCommand> {
         GuiCommand { id: 10, title: "Branches", hint: "Switch or create a branch", shortcut: "", group: "Repository" },
         GuiCommand { id: 11, title: "History", hint: "Show recent commits", shortcut: "", group: "View" },
         GuiCommand { id: 12, title: "Stash", hint: "Show the stash", shortcut: "", group: "View" },
-        GuiCommand { id: 13, title: "Side-by-side diff", hint: "Toggle the diff layout", shortcut: "", group: "View" },
+        GuiCommand { id: 13, title: "Side-by-side diff", hint: "Switch the diff layout", shortcut: "", group: "View" },
         GuiCommand { id: 14, title: "Help", hint: "Keyboard shortcuts", shortcut: "?", group: "View" },
         GuiCommand { id: 15, title: "Close repository", hint: "Return to the welcome screen", shortcut: "", group: "Repository" },
     ]
@@ -524,8 +524,38 @@ fn breeze_ok() -> ui.Color { rgb(39, 174, 96) }
 fn breeze_bad() -> ui.Color { rgb(218, 68, 83) }
 fn breeze_warn() -> ui.Color { rgb(246, 116, 0) }
 
+// Spacing scale: 4 inside a group, 8 between controls and rows, 12 for page edges.
+const GAP_XS: f32 = 4.0
+const GAP: f32 = 8.0
+const GAP_ICON: f32 = 6.0
+const GAP_LG: f32 = 12.0
+const PAD: f32 = 8.0
+const RADIUS: f32 = 4.0
+const TOOLBAR_H: f32 = 44.0
+const ACTIONBAR_H: f32 = 40.0
+const STATUS_H: f32 = 28.0
+const SIDEBAR_W: f32 = 340.0
+
+fn breeze_border() -> ui.Color { rgb(69, 76, 82) }
+fn breeze_hover() -> ui.Color { rgb(61, 68, 75) }
+
+fn pad_all(p: f32) -> ui.Insets {
+    ui.Insets { left: p, top: p, right: p, bottom: p, specified: true }
+}
+
+/// A content surface (panel, list, welcome card): one padding on all four sides.
 fn fill(mut v: ui.View<GuiMsg>, bg: ui.Color, fg: ui.Color) -> ui.StyleId {
-    v.style(ui.Style { bg: .Some(bg), color: .Some(fg), pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 4.0, specified: true }, ..ui.Style.plain() })
+    v.style(ui.Style { bg: .Some(bg), color: .Some(fg), pad: pad_all(PAD), ..ui.Style.plain() })
+}
+
+/// A full-width bar (toolbar, action bar, status bar): side padding only; height is fixed by the caller.
+fn bar(mut v: ui.View<GuiMsg>, bg: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(bg),
+        color: .Some(breeze_text()),
+        pad: ui.Insets { left: GAP_LG, top: 0.0, right: GAP_LG, bottom: 0.0, specified: true },
+        ..ui.Style.plain()
+    })
 }
 
 fn text_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
@@ -542,25 +572,57 @@ fn kind_color(kind: ChangeKind) -> ui.Color {
     }
 }
 
-fn tool_style(mut v: ui.View<GuiMsg>) -> ui.StyleId {
+/// Buttons: one radius, one border, one padding. `primary` marks the single main action of a group.
+fn control_style(mut v: ui.View<GuiMsg>, primary: bool) -> ui.StyleId {
+    let bg = if primary { breeze_accent() } else { breeze_button() }
+    let hover = if primary { rgb(94, 190, 240) } else { breeze_hover() }
+    let ink = if primary { breeze_view() } else { breeze_text() }
+    let edge = if primary { breeze_accent() } else { breeze_border() }
     v.style(ui.Style {
-        bg: .Some(breeze_button()),
-        hover_bg: .Some(rgb(61, 68, 75)),
-        color: .Some(breeze_text()),
-        radius: 3.0,
+        bg: .Some(bg),
+        hover_bg: .Some(hover),
+        color: .Some(ink),
+        radius: RADIUS,
         border_w: 1.0,
-        border: .Some(rgb(69, 76, 82)),
-        pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 4.0, specified: true },
+        border: .Some(edge),
+        pad: ui.Insets { left: 10.0, top: 5.0, right: 10.0, bottom: 5.0, specified: true },
         ..ui.Style.plain()
     })
 }
 
-fn tool_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, move msg: GuiMsg) {
-    v.row(key, ui.Box { h: .Hug, gap: 6.0, style: tool_style(mut v) }) { mut v =>
-        lucide_icon(mut v, "i-$key", icon, 16.0, breeze_text())
-        v.label_styled(label, text_style(mut v, breeze_text()))
+fn control(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, move msg: GuiMsg, primary: bool) {
+    let ink = if primary { breeze_view() } else { breeze_text() }
+    v.row(key, ui.Box { h: .Hug, gap: GAP_ICON, style: control_style(mut v, primary) }) { mut v =>
+        lucide_icon(mut v, "i-$key", icon, 16.0, ink)
+        v.label_styled(label, text_style(mut v, ink))
     }
     v.on_click(move msg)
+}
+
+fn tool_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, move msg: GuiMsg) {
+    control(mut v, key, icon, label, move msg, false)
+}
+
+fn primary_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, move msg: GuiMsg) {
+    control(mut v, key, icon, label, move msg, true)
+}
+
+/// Small count next to a section title, e.g. "Changes  3".
+fn count_badge(mut v: ui.View<GuiMsg>, key: str, count: str) {
+    let st = v.style(ui.Style {
+        bg: .Some(breeze_button()),
+        radius: 8.0,
+        pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0, specified: true },
+        ..ui.Style.plain()
+    })
+    v.row(key, ui.Box { h: .Hug, style: st }) { mut v =>
+        v.label_styled(count, text_style(mut v, breeze_muted()))
+    }
+}
+
+/// Grows to fill the free space in a bar, which pushes the controls after it to the right.
+fn spacer(mut v: ui.View<GuiMsg>, key: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug }) { mut v => }
 }
 
 fn draw_file_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
@@ -568,18 +630,19 @@ fn draw_file_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
     let key = "file-$index"
     let selected = app.selected == index
     let bg = if selected { breeze_accent() } else { breeze_alt() }
-    let fg = if selected { breeze_text() } else { breeze_text() }
+    let ink = if selected { breeze_view() } else { breeze_text() }
+    let accent = if selected { breeze_view() } else { kind_color(file.kind) }
     let row_style = v.style(ui.Style {
         bg: .Some(bg),
-        hover_bg: .Some(if selected { breeze_accent() } else { rgb(49, 54, 59) }),
-        pad: ui.Insets { left: 8.0, top: 4.0, right: 6.0, bottom: 4.0, specified: true },
-        radius: 3.0,
+        hover_bg: .Some(if selected { breeze_accent() } else { breeze_hover() }),
+        pad: ui.Insets { left: PAD, top: GAP_XS, right: PAD, bottom: GAP_XS, specified: true },
+        radius: RADIUS,
         ..ui.Style.plain()
     })
-    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: row_style }) { mut v =>
-        lucide_icon(mut v, "f-$index", "file", 14.0, if selected { breeze_text() } else { kind_color(file.kind) })
-        v.text("k-$index", kind_letter(file.kind), text_style(mut v, if selected { breeze_text() } else { kind_color(file.kind) }))
-        v.text("p-$index", file.path, text_style(mut v, fg))
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: GAP, style: row_style }) { mut v =>
+        lucide_icon(mut v, "f-$index", "file", 14.0, accent)
+        v.text("k-$index", kind_letter(file.kind), text_style(mut v, accent))
+        v.text("p-$index", file.path, text_style(mut v, ink))
         if file.section is .Staged {
             tool_btn(mut v, "u-$index", "minus", "Unstage", .UnstageOne { index: index })
         } else {
@@ -592,12 +655,13 @@ fn draw_file_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
 
 fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let panel = fill(mut v, breeze_alt(), breeze_text())
-    v.col("sidebar", ui.Box { w: .Fixed { pt: 360.0 }, h: .Fill, gap: 6.0, style: panel }) { mut v =>
-        v.row("staged-head", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+    v.col("sidebar", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: GAP, style: panel }) { mut v =>
+        v.row("staged-head", ui.Box { w: .Fill, h: .Hug, gap: GAP }) { mut v =>
             lucide_icon(mut v, "staged-ic", "minus", 14.0, breeze_muted())
-            v.label_styled("Staged Changes", text_style(mut v, breeze_text()))
-            v.label_styled("${app.status.staged_count}", text_style(mut v, breeze_muted()))
-            tool_btn(mut v, "unstage-all", "minus", "Unstage all", .UnstageAll)
+            v.label_styled("Staged", text_style(mut v, breeze_text()))
+            count_badge(mut v, "staged-count", "${app.status.staged_count}")
+            spacer(mut v, "staged-gap")
+            if app.status.staged_count > 0 { tool_btn(mut v, "unstage-all", "minus", "Unstage all", .UnstageAll) }
         }
         v.scroll("staged-list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             let any = false
@@ -607,13 +671,14 @@ fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
                     draw_file_row(app, mut v, i)
                 }
             }
-            if !any { v.label_styled("No staged changes.", text_style(mut v, breeze_muted())) }
+            if !any { v.label_styled("Nothing staged.", text_style(mut v, breeze_muted())) }
         }
-        v.row("changes-head", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        v.row("changes-head", ui.Box { w: .Fill, h: .Hug, gap: GAP }) { mut v =>
             lucide_icon(mut v, "changes-ic", "plus", 14.0, breeze_muted())
             v.label_styled("Changes", text_style(mut v, breeze_text()))
-            v.label_styled("${app.status.unstaged_count}", text_style(mut v, breeze_muted()))
-            tool_btn(mut v, "stage-all", "plus", "Stage all", .StageAll)
+            count_badge(mut v, "changes-count", "${app.status.unstaged_count}")
+            spacer(mut v, "changes-gap")
+            if app.status.unstaged_count > 0 { tool_btn(mut v, "stage-all", "plus", "Stage all", .StageAll) }
         }
         v.scroll("changes-list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             let any = false
@@ -623,14 +688,18 @@ fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
                     draw_file_row(app, mut v, i)
                 }
             }
-            if !any { v.label_styled("Working tree clean.", text_style(mut v, breeze_muted())) }
+            if !any { v.label_styled("No changes.", text_style(mut v, breeze_muted())) }
         }
         v.label_styled("Commit message", text_style(mut v, breeze_muted()))
-        v.field("commit", "What changed and why", app.commit, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 72.0 } }, { move text => GuiMsg.CommitEdited { text: text } })
-        v.row("commit-row", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
-            let label = if app.amend { "Amend" } else { "Commit" }
-            tool_btn(mut v, "commit", "check", label, .Commit)
-            tool_btn(mut v, "amend", "pencil", if app.amend { "Amend on" } else { "Amend" }, .ToggleAmend)
+        v.field("commit", "Summary, then a blank line and details", app.commit, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 72.0 } }, { move text => GuiMsg.CommitEdited { text: text } })
+        v.row("commit-row", ui.Box { w: .Fill, h: .Hug, gap: GAP_XS }) { mut v =>
+            let label = if app.amend { "Amend commit" } else { "Commit" }
+            primary_btn(mut v, "commit", "check", label, .Commit)
+            if app.amend {
+                primary_btn(mut v, "amend", "pencil", "Amend: on", .ToggleAmend)
+            } else {
+                tool_btn(mut v, "amend", "pencil", "Amend", .ToggleAmend)
+            }
         }
     }
 }
@@ -701,33 +770,32 @@ fn draw_diff_rows(app: GuiApp, mut v: ui.View<GuiMsg>) {
         next = i
     }
     if next < total {
-        v.label_styled("Showing the first $next of $total rows. The rest of this diff is not drawn.", text_style(mut v, breeze_warn()))
+        v.label_styled("Showing the first $next of $total rows. The rest is not shown.", text_style(mut v, breeze_warn()))
     }
     if total == 0 && !app.diff.truncated && !app.diff.too_large {
-        v.label_styled("No textual changes to display.", text_style(mut v, breeze_muted()))
+        v.label_styled("No text changes.", text_style(mut v, breeze_muted()))
     }
 }
 
 fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let panel = fill(mut v, breeze_view(), breeze_text())
-    v.col("diff", ui.Box { w: .Fill, h: .Fill, gap: 6.0, style: panel }) { mut v =>
+    v.col("diff", ui.Box { w: .Fill, h: .Fill, gap: GAP, style: panel }) { mut v =>
         if !app.status.open {
             v.label_styled("Open a repository to review changes.", text_style(mut v, breeze_muted()))
             return
         }
         if app.status.files.len() == 0 {
-            v.label_styled("Working tree is clean", text_style(mut v, breeze_text()))
-            v.label_styled("There are no staged or unstaged changes.", text_style(mut v, breeze_muted()))
+            v.label_styled("Working tree is clean.", text_style(mut v, breeze_muted()))
             return
         }
         if app.selected >= app.status.files.len() {
-            v.label_styled("Select a file to view its changes.", text_style(mut v, breeze_muted()))
+            v.label_styled("Select a file to see its diff.", text_style(mut v, breeze_muted()))
             return
         }
         let file = app.status.files[app.selected].clone()
         let title = if file.old_path.len() > 0 && file.kind is .Renamed { "${file.old_path} → ${file.path}" } else { file.path.clone() }
         v.label_styled(title, text_style(mut v, breeze_text()))
-        v.row("diff-meta", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("diff-meta", ui.Box { h: .Hug, gap: GAP }) { mut v =>
             v.label_styled(kind_name(file.kind), text_style(mut v, kind_color(file.kind)))
             v.label_styled(if app.diff.staged { "Staged" } else { "Unstaged" }, text_style(mut v, breeze_muted()))
             v.label_styled("+${app.diff.added}", text_style(mut v, breeze_ok()))
@@ -735,7 +803,7 @@ fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
             tool_btn(mut v, "diff-mode", "columns-2", if app.side_by_side { "Inline" } else { "Side by side" }, .ToggleDiffMode)
         }
         if app.diff.is_binary {
-            v.label_styled("Binary file changed; diff preview is not available.", text_style(mut v, breeze_muted()))
+            v.label_styled("Binary file. No preview.", text_style(mut v, breeze_muted()))
             return
         }
         if app.diff.truncated || app.diff.too_large {
@@ -758,8 +826,8 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.key(.Char { ch: '/' }, ui.Mods { cmd: false, shift: true, opt: false, ctrl: false }, .Help)
         v.key(.Escape, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .CloseDialog)
 
-        let bar = fill(mut v, breeze_window(), breeze_text())
-        v.row("toolbar", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, gap: 6.0, style: bar }) { mut v =>
+        // Top bar: where you are. Action bar: what you can do here, grouped by purpose.
+        v.row("toolbar", ui.Box { w: .Fill, h: .Fixed { pt: TOOLBAR_H }, gap: GAP, style: bar(mut v, breeze_window()) }) { mut v =>
             lucide_icon(mut v, "app-ic", "git-commit-horizontal", 18.0, breeze_accent())
             v.label_styled("Git Client", text_style(mut v, breeze_text()))
             if app.status.open {
@@ -768,16 +836,25 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 if app.status.branch.has_ahead { v.label_styled("${app.status.branch.ahead} ahead", text_style(mut v, breeze_muted())) }
                 if app.status.branch.has_behind { v.label_styled("${app.status.branch.behind} behind", text_style(mut v, breeze_muted())) }
             }
+            spacer(mut v, "toolbar-gap")
             tool_btn(mut v, "open", "folder-open", "Open", .OpenRepo)
             tool_btn(mut v, "clone", "copy", "Clone", .ClonePrompt)
-            tool_btn(mut v, "refresh", "refresh-cw", "Refresh", .Refresh)
-            tool_btn(mut v, "fetch", "download", "Fetch", .Fetch)
-            tool_btn(mut v, "pull", "arrow-down", "Pull", .Pull)
-            tool_btn(mut v, "push", "arrow-up", "Push", .Push)
-            tool_btn(mut v, "branches", "git-branch", "Branch", .OpenBranches)
-            tool_btn(mut v, "history", "history", "History", .ToggleHistory)
-            tool_btn(mut v, "stash", "archive", "Stash", .ToggleStash)
             if app.status.open { tool_btn(mut v, "close-repo", "x", "Close", .CloseRepo) }
+        }
+
+        if app.status.open {
+            v.row("actions", ui.Box { w: .Fill, h: .Fixed { pt: ACTIONBAR_H }, gap: GAP, style: bar(mut v, breeze_window()) }) { mut v =>
+                tool_btn(mut v, "refresh", "refresh-cw", "Refresh", .Refresh)
+                v.row("sync", ui.Box { h: .Hug, gap: GAP_XS }) { mut v =>
+                    tool_btn(mut v, "fetch", "download", "Fetch", .Fetch)
+                    tool_btn(mut v, "pull", "arrow-down", "Pull", .Pull)
+                    tool_btn(mut v, "push", "arrow-up", "Push", .Push)
+                }
+                v.row("views", ui.Box { h: .Hug, gap: GAP_XS }) { mut v =>
+                    tool_btn(mut v, "history", "history", "History", .ToggleHistory)
+                    tool_btn(mut v, "stash", "archive", "Stash", .ToggleStash)
+                }
+            }
         }
 
         if app.status.error.len() > 0 {
@@ -788,11 +865,11 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
         }
 
         if app.status.open {
-            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: GAP }) { mut v =>
                 draw_sidebar(app, mut v)
                 draw_diff_panel(app, mut v)
                 if app.show_history {
-                    v.col("history", ui.Box { w: .Fixed { pt: 280.0 }, h: .Fill, gap: 4.0, style: fill(mut v, breeze_alt(), breeze_text()) }) { mut v =>
+                    v.col("history", ui.Box { w: .Fixed { pt: 280.0 }, h: .Fill, gap: GAP, style: fill(mut v, breeze_alt(), breeze_text()) }) { mut v =>
                         v.label_styled("History", text_style(mut v, breeze_text()))
                         v.scroll("history-body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                             if app.history.len() == 0 && app.graph.len() == 0 {
@@ -811,16 +888,16 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                     }
                 }
                 if app.show_stash {
-                    v.col("stash", ui.Box { w: .Fixed { pt: 240.0 }, h: .Fill, gap: 6.0, style: fill(mut v, breeze_alt(), breeze_text()) }) { mut v =>
-                        v.label_styled("Stash", text_style(mut v, breeze_text()))
-                        v.row("stash-actions", ui.Box { gap: 6.0 }) { mut v =>
-                            tool_btn(mut v, "stash-push", "archive", "Stash", .StashPush)
+                    v.col("stash", ui.Box { w: .Fixed { pt: 240.0 }, h: .Fill, gap: GAP, style: fill(mut v, breeze_alt(), breeze_text()) }) { mut v =>
+                        v.label_styled("Stashes", text_style(mut v, breeze_text()))
+                        v.row("stash-actions", ui.Box { h: .Hug, gap: GAP_XS }) { mut v =>
+                            primary_btn(mut v, "stash-push", "archive", "New stash", .StashPush)
                         }
                         if app.stashes.len() == 0 { v.label_styled("No stashes.", text_style(mut v, breeze_muted())) }
                         for i in 0..app.stashes.len() {
                             let entry = app.stashes[i].clone()
                             v.text("st-$i", entry.subject.clone(), text_style(mut v, breeze_text()))
-                            v.row("st-actions-$i", ui.Box { gap: 6.0 }) { mut v =>
+                            v.row("st-actions-$i", ui.Box { h: .Hug, gap: GAP_XS }) { mut v =>
                                 tool_btn(mut v, "st-apply-$i", "download", "Apply", .StashApply { index: entry.index })
                                 tool_btn(mut v, "st-pop-$i", "upload", "Pop", .StashPop { index: entry.index })
                                 tool_btn(mut v, "st-drop-$i", "trash-2", "Drop", .StashDropAsk { index: entry.index })
@@ -830,18 +907,18 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 }
             }
         } else if app.status.error.len() == 0 {
-            v.col("welcome", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: fill(mut v, breeze_view(), breeze_text()) }) { mut v =>
-                v.label_styled("Your repository, kept close.", text_style(mut v, breeze_text()))
+            v.col("welcome", ui.Box { w: .Fill, h: .Fill, gap: GAP_LG, style: fill(mut v, breeze_view(), breeze_text()) }) { mut v =>
+                v.label_styled("Open a repository to start.", text_style(mut v, breeze_text()))
                 if !app.status.git_available {
-                    v.label_styled("Git is not installed.", text_style(mut v, breeze_bad()))
+                    v.label_styled("Git is not installed. Install it, then restart this app.", text_style(mut v, breeze_bad()))
                 } else {
-                    v.label_styled("Open a repository to review changes, craft commits, and sync with your remote.", text_style(mut v, breeze_muted()))
+                    v.label_styled("Review changes, commit, and sync with your remote.", text_style(mut v, breeze_muted()))
                 }
-                v.row("welcome-actions", ui.Box { gap: 8.0 }) { mut v =>
-                    tool_btn(mut v, "welcome-open", "folder-open", "Open Repository", .OpenRepo)
-                    tool_btn(mut v, "welcome-clone", "copy", "Clone Repository", .ClonePrompt)
+                v.row("welcome-actions", ui.Box { h: .Hug, gap: GAP }) { mut v =>
+                    primary_btn(mut v, "welcome-open", "folder-open", "Open repository", .OpenRepo)
+                    tool_btn(mut v, "welcome-clone", "copy", "Clone repository", .ClonePrompt)
                 }
-                v.label_styled("Ctrl+O open    Ctrl+Shift+P commands    ? help", text_style(mut v, breeze_muted()))
+                v.label_styled("Ctrl+O to open  ·  Ctrl+Shift+P for commands  ·  ? for shortcuts", text_style(mut v, breeze_muted()))
             }
         }
 
@@ -850,36 +927,40 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.label_styled(app.toast, text_style(mut v, color))
         }
 
-        let status_bg = fill(mut v, breeze_window(), breeze_text())
-        v.row("status", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 12.0, style: status_bg }) { mut v =>
+        v.row("status", ui.Box { w: .Fill, h: .Fixed { pt: STATUS_H }, gap: GAP_LG, style: bar(mut v, breeze_window()) }) { mut v =>
             if app.status.open {
                 v.label_styled(branch_label(app.status.branch), text_style(mut v, breeze_text()))
                 v.label_styled("${app.status.staged_count} staged", text_style(mut v, breeze_muted()))
-                v.label_styled("${app.status.unstaged_count} changed", text_style(mut v, breeze_muted()))
+                v.label_styled("${app.status.unstaged_count} unstaged", text_style(mut v, breeze_muted()))
                 if !app.status.push.allowed && app.status.push.reason.len() > 0 {
                     v.label_styled(app.status.push.reason, text_style(mut v, breeze_muted()))
                 } else if app.status.push.default_branch.len() > 0 {
-                    v.label_styled("default ${app.status.push.default_branch}", text_style(mut v, breeze_muted()))
+                    v.label_styled("Default: ${app.status.push.default_branch}", text_style(mut v, breeze_muted()))
                 }
             } else if !app.status.git_available {
                 v.label_styled("Git is not installed", text_style(mut v, breeze_bad()))
             } else {
                 v.label_styled("No repository", text_style(mut v, breeze_muted()))
             }
+            spacer(mut v, "status-gap")
             lucide_icon(mut v, "status-cmd", "command", 12.0, breeze_muted())
             v.label_styled("Ctrl+Shift+P commands", text_style(mut v, breeze_muted()))
         }
 
         if app.dialog is .Help {
             ui.kit.dialog(mut v, "help", true, "Keyboard shortcuts", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-                v.label("Ctrl+Shift+P commands    Ctrl+R refresh    Ctrl+O open")
-                v.label("Ctrl+Enter commit    ? help    Esc closes a dialog")
+                v.label("Ctrl+Shift+P   Commands")
+                v.label("Ctrl+R   Refresh")
+                v.label("Ctrl+O   Open repository")
+                v.label("Ctrl+Enter   Commit")
+                v.label("?   Keyboard shortcuts")
+                v.label("Esc   Close a dialog")
                 v.button("help-close", "Close", .CloseDialog)
             }
         }
         if app.dialog is .ConfirmStashDrop {
             ui.kit.dialog(mut v, "stash-drop", true, "Drop stash", ui.tokens.Theme.Dark, .ConfirmNo) { mut v =>
-                v.label("Drop this stash? Its changes cannot be recovered afterwards.")
+                v.label("Drop this stash? This cannot be undone.")
                 v.row("stash-drop-actions", ui.Box { gap: 8.0 }) { mut v =>
                     v.button("stash-drop-no", "Cancel", .ConfirmNo)
                     v.button("stash-drop-yes", "Drop", .ConfirmStashDrop)
@@ -889,9 +970,9 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
         if app.dialog is .ConfirmDiscard {
             ui.kit.dialog(mut v, "discard", true, "Discard changes", ui.tokens.Theme.Dark, .ConfirmNo) { mut v =>
                 if app.discard_index < app.status.files.len() {
-                    v.label("Throw away changes to ${app.status.files[app.discard_index].path}? This cannot be undone.")
+                    v.label("Discard changes to ${app.status.files[app.discard_index].path}? This cannot be undone.")
                 } else {
-                    v.label("Throw away the selected change? This cannot be undone.")
+                    v.label("Discard the selected change? This cannot be undone.")
                 }
                 v.row("discard-actions", ui.Box { gap: 8.0 }) { mut v =>
                     v.button("discard-no", "Cancel", .ConfirmNo)
@@ -902,7 +983,7 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
         if app.dialog is .Open {
             ui.kit.dialog(mut v, "open", true, "Choose a folder", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
                 v.label_styled(app.folder_path, text_style(mut v, breeze_muted()))
-                v.button("up", "Up", .FolderUp)
+                v.button("up", "Up one level", .FolderUp)
                 v.scroll("folders", ui.Box { w: .Fill, h: .Fixed { pt: 220.0 } }) { mut v =>
                     for i in 0..app.folders.len() {
                         v.button("dir-$i", app.folders[i].name, .FolderEnter { index: i })
@@ -911,7 +992,7 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 v.field("open-path", "Path", app.open_path, ui.FieldSpec {}, { move text => GuiMsg.OpenPathEdited { text: text } })
                 v.row("open-actions", ui.Box { gap: 8.0 }) { mut v =>
                     v.button("open-cancel", "Cancel", .CloseDialog)
-                    v.button("open-ok", "Select", .FolderSelect)
+                    v.button("open-ok", "Open folder", .FolderSelect)
                 }
             }
         }
