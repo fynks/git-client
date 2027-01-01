@@ -83,6 +83,11 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
   no path filter any more — `Ctrl+P` searches paths, `Ctrl+F` searches the open file. The tab
   already open closes the panel (`sidebar_open`, `Ctrl+B`) and the strip stays one icon wide, so
   the code can have the whole width; the active tab is only marked when the panel is open.
+- **There is one chrome bar.** The header holds the repository, the branch and the git verbs as
+  `icon_btn`s; a second full-width band of verbs cost 40 pt of height for four words. Controls are
+  30 pt, compact controls and list rows 26, and a row action uses `Tone.Muted` so it does not
+  compete with the row's text. `draw_file_row` uses the status letter as its gutter column: an icon
+  beside it said the same thing twice.
 - **A frame never scans the document.** In-file search runs in the update path (`refresh_find`)
   into `find_hits`; `draw_find_bar` only reads them. `find_matches` is pure and tested.
 - **The app owns the wheel, and a focused editor owns its own scroll.** `pkg/ui` does not route
