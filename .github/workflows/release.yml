@@ -50,6 +50,9 @@ jobs:
           mkdir -p /tmp/assets
           # wgpu-native is linked statically, so the tested executable is the only
           # runtime artifact. Keep the checksum file beside it for verification.
+          # Artifact downloads may not preserve executable bits, so restore them
+          # before creating the user-facing archive.
+          chmod +x git-client
           test -x git-client
           tar -czf /tmp/assets/git-client-linux-x86_64.tar.gz git-client SHA256SUMS
           ls -lh /tmp/assets
