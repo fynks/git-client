@@ -9,7 +9,7 @@ test "an empty filter matches every file" {
 
 test "the file filter ignores case and matches any part of the path" {
     assert file_matches("GUI.blood", "gui")
-    assert file_matches("gui.blood", "  BLOOD/G ")
+    assert file_matches("ui/gui.blood", "  UI/G ")
     assert !file_matches("README.md", "gui")
 }
 
