@@ -42,11 +42,14 @@ jobs:
           url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
           curl -fsSL --retry 3 -o /tmp/blood.tar.gz "$url"
           echo "${BLOOD_SHA256}  /tmp/blood.tar.gz" | sha256sum --check -
-          sudo mkdir -p /usr/local/blood
-          sudo tar -xzf /tmp/blood.tar.gz -C /usr/local/blood --strip-components=1
-          sudo ln -sf /usr/local/blood/bin/blood /usr/local/bin/blood
-          blood --version
-          blood --version | grep -F "${BLOOD_VERSION}"
+          # The archive is flat (blood, std-store/, share/, ... at its root), so it
+          # unpacks whole into a versioned directory; the compiler locates std-store
+          # next to itself. Stripping a path component would leave the symlink dangling.
+          toolchain=/usr/local/blood/v${BLOOD_VERSION}
+          sudo mkdir -p "$toolchain"
+          sudo tar -xzf /tmp/blood.tar.gz -C "$toolchain"
+          sudo ln -sfn "$toolchain/blood" /usr/local/bin/blood
+          blood --json --version | jq -er '.version' | grep -Fx "${BLOOD_VERSION}"
 
       - name: Install the Linux window libraries
         run: |
