@@ -63,6 +63,8 @@ pub enum GuiMsg {
     EditorScroll { dy: f32, view_h: f32 }
     /// The pointer went down in the text, so the pane holds the keyboard.
     EditorEngaged
+    /// The pointer went down in the query field, so the pane does not.
+    FindEngaged
     ToggleSidebar
     EditorOpenSelected
     EditorOpenPicker
@@ -815,13 +817,12 @@ fn refresh_find(mut app: GuiApp) {
 
 /// Moves the caret onto one hit and selects it. That is what scrolls the editor
 /// there: `pkg/ui` keeps the caret in view and takes `scroll_y` only on focus.
-/// Wheel and press on the editor's text. A wheel step is consumed and becomes a
-/// scroll; a press is only reported, so the field keeps its own click and caret.
+/// A wheel step over the editor's text, which is consumed and becomes a scroll.
+/// Presses are left alone: the field places the caret from them itself.
 fn editor_input(ev: ui.InputEvent) -> ui.Reply<GuiMsg> {
     let h = ev.rect.h
     match ev.kind {
         .Wheel { dy, .. } => ui.Reply.Send(GuiMsg.EditorScroll { dy: dy, view_h: h }),
-        .Down { .. } => ui.Reply.Send(GuiMsg.EditorEngaged),
         _ => ui.Reply.Pass,
     }
 }
@@ -1020,10 +1021,12 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .ToggleSidebar => app.sidebar_open = !app.sidebar_open,
         .EditorScroll { dy, view_h } => scroll_editor(mut app, dy, view_h, mut cmds),
         .EditorEngaged => app.editor_focused = true,
+        .FindEngaged => app.editor_focused = false,
         .FindOpen => {
             // The bar lives inside the editor panel, so it only opens over one.
             if app.editor_mode && app.editor is .Some(_) {
                 app.find_open = true
+                app.editor_focused = false
                 refresh_find(mut app)
                 focus_find(mut cmds)
             }
@@ -2055,6 +2058,7 @@ fn draw_find_bar(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
         v.field("find-query", "Find in this file", app.find_query, ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: ui.Sizing.Fixed { pt: COMPACT_H }, style: st }, { move text => GuiMsg.FindQueryEdited { text: text } })
         // Enter belongs to the field while it is focused, so the step is bound there.
         v.on_key(.Enter, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .FindStep { forward: true })
+        v.on_click(.FindEngaged)
         v.label_styled(find_count(app), text_style(mut v, color_muted()))
         spacer(mut v, "find-gap")
         icon_btn(mut v, "find-prev", "chevron-up", .Ghost, .FindStep { forward: false })
@@ -2139,9 +2143,10 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 v.editor("ed-text", basename(ed.path), ed.doc, ed.pane, spec) { move change => GuiMsg.EditorChanged { change: move change } }
                 // The editor does not route the wheel in, so the app does: a notch or
                 // a trackpad step moves the pane's scroll by its own point delta, and
-                // the node's rect is the viewport the clamp needs. A press is only
-                // noted, so the text keeps its click and its caret.
-                v.on_input_masked(ui.InputMask.of(.Wheel).with(.Down), { move ev => editor_input(ev) })
+                // the node's rect is the viewport the clamp needs. The click is a
+                // separate handler, so the field keeps its own press and caret.
+                v.on_input_masked(ui.InputMask.of(.Wheel), { move ev => editor_input(ev) })
+                v.on_click(.EditorEngaged)
             },
             .None => {
                 v.row("ed-empty", ui.Box { w: .Fill, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
