@@ -244,7 +244,7 @@ fn palette_hits(query: str) -> Vec<u64> {
             continue
         }
         let haystack = std.text.ascii_lower_str("${cmds[i].title} ${cmds[i].hint} ${cmds[i].group}")
-        if haystack.contains(needle.clone()) { hits.push(i) }
+        if haystack.contains(needle) { hits.push(i) }
     }
     hits
 }
@@ -356,7 +356,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .StageOne { index } => {
             if index < app.status.files.len() {
                 let file = app.status.files[index].clone()
-                match try stage_file(app.status.repo_path, file.clone()) {
+                match try stage_file(app.status.repo_path, file) {
                     .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Staged ${file.path}") },
                     .Err(e) => gui_note(mut app, true, e.message),
                 }
@@ -365,7 +365,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .UnstageOne { index } => {
             if index < app.status.files.len() {
                 let file = app.status.files[index].clone()
-                match try unstage_file(app.status.repo_path, file.clone()) {
+                match try unstage_file(app.status.repo_path, file) {
                     .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Unstaged ${file.path}") },
                     .Err(e) => gui_note(mut app, true, e.message),
                 }
@@ -694,7 +694,7 @@ fn draw_diff_rows(app: GuiApp, mut v: ui.View<GuiMsg>) {
         while i < total {
             if shown >= DIFF_ROW_LIMIT { break }
             let row = app.diff_rows[i].clone()
-            v.text("d-$shown", inline_text(row.clone()), text_style(mut v, row_color(row.kind)))
+            v.text("d-$shown", inline_text(row), text_style(mut v, row_color(row.kind)))
             shown += 1
             i += 1
         }

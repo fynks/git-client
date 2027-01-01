@@ -135,7 +135,7 @@ priv fn add_file(mut parsed: ParsedStatus, move path: std.bytes.Bytes, section: 
     let path_text = display(path)
     let old_text = display(old_path)
     let id = prefix.clone()
-    id.push(path_text.clone())
+    id.push(path_text)
     parsed.files.push(FileChange {
         id: id,
         path: path_text,
