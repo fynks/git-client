@@ -76,8 +76,9 @@ caret, selection or clipboard code was added to this repository.
 | this branch, after the accessibility and nav-label pass (`53152722877`) | 4,049,364 | 4.049 MB | 3.862 MiB |
 | this branch, after the picker removal (`53153442971`) | 4,046,740 | 4.047 MB | 3.859 MiB |
 | this branch, after the centred empty states (`53154168478`) | 4,047,601 | 4.048 MB | 3.860 MiB |
-| this branch, after the one-row find bar (`53155484609`) | 4,046,514 | **4.047 MB** | **3.859 MiB** |
-| delta (last row vs `main`) | +81,696 | **+0.082 MB (+2.06 %)** | +0.078 MiB |
+| this branch, after the one-row find bar (`53155484609`) | 4,046,514 | 4.047 MB | 3.859 MiB |
+| this branch, after the right-aligned find bar (`53156680357`) | 4,045,466 | **4.045 MB** | **3.858 MiB** |
+| delta (last row vs `main`) | +80,648 | **+0.081 MB (+2.03 %)** | +0.077 MiB |
 
 These are the zipped CI artifacts, and the compiler is part of the number: Clang 22 builds a
 different binary from Clang 19, so the same source measures 4,014,503 bytes with one and
@@ -110,9 +111,9 @@ The four 26.04 runs are `53146426522` (1 m 39 s, cold objects), `53146711001` (1
 `53148873149` (1 m 22 s, 43 tests passing), `53150115578` (1 m 39 s, 43 tests passing) and
 `53151337519` (1 m 24 s, 43 tests passing), `53152722877` (1 m 24 s, 43 tests passing) and
 `53153442971` (1 m 40 s, 41 tests passing), `53154168478` (2 m 6 s, 43 tests passing) and
-`53155484609` (1 m 54 s, 43 tests passing). The span is the Test step, which links a native test
-binary on every run and took 22 s, 24 s, 49 s, 30 s, 28 s, 42 s, 24 s, 25 s, 43 s, 42 s and 17 s on
-the same sources.
+`53155484609` (1 m 54 s, 43 tests passing) and `53156680357` (2 m 38 s, 42 tests passing). The span
+is the Test step, which links a native test binary on every run and took 22 s, 24 s, 49 s, 30 s,
+28 s, 42 s, 24 s, 25 s, 43 s, 42 s, 17 s and 17 s on the same sources.
 
 ### The Ubuntu 26.04 runner
 
@@ -151,6 +152,12 @@ image:
   was what made the apt step 29–38 s in the first measurements above.
 * **The object cache key names the compiler.** `blood-build-Linux-22-0.0.30-<sources>`: objects
   built by Clang 19 on 24.04 are never reused by a Clang 22 build.
+* **Prose starts no run.** `push` and `pull_request` ignore `**.md`, `LICENSE` and `.gitignore`:
+  an image, a Clang, a Blood toolchain and three caches are a lot of minutes for a corrected
+  sentence. A pull request that touches only those files therefore shows no CI check, which is
+  the intent; any code change still runs check, lint, Bandage, test, build, the headless smoke
+  test and the artifact upload. `workflow_dispatch` and `workflow_call` ignore the filter, so a
+  release always builds.
 
 Measured after the switch, three runs: **1 m 6 s – 1 m 45 s** job total (`53146711001`,
 `53146426522`, `53146931669`) against 1 m 35 s – 1 m 51 s on 24.04. Only one step separates the
@@ -192,7 +199,7 @@ claimed:
    something this branch can shrink, so the step is left at what the code costs and the numbers
    are published instead of guessed at.
 
-The suite itself: 43 tests in four modules — `ops_tests` 23, `editor_tests` 13, `gui_tests` 1,
+The suite itself: 42 tests in four modules — `ops_tests` 23, `editor_tests` 12, `gui_tests` 1,
 `icons_tests` 6 — and each can fail on its own. Two of the icon tests walk the paths the sidebar
 and the header depend on and assert each one strokes something, so a registered glyph cannot
 quietly draw nothing. Thirteen of them are the editor, the file tree and
