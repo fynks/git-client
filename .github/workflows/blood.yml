@@ -99,20 +99,11 @@ jobs:
           set -o pipefail
           blood check 2>&1 | tee /tmp/check.log
 
-      - name: Report failure output
-        if: failure()
-        run: |
-          python3 - <<'PY'
-          import glob
-          for path in sorted(glob.glob('/tmp/*.log')):
-              text = open(path, encoding='utf-8', errors='replace').read()[:30000]
-              text = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-              print('::error title=' + path + '::' + text)
-          PY
-
       - name: Lint
         working-directory: blood
-        run: blood lint --dead --entry git_client.main
+        run: |
+          set -o pipefail
+          blood lint --dead --entry git_client.main 2>&1 | tee /tmp/lint.log
 
       - name: Bandage
         working-directory: blood
@@ -126,14 +117,16 @@ jobs:
 
       - name: Test
         working-directory: blood
-        run: blood test --timeout 60
+        run: |
+          set -o pipefail
+          blood test --timeout 60 2>&1 | tee /tmp/test.log
 
       - name: Build
         working-directory: blood
         run: |
           set -euo pipefail
           mkdir -p bin
-          blood build --release --lto=thin -o bin/git-client
+          blood build --release --lto=thin -o bin/git-client 2>&1 | tee /tmp/build.log
           ./bin/git-client --version
           ./bin/git-client --healthcheck
           ./bin/git-client --help
@@ -155,3 +148,16 @@ jobs:
             exit 1
           fi
           echo "GUI smoke test passed (status $code)"
+
+      # Runs only when a step above failed: publishes each captured log as an
+      # annotation so the failure text can be read without the job log.
+      - name: Report failure output
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob
+          for path in sorted(glob.glob('/tmp/*.log')):
+              text = open(path, encoding='utf-8', errors='replace').read()[:30000]
+              text = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print('::error title=' + path + '::' + text)
+          PY
