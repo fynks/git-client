@@ -311,6 +311,16 @@ pub fn open_editor_file(repo_root: str, rel_path: str, generation: u64) -> Edito
     }
 }
 
+/// The editor's line pitch in points. `gui.editor_style` sets it on the font and
+/// the find jump scrolls by it, so the two cannot drift apart.
+pub const EDITOR_LINE_H: f32 = 20.0
+
+/// Scroll that puts line `line` (1-based) two lines below the top of the view, so a
+/// hit arrives with the lines before it still readable.
+pub fn scroll_for_line(line: u64) -> f32 {
+    if line > 2u64 { (line - 2u64).to_f32() * EDITOR_LINE_H } else { 0.0 }
+}
+
 /// One hit of an in-file search. Copy: rows read it out of a list every frame.
 @derive(Copy, Eq)
 pub struct SearchHit {

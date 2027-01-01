@@ -800,10 +800,9 @@ fn jump_to_hit(mut app: GuiApp, index: u64) {
     if index >= app.find_hits.len() { return }
     app.find_index = index
     let hit = app.find_hits[index]
-    // Two lines of context above the hit. `position` writes the pane's selection
-    // and scroll together, and the scroll is what the editor applies: a focused
-    // caret alone would leave the line wherever the view already was.
-    let top = if hit.line > 2u64 { (hit.line - 2u64).to_f32() * EDITOR_LINE_H } else { 0.0 }
+    // `position` writes the pane's selection and scroll together, and the scroll is
+    // what moves the view: a caret alone leaves the line where the view already was.
+    let top = scroll_for_line(hit.line)
     match app.editor.take() {
         .Some(ed) => {
             let sel = ui.doc.Selection { anchor: hit.at, caret: hit.at + hit.span }
@@ -1182,9 +1181,6 @@ const ACTIVITY_TAB: f32 = 36.0
 const FIND_ROWS: u64 = 5
 // Width of a find match's line-number column, so the snippets line up.
 const HIT_LINE_W: f32 = 36.0
-// The editor's line pitch in points. `editor_style` sets it on the font and the
-// find bar's scroll math reads it here, so the two cannot drift apart.
-const EDITOR_LINE_H: f32 = 20.0
 // The commit message box: a summary and a couple of detail lines, then it scrolls.
 const COMMIT_H: f32 = 64.0
 // Icon sizes by context: 14 in list rows, 16 in buttons, 18 for the app mark and empty states.

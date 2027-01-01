@@ -341,3 +341,13 @@ test "the line under a hit is the text of that line only" {
     assert line_text(text, text.len()).len() == 0
     assert line_text("", 0u64).len() == 0
 }
+
+test "a hit is scrolled to two lines below the top of the view" {
+    // The first two lines stay at the top of the document.
+    assert scroll_for_line(0u64) == 0.0
+    assert scroll_for_line(1u64) == 0.0
+    assert scroll_for_line(2u64) == 0.0
+    // Then one pitch per line, from the font's own pitch.
+    assert scroll_for_line(3u64) == EDITOR_LINE_H
+    assert scroll_for_line(10u64) == 8.0 * EDITOR_LINE_H
+}
