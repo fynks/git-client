@@ -130,6 +130,9 @@ jobs:
           ./bin/git-client --version
           ./bin/git-client --healthcheck
           ./bin/git-client --help
+          # The binary loads the wgpu-native library at run time, so it ships beside it.
+          cp /usr/local/lib/libwgpu_native.so bin/
+          (cd bin && sha256sum git-client libwgpu_native.so > SHA256SUMS)
 
       - name: Headless GUI smoke test
         working-directory: blood
@@ -148,6 +151,17 @@ jobs:
             exit 1
           fi
           echo "GUI smoke test passed (status $code)"
+
+      # Downloadable from the run's Artifacts section for local testing. Unpack it,
+      # check SHA256SUMS, and run ./git-client beside libwgpu_native.so.
+      - name: Upload the Linux build
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: git-client-linux-x86_64
+          path: blood/bin/
+          if-no-files-found: error
+          retention-days: 14
 
       # Runs only when a step above failed: publishes each captured log as an
       # annotation so the failure text can be read without the job log.
