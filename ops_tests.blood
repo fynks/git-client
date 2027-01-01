@@ -16,6 +16,20 @@ fn init_repo(dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     git_ok(dir, ["config", "commit.gpgsign", "false"])
 }
 
+/// A change record for a plain path, as `status_of` builds one.
+fn change_of(path: str, kind: ChangeKind, section: FileSection) -> FileChange {
+    FileChange {
+        id: "",
+        path: path.clone(),
+        old_path: "",
+        path_bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(path)),
+        old_path_bytes: std.bytes.Bytes.new(),
+        kind: kind,
+        section: section,
+        similarity: 0,
+    }
+}
+
 test "stage, unstage, commit and diff against a temporary repository" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("gc-ops-")?
