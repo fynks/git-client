@@ -1,85 +1,210 @@
 name: CI
 
-# One program, one workflow: check the types, build the executable, run the
-# suites against it, and check that it links to nothing but libc. The server is
-# compiled ahead of time by ScriptC; Bun appears here only as tooling.
+# Build, lint and test the Blood desktop client, the only program in this repository.
+# The build does not open a window; the last step smokes the real window under Xvfb.
+# The release workflow calls this one, so a release is always a tested build.
+#
+# Every external download is pinned to an exact version and checked against a
+# published SHA-256 digest, and the installed compiler version is asserted.
 
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A release build is never cancelled by a newer push.
+  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
+
+env:
+  BLOOD_VERSION: "0.0.30"
+  BLOOD_SHA256: "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
+  WGPU_VERSION: "v29.0.1.1"
+  WGPU_SHA256: "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
+  BANDAGE_VERSION: "v0.3.2"
+  BANDAGE_SHA256: "4da31f48cc2dc969cf232aa2c87f689bb8029cabb8216953aed4f25d2b51c78a"
 
 jobs:
   build-test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          bun-version: "1.5.x"
+          # Full history: Bandage audit needs the merge base. The repository is small.
+          fetch-depth: 0
 
-      - name: Install dependencies (frozen lockfile)
-        run: bun install --frozen-lockfile
-
-      - name: Restore patched ScriptC runtime
-        uses: actions/cache@v6
+      # The pinned downloads are keyed by their digests, so a cache entry can only
+      # ever hold the bytes that the checksum steps below accept.
+      - name: Cache the pinned downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            node_modules/@scriptc/runtime-linux-x64-gnu
-            .cache/scriptc-runtime
-          key: scriptc-runtime-v2-${{ hashFiles('bun.lock', 'scripts/runtime-patch.ts') }}
-          restore-keys: scriptc-runtime-${{ hashFiles('bun.lock', 'scripts/runtime-patch.ts') }}
+          path: /tmp/blood-cache
+          key: blood-downloads-${{ env.BLOOD_SHA256 }}-${{ env.WGPU_SHA256 }}-${{ env.BANDAGE_SHA256 }}
 
-      - name: Type check and ScriptC coverage
-        run: bun run check
+      # Blood caches compiled objects and fetched packages under ~/.cache/blood. Restoring
+      # them makes check, test and build reuse work for unchanged modules.
+      - name: Cache the Blood build objects
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/blood
+          key: blood-build-${{ env.BLOOD_VERSION }}-${{ hashFiles('**/*.blood', 'package.lock') }}
+          restore-keys: |
+            blood-build-${{ env.BLOOD_VERSION }}-
 
-      - name: Formatting
-        run: bun run fmt:check
-
-      - name: Build the executable
-        run: bun run build
-
-      # Everything below runs against the compiled executable, not against a
-      # runtime: the suites spawn it and drive it over real HTTP and Chromium.
-      - name: Unit and HTTP tests
-        run: bun run test
-
-      - name: Browser tests
-        run: bun run test:browser
-
-      - name: No Node.js and no unexpected libraries at run time
+      - name: Install Blood
         run: |
-          file release/git-client || true
-          ldd release/git-client
-          if ldd release/git-client | grep -qi 'node'; then
-            echo "The executable links against a Node.js library." >&2
+          set -euo pipefail
+          mkdir -p /tmp/blood-cache
+          archive=/tmp/blood-cache/blood-${BLOOD_VERSION}.tar.gz
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          [ -f "$archive" ] || curl -fsSL --retry 3 -o "$archive" "$url"
+          echo "${BLOOD_SHA256}  ${archive}" | sha256sum --check -
+          # The archive is flat (blood, std-store/, share/, ... at its root), so it
+          # unpacks whole into a versioned directory; the compiler locates std-store
+          # next to itself. Stripping a path component would leave the symlink dangling.
+          toolchain=/usr/local/blood/v${BLOOD_VERSION}
+          sudo mkdir -p "$toolchain"
+          sudo tar -xzf "$archive" -C "$toolchain"
+          sudo ln -sfn "$toolchain/blood" /usr/local/bin/blood
+          blood --json --version | jq -er '.version' | grep -Fx "${BLOOD_VERSION}"
+
+      - name: Cache the apt packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/apt-cache
+          key: apt-noble-${{ hashFiles('.github/workflows/ci.yml') }}
+
+      - name: Install the Linux window libraries
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          mkdir -p /tmp/apt-cache/partial
+          sudo apt-get -o Dir::Cache::Archives=/tmp/apt-cache -o APT::Sandbox::User=root install -y -qq --no-install-recommends clang-19 unzip xvfb \
+            libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libvulkan1 mesa-vulkan-drivers
+          mkdir -p /tmp/blood-cache
+          zip=/tmp/blood-cache/wgpu-${WGPU_VERSION}.zip
+          [ -f "$zip" ] || curl -fsSL --retry 3 -o "$zip" "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/wgpu-linux-x86_64-release.zip"
+          echo "${WGPU_SHA256}  ${zip}" | sha256sum --check -
+          unzip -q "$zip" -d /tmp/wgpu
+          # Link wgpu-native statically so the build is one executable. Only the static
+          # archive goes into the linker search path: with no libwgpu_native.so there,
+          # the linker has no shared copy to pick.
+          test -f /tmp/wgpu/lib/libwgpu_native.a || { echo "wgpu-native ${WGPU_VERSION} has no lib/libwgpu_native.a"; unzip -l "$zip"; exit 1; }
+          sudo mkdir -p /usr/local/include/webgpu /usr/local/lib
+          sudo cp /tmp/wgpu/include/webgpu/*.h /usr/local/include/webgpu/
+          sudo cp /tmp/wgpu/lib/libwgpu_native.a /usr/local/lib/
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
+
+      # apt leaves root-owned lock files in its cache; the cache step must read them.
+      - name: Prepare the apt cache for saving
+        if: always()
+        run: |
+          sudo rm -f /tmp/apt-cache/lock /tmp/apt-cache/partial/* 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" /tmp/apt-cache 2>/dev/null || true
+
+      - name: Fetch locked packages
+        run: |
+          set -euo pipefail
+          blood pkg fetch
+          git diff --exit-code -- package.lock
+
+      - name: Check
+        run: |
+          set -o pipefail
+          blood check 2>&1 | tee /tmp/check.log
+
+      - name: Lint
+        run: |
+          set -o pipefail
+          blood lint --dead --entry git_client.main 2>&1 | tee /tmp/lint.log
+
+      - name: Bandage
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          tgz=/tmp/blood-cache/bandage-${BANDAGE_VERSION}.tar.gz
+          [ -f "$tgz" ] || curl -fsSL --retry 3 -o "$tgz" "https://github.com/anveld-dev/bandage/releases/download/${BANDAGE_VERSION}/bandage-linux-x86_64.tar.gz"
+          echo "${BANDAGE_SHA256}  ${tgz}" | sha256sum --check -
+          tar -xzf "$tgz" -C /tmp
+          /tmp/bandage lint --fail-on warn 2>&1 | tee /tmp/bandage.log
+          # On a pull request, audit reports only what the change made worse. It compares
+          # against the base branch, so fetch that branch first.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git fetch --no-tags origin "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+            /tmp/bandage audit 2>&1 | tee -a /tmp/bandage.log
+          fi
+
+      - name: Test
+        run: |
+          set -o pipefail
+          blood test --timeout 60 2>&1 | tee /tmp/test.log
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          blood build --release --lto=thin --strip-blame -o bin/git-client 2>&1 | tee /tmp/build.log
+          ls -l bin/git-client
+          ./bin/git-client --version
+          ./bin/git-client --healthcheck
+          ./bin/git-client --help
+          # One self-contained executable: no wgpu shared library may be loaded at run time.
+          echo "Dynamic dependencies of git-client:"
+          readelf -d bin/git-client | grep NEEDED || true
+          if ldd bin/git-client | grep -qi wgpu; then
+            echo "git-client still loads a wgpu shared library"; exit 1
+          fi
+          (cd bin && sha256sum git-client > SHA256SUMS)
+
+      - name: Headless GUI smoke test
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/gui-home
+          set +e
+          timeout --signal=TERM 12 xvfb-run -a env HOME=/tmp/gui-home XDG_CONFIG_HOME=/tmp/gui-home/.config ./bin/git-client > /tmp/gui.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/gui.log
+          # 124 means the window stayed open until the timeout; 0 means it opened
+          # and closed cleanly. Anything else is a crash.
+          if [ "$code" -ne 124 ] && [ "$code" -ne 0 ]; then
+            echo "GUI exited unexpectedly with status $code"
             exit 1
           fi
-          # It must start with an empty environment and no compiler around.
-          env -i ./release/git-client --version
+          echo "GUI smoke test passed (status $code)"
 
-      - name: Package, with SHA-256
-        run: bun run package
-
-      - name: Upload the executable
-        uses: actions/upload-artifact@v7
+      # Downloadable from the run's Artifacts section for local testing. Unpack it,
+      # check SHA256SUMS, and run ./git-client.
+      - name: Upload the Linux build
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: git-client-linux-x86_64
-          path: |
-            release/git-client
-            release/git-client-*-linux-x64.tar.gz
-            release/SHA256SUMS
+          path: bin/
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 14
+
+      # Runs only when a step above failed: publishes each captured log as an
+      # annotation so the failure text can be read without the job log.
+      - name: Report failure output
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob
+          for path in sorted(glob.glob('/tmp/*.log')):
+              text = open(path, encoding='utf-8', errors='replace').read()[:30000]
+              text = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print('::error title=' + path + '::' + text)
+          PY
