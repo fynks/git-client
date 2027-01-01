@@ -4,7 +4,7 @@ Name=Git Client
 Comment=Local Git GUI
 GenericName=Git Client
 Icon=git-client
-# Point this at wherever you install the binary (keep libwgpu_native.so beside it).
+# Point this at wherever you install the self-contained binary.
 Exec=%h/.local/bin/git-client
 Terminal=false
 Categories=Development;RevisionControl;Utility;

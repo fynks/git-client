@@ -362,6 +362,22 @@ pub fn undo_last_commit(repo: str) -> str needs { std.sys.Env, std.sys.Fs, std.s
     message
 }
 
+/// Extract the branch from `git ls-remote --symref` output.
+///
+/// The remote advertises its HEAD as `ref: refs/heads/<branch>\tHEAD`. Keep this
+/// parser separate from the command so the fallback is tested with a non-main
+/// default branch too.
+pub fn remote_head_branch(output: str) -> str {
+    let prefix = "ref: refs/heads/"
+    for line in output.split("\n") {
+        if !line.starts_with(prefix) { continue }
+        let tab = line.find("\t") ?? line.len()
+        if tab <= prefix.len() { continue }
+        return line[prefix.len()..tab].clone()
+    }
+    ""
+}
+
 /// Point `refs/remotes/<remote>/HEAD` at the remote's real default branch.
 ///
 /// Git is the source of truth: `remote set-head --auto` asks the remote for its
@@ -372,20 +388,14 @@ priv fn refresh_remote_head(repo: str, remote: str) needs { std.sys.Env, std.sys
     if run_git(repo, ["remote", "set-head", remote.clone(), "--auto"], .{ timeout_ms: 10000 }).ok { return }
     let listed = run_git(repo, ["ls-remote", "--symref", remote.clone(), "HEAD"], .{ read_only: true, timeout_ms: 10000, max_bytes: 64 * 1024 })
     if !listed.ok { return }
-    // Lines look like: `ref: refs/heads/main<TAB>HEAD`
-    for line in listed.stdout.split("\n") {
-        if !line.starts_with("ref: refs/heads/") { continue }
-        let tab = line.find("\t") ?? line.len()
-        let branch = line[16..tab].clone()
-        if branch.len() == 0 { return }
-        let src = "refs/remotes/$remote/$branch"
-        // Only point HEAD at a remote-tracking ref that exists after the fetch.
-        let present = run_git(repo, ["rev-parse", "--verify", "--quiet", src.clone()], .{ read_only: true, timeout_ms: 5000, max_bytes: 4096 })
-        if !present.ok { return }
-        let dst = "refs/remotes/$remote/HEAD"
-        let _ = run_git(repo, ["symbolic-ref", dst, src], .{ timeout_ms: 5000 })
-        return
-    }
+    let branch = remote_head_branch(listed.stdout)
+    if branch.len() == 0 { return }
+    let src = "refs/remotes/$remote/$branch"
+    // Only point HEAD at a remote-tracking ref that exists after the fetch.
+    let present = run_git(repo, ["rev-parse", "--verify", "--quiet", src.clone()], .{ read_only: true, timeout_ms: 5000, max_bytes: 4096 })
+    if !present.ok { return }
+    let dst = "refs/remotes/$remote/HEAD"
+    let _ = run_git(repo, ["symbolic-ref", dst, src], .{ timeout_ms: 5000 })
 }
 
 pub fn fetch_remote(mut state: RepoState) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {

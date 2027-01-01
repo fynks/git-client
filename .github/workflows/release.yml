@@ -48,8 +48,10 @@ jobs:
           cd /tmp/build
           sha256sum --check SHA256SUMS
           mkdir -p /tmp/assets
-          # The executable loads libwgpu_native.so from its own folder, so the two ship together.
-          tar -czf /tmp/assets/git-client-linux-x86_64.tar.gz git-client libwgpu_native.so SHA256SUMS
+          # wgpu-native is linked statically, so the tested executable is the only
+          # runtime artifact. Keep the checksum file beside it for verification.
+          test -x git-client
+          tar -czf /tmp/assets/git-client-linux-x86_64.tar.gz git-client SHA256SUMS
           ls -lh /tmp/assets
 
       - name: Compute the next release name (YYYY-MM-DD-vN)
@@ -79,9 +81,9 @@ jobs:
 
           Built and tested by the CI workflow from this commit.
 
-          Download \`git-client-linux-x86_64.tar.gz\`, extract it, and keep \`git-client\` and \`libwgpu_native.so\` in the same folder. Check the files with \`sha256sum -c SHA256SUMS\`.
+          Download \`git-client-linux-x86_64.tar.gz\`, extract it, and run \`./git-client\`. Check the executable with \`sha256sum -c SHA256SUMS\`.
 
-          Needs Linux x86-64 with Git installed.
+          Needs Linux x86-64, Git, and the system window/GPU libraries.
           NOTES
           args=()
           [ "$PRERELEASE" = "true" ] && args+=(--prerelease)

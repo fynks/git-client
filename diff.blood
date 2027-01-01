@@ -70,6 +70,10 @@ pub fn parse_diff(diff: str) -> Vec<DiffRow> {
     let new_no: u64 = 0
     let in_hunk = false
     for line in diff.split("\n") {
+        // Git terminates textual diffs with a newline. The split leaves one
+        // empty separator after it; it is not an empty source line (real empty
+        // source lines carry the diff context prefix, a single space).
+        if line.len() == 0 { continue }
         if line.starts_with("@@") {
             in_hunk = true
             let starts = parse_hunk_starts(line)
