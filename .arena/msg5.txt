@@ -1,8 +1,0 @@
-Document the file tree and hunk staging
-
-README gains the Files bullet, the hunk button, the new limitation rows and the
-tree.blood row in the layout; the screenshot note says the images predate the
-tree. comparison.md gets section 5a (what the tree and the hunk staging do, what
-they cost) and updated numbers: 4.015 MB artifact, 2,205 insertions. AGENTS.md
-moves to PR #15, lists both new modules, and records what hunk staging does not
-cover.

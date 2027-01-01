@@ -2,8 +2,8 @@
 
 This is the second review of the editor work on `arena/0f1496b5-git-client`, after the
 performance pass, the design-system pass and the test trim. Everything below is measured
-from CI on this branch (last run `53146711001`, green, `ubuntu-26.04`, Clang 22.1.2) against the last `main` build
-(`53110642548`), or is a direct code-level comparison. Nothing here is estimated unless it says
+from CI on this branch (last run `53147935195`, green, `ubuntu-26.04`, Clang 22.1.2) against the
+last `main` build (`53110642548`), or is a direct code-level comparison. Nothing here is estimated unless it says
 so. Section 5a is the second pass: the file tree and hunk staging, which came after the
 measurements in sections 3 and 4 and updates their numbers.
 
@@ -18,6 +18,8 @@ measurements in sections 3 and 4 and updates their numbers.
 | Outside change | — | detected before the write; offered Reload / Overwrite / Cancel |
 | File types | — | regular UTF-8 files inside the repo, ≤ 1 MiB, symlinks refused |
 | Finding a file | filter over changed files | a foldable tree of every file Git knows, plus `Ctrl+P` |
+| Finding text | — | `Ctrl+F` over the open file: matches listed by line, click one to land on it |
+| Sidebar | one column of lists, with a path filter above them | two tabs behind an activity bar: Explorer, Source Control |
 | Staging | whole file | whole file, or one hunk from its header row |
 
 The editor is `pkg/ui`'s own editor (`ui.SharedDocument` + `v.editor`); no text buffer,
@@ -26,16 +28,24 @@ caret, selection or clipboard code was added to this repository.
 ## 2. Code
 
 ```
- README.md          |   12 +-
- diff.blood         |   41 ++
- editor.blood       |  475 +++++++++++++
- editor_tests.blood |  279 +++++++++++++
- gui.blood          | 1164 ++++++++++++++++++++++++++++++++++++-----
- ops.blood          |   38 ++
- ops_tests.blood    |  108 +++++
- package.blood      |    2 +
- tree.blood         |  201 ++++++++
- 9 files changed, 2205 insertions(+), 115 deletions(-)
+ .github/workflows/ci.yml      |   64 +-
+ .github/workflows/release.yml |    2 +-
+ AGENTS.md                     |   54 +-
+ README.md                     |   28 +-
+ comparison.md                 |  346 +++++++++
+ diff.blood                    |   41 ++
+ editor.blood                  |  558 +++++++++++++++
+ editor_tests.blood            |  343 +++++++++
+ gui.blood                     | 1565 +++++++++++++++++++++++++++++++++++-----
+ icons.blood                   |   16 +
+ icons/search.svg              |   14 +
+ icons_tests.blood             |    6 +
+ ops.blood                     |   38 ++
+ ops_tests.blood               |  108 +++
+ package.blood                 |    2 +
+ package.lock                  |    2 +
+ tree.blood                    |  220 ++++++
+ 17 files changed, 3149 insertions(+), 258 deletions(-)
 ```
 
 * `tree.blood` (201 lines) is the sidebar's tree: it folds Git's sorted file list into rows, keeps
@@ -58,13 +68,14 @@ caret, selection or clipboard code was added to this repository.
 | --- | --- | --- | --- |
 | `main` CI artifact (`53110642548`) | 3,964,818 | 3.965 MB | 3.781 MiB |
 | this branch, Clang 19 on `ubuntu-24.04` (`53144748779`) | 4,014,503 | 4.015 MB | 3.828 MiB |
-| this branch, Clang 22.1.2 on `ubuntu-26.04` (`53146711001`) | 4,036,765 | **4.037 MB** | **3.850 MiB** |
-| delta (last row vs `main`) | +71,947 | **+0.072 MB (+1.81 %)** | +0.068 MiB |
+| this branch, Clang 22.1.2 on `ubuntu-26.04` (`53146711001`) | 4,036,765 | 4.037 MB | 3.850 MiB |
+| this branch, with the tabs and `Ctrl+F` (`53147935195`) | 4,042,661 | **4.043 MB** | **3.855 MiB** |
+| delta (last row vs `main`) | +77,843 | **+0.078 MB (+1.96 %)** | +0.074 MiB |
 
 These are the zipped CI artifacts, and the compiler is part of the number: Clang 22 builds a
 different binary from Clang 19, so the same source measures 4,014,503 bytes with one and
 4,036,765 with the other. The executable is still 4 MB: the editor widget, the document history,
-the file tree and the hunk staging cost under 2 % of it. Of the 49,685 bytes the Clang 19 build
+the file tree, the hunk staging, the sidebar tabs and the in-file search cost about 2 % of it. Of the 49,685 bytes the Clang 19 build
 adds, the editor is 41,491 (measured before the tree landed) and the file tree plus hunk staging
 are the remaining 8,194. For reference the last release artifact of `main` measured 3,965,211
 bytes (3.965 MB).
@@ -87,9 +98,10 @@ is the three `ubuntu-26.04` runs described below.
 | Upload | 1 s | 1–2 s |
 | **job total** | **1 m 35 s – 1 m 51 s** | **1 m 6 s – 1 m 45 s** |
 
-The three 26.04 runs are `53146426522` (1 m 39 s, cold objects), `53146711001` (1 m 6 s) and
-`53146931669` (1 m 45 s, 39 tests passing). The span is the Test step, which links a native test
-binary on every run and took 22 s, 24 s and 49 s on the same sources.
+The four 26.04 runs are `53146426522` (1 m 39 s, cold objects), `53146711001` (1 m 6 s),
+`53146931669` (1 m 45 s, 39 tests passing) and `53147935195` (1 m 20 s, 42 tests passing). The
+span is the Test step, which links a native test binary on every run and took 22 s, 24 s, 49 s and
+30 s on the same sources.
 
 ### The Ubuntu 26.04 runner
 
@@ -114,12 +126,15 @@ image:
 * **Clang comes from the image.** 26.04 ships 20.1.8, 21.1.8 and 22.1.2 (image `20261220.41.1`).
   The workflow takes the newest present, asserts it is at least 19 (`pkg/ui`'s floor), exports
   `BLOOD_CC`, and posts the result as a run annotation, so the compiler a build used is a fact
-  in the run:
+  in the run instead of a guess from the image's notes:
 
   ```
   Clang: /usr/bin/clang-22: Ubuntu clang version 22.1.2 (1ubuntu1)
-  Image: ubuntu26 20261220.41.1
+  Image: ubuntu26 20261214.36.1
   ```
+
+  The image label rotates as the hosted image is rebuilt (`20261220.41.1` is the one its notes
+  describe); the annotation always names the one the run actually got.
 
   The pinned `clang-19` apt package and its `update-alternatives` link are gone: that install
   was what made the apt step 29–38 s in the first measurements above.
@@ -140,7 +155,7 @@ measured with `clang-19` installed from apt inside the step that is now the chea
 CI now prints `slowest tests` (`blood test --slowest 10`), which settles the question:
 
 ```
-ok listed=0 picked=39 executed=39 passed=39
+ok listed=0 picked=42 executed=42 passed=42
 slowest tests:
   35 ms  stage, unstage, commit and diff against a temporary repository
   27 ms  branches can be created and switched
@@ -166,13 +181,15 @@ claimed:
    something this branch can shrink, so the step is left at what the code costs and the numbers
    are published instead of guessed at.
 
-The suite itself: 39 tests in four modules — `ops_tests` 23, `editor_tests` 10, `gui_tests` 3,
-`icons_tests` 3 — and each can fail on its own. Ten of them are the editor and the file tree: line
+The suite itself: 42 tests in four modules — `ops_tests` 23, `editor_tests` 12, `gui_tests` 3,
+`icons_tests` 4 — and each can fail on its own. Twelve of them are the editor, the file tree and
+the in-file search: line
 endings and a BOM round-trip; paths outside the repository are refused; non-text, oversized and
 missing files are refused with a reason; a save keeps the mode and never overwrites an external
 change; stale auto-saves are rejected; the fold, the change badge, the row cap and the filter of
-the tree; and an expanded folder with no files left is forgotten. Pure helpers are asserted
-inside those tests rather than becoming separate test functions.
+the tree; an expanded folder with no files left is forgotten; every match of a query with its
+line and offset; and the text of the line a match sits on. Pure helpers are asserted inside
+those tests rather than becoming separate test functions.
 
 ## 4b. Other CI work
 
