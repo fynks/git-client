@@ -153,7 +153,7 @@ jobs:
       - name: Test
         run: |
           set -o pipefail
-          blood test --timeout 60 --slowest 10 2>&1 | tee /tmp/test.log
+          blood test --timeout 60 --slowest 10 --engine vm 2>&1 | tee /tmp/test.log
 
       - name: Build
         run: |
