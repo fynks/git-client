@@ -47,8 +47,8 @@ caret, selection or clipboard code was added to this repository.
 | build | bytes | MB (10⁶) | MiB (2²⁰) |
 | --- | --- | --- | --- |
 | `main` CI artifact (`53110642548`) | 3,964,818 | 3.965 MB | 3.781 MiB |
-| this branch CI artifact (`53123813402`) | 4,006,423 | **4.006 MB** | **3.821 MiB** |
-| delta | +41,605 | **+0.042 MB (+1.05 %)** | +0.040 MiB |
+| this branch CI artifact (`53124548455`) | 4,006,309 | **4.006 MB** | **3.821 MiB** |
+| delta | +41,491 | **+0.041 MB (+1.05 %)** | +0.040 MiB |
 
 The executable is still 4 MB: the editor widget, the document history and the authority/registry
 code cost about 1 % of it. For reference the last release artifact of `main` measured 3,965,211
@@ -66,7 +66,8 @@ Same workflow, same runner class, warm object cache.
 | Test | 9 s | 19–27 s cold, 16–21 s warm | **+7 to +18 s** |
 | Build | 12 s | 8–12 s | −4 to 0 s |
 | Headless GUI smoke (Xvfb) | 12 s | 12 s | 0 |
-| Install the window libraries | 19–33 s | 19–31 s | 0 |
+| Install the window libraries | 19–33 s | 23–31 s | 0 |
+| **job total** | **~1 m 37 s** | **~1 m 37 s** | **0** |
 
 ## 4a. Where the test time actually goes
 
