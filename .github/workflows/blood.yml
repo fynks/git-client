@@ -139,15 +139,20 @@ jobs:
         working-directory: blood
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
           tgz=/tmp/blood-cache/bandage-${BANDAGE_VERSION}.tar.gz
           [ -f "$tgz" ] || curl -fsSL --retry 3 -o "$tgz" "https://github.com/anveld-dev/bandage/releases/download/${BANDAGE_VERSION}/bandage-linux-x86_64.tar.gz"
           echo "${BANDAGE_SHA256}  ${tgz}" | sha256sum --check -
           tar -xzf "$tgz" -C /tmp
-          /tmp/bandage lint --fail-on warn
-          # On a pull request, audit reports only what the change made worse.
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then /tmp/bandage audit; fi
+          /tmp/bandage lint --fail-on warn 2>&1 | tee /tmp/bandage.log
+          # On a pull request, audit reports only what the change made worse. It compares
+          # against the base branch, so fetch that branch first.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git fetch --no-tags origin "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+            /tmp/bandage audit 2>&1 | tee -a /tmp/bandage.log
+          fi
 
       - name: Test
         working-directory: blood
