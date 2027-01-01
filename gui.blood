@@ -1262,7 +1262,7 @@ const STATUS_H: f32 = 24.0
 const SIDEBAR_W: f32 = 288.0
 // The activity bar: a strip of tab icons, and the height of one tab.
 const ACTIVITY_W: f32 = 40.0
-const ACTIVITY_TAB: f32 = 32.0
+const ACTIVITY_TAB: f32 = 38.0
 // Matches the find row lists before it scrolls.
 const FIND_ROWS: u64 = 5
 // Width of a find match's line-number column, so the snippets line up.
@@ -1704,20 +1704,37 @@ fn draw_activity(app: GuiApp, mut v: ui.View<GuiMsg>) {
         ..ui.Style.plain()
     })
     v.col("activity", ui.Box { w: .Fixed { pt: ACTIVITY_W }, h: .Fill, gap: SPACE_1, style: strip }) { mut v =>
-        tab_btn(mut v, "tab-explorer", "folder", app.sidebar_open && app.sidebar_tab is .Explorer, .ShowTab { tab: .Explorer })
-        tab_btn(mut v, "tab-scm", "git-branch", app.sidebar_open && app.sidebar_tab is .SourceControl, .ShowTab { tab: .SourceControl })
+        // The git tab carries the change count, so the strip says how much work is
+        // waiting without the panel being open.
+        let changes = app.status.staged_count + app.status.unstaged_count
+        tab_btn(mut v, "tab-explorer", "folder", app.sidebar_open && app.sidebar_tab is .Explorer, 0u64, .ShowTab { tab: .Explorer })
+        tab_btn(mut v, "tab-scm", "git-branch", app.sidebar_open && app.sidebar_tab is .SourceControl, changes, .ShowTab { tab: .SourceControl })
     }
 }
 
 /// One activity-bar tab.
-fn tab_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, active: bool, move msg: GuiMsg) {
+fn tab_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, active: bool, count: u64, move msg: GuiMsg) {
     let bg = if active { color_elevated() } else { ui.Color.clear() }
     let ink = if active { color_text() } else { color_muted() }
     let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(color_hover()), radius: RADIUS, ..ui.Style.plain() })
-    v.row(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ACTIVITY_TAB }, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
+    v.col(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ACTIVITY_TAB }, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
         lucide_icon(mut v, "${key}-ic", icon, ICON_MARK, ink)
+        // A count under the icon, the way an editor badges its source-control view.
+        if count > 0u64 { tab_count(mut v, "${key}-n", count, ink) }
     }
     v.on_click(move msg)
+}
+
+/// The smallest text in the app: a count on an activity tab.
+fn tab_count(mut v: ui.View<GuiMsg>, key: str, count: u64, fg: ui.Color) {
+    let st = v.style(ui.Style {
+        color: .Some(fg),
+        font: ui.Font.sized(9.0, ui.FACE_SEMIBOLD),
+        ..ui.Style.plain()
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.label_styled("$count", st)
+    }
 }
 
 /// Explorer: the repository's file tree, and nothing else.
