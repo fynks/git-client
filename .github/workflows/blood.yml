@@ -71,7 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang-19 patchelf unzip xvfb \
+          sudo apt-get install -y -qq clang-19 unzip xvfb \
             libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
             libvulkan1 mesa-vulkan-drivers
@@ -80,10 +80,13 @@ jobs:
           [ -f "$zip" ] || curl -fsSL --retry 3 -o "$zip" "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/wgpu-linux-x86_64-release.zip"
           echo "${WGPU_SHA256}  ${zip}" | sha256sum --check -
           unzip -q "$zip" -d /tmp/wgpu
+          # Link wgpu-native statically so the build is one executable. Only the static
+          # archive goes into the linker search path: with no libwgpu_native.so there,
+          # the linker has no shared copy to pick.
+          test -f /tmp/wgpu/lib/libwgpu_native.a || { echo "wgpu-native ${WGPU_VERSION} has no lib/libwgpu_native.a"; unzip -l "$zip"; exit 1; }
           sudo mkdir -p /usr/local/include/webgpu /usr/local/lib
           sudo cp /tmp/wgpu/include/webgpu/*.h /usr/local/include/webgpu/
-          sudo cp /tmp/wgpu/lib/libwgpu_native.so /usr/local/lib/
-          sudo ldconfig
+          sudo cp /tmp/wgpu/lib/libwgpu_native.a /usr/local/lib/
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
 
       - name: Fetch locked packages
@@ -130,14 +133,13 @@ jobs:
           ./bin/git-client --version
           ./bin/git-client --healthcheck
           ./bin/git-client --help
-          # The binary loads the wgpu-native library at run time, so it ships beside it.
-          # $ORIGIN makes the loader look in the binary's own folder, so the unpacked
-          # artifact runs from wherever it is downloaded.
-          cp /usr/local/lib/libwgpu_native.so bin/
-          patchelf --set-rpath '$ORIGIN' bin/git-client
-          ldd bin/git-client
-          ldd bin/git-client | grep -q "/bin/libwgpu_native.so" || { echo "libwgpu_native.so does not resolve beside the binary"; exit 1; }
-          (cd bin && sha256sum git-client libwgpu_native.so > SHA256SUMS)
+          # One self-contained executable: no wgpu shared library may be loaded at run time.
+          echo "Dynamic dependencies of git-client:"
+          readelf -d bin/git-client | grep NEEDED || true
+          if ldd bin/git-client | grep -qi wgpu; then
+            echo "git-client still loads a wgpu shared library"; exit 1
+          fi
+          (cd bin && sha256sum git-client > SHA256SUMS)
 
       - name: Headless GUI smoke test
         working-directory: blood
@@ -158,7 +160,7 @@ jobs:
           echo "GUI smoke test passed (status $code)"
 
       # Downloadable from the run's Artifacts section for local testing. Unpack it,
-      # check SHA256SUMS, and run ./git-client beside libwgpu_native.so.
+      # check SHA256SUMS, and run ./git-client.
       - name: Upload the Linux build
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
