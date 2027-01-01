@@ -277,3 +277,23 @@ test "the file list is NUL-separated and filtered case-insensitively" {
     assert list_has(["src", "src/deep"], "src/deep")
     assert !list_has(["src", "src/deep"], "sr")
 }
+
+test "an expanded folder that no longer holds a file is forgotten" {
+    let files: Vec<str> = ["README.md", "src/gui.blood", "src/deep/tree.blood"]
+    let open: Vec<str> = ["src", "src/deep", "docs"]
+    let kept = retain_open(open, files)
+    // `src` and `src/deep` still hold files; `docs` is gone.
+    assert kept.len() == 2
+    assert kept[0] == "src"
+    assert kept[1] == "src/deep"
+
+    // Opening another repository prunes every folder of the old one.
+    let other: Vec<str> = ["lib/ops.blood"]
+    assert retain_open(open, other).len() == 0
+    // A prefix that is only a path prefix is not a parent: `src2` is not under `src`.
+    let near: Vec<str> = ["src2/main.blood"]
+    assert retain_open(["src"], near).len() == 0
+    // Nothing expanded stays nothing expanded.
+    let none: Vec<str> = []
+    assert retain_open(none, files).len() == 0
+}

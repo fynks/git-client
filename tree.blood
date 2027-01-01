@@ -78,6 +78,25 @@ pub fn list_has(list: Vec<str>, value: str) -> bool {
     false
 }
 
+/// The expanded directories that still hold a listed file.
+///
+/// Expansion is remembered by path, so it outlives the list it was made for: a
+/// directory that is gone — another repository, a deleted folder — would stay
+/// expanded and never correspond to a row again. Dropping those here keeps the
+/// tree's state honest, and opening another repository prunes it for free.
+pub fn retain_open(open: Vec<str>, files: Vec<str>) -> Vec<str> {
+    let kept: Vec<str> = []
+    for dir in open {
+        let prefix = "${dir}/"
+        let found = false
+        for file in files {
+            if file.starts_with(prefix) { found = true }
+        }
+        if found { kept.push(dir.clone()) }
+    }
+    kept
+}
+
 /// The path's segments, outermost first.
 priv fn parts_of(path: str) -> Vec<str> {
     let out: Vec<str> = []

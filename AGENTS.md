@@ -63,6 +63,16 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
 - Copy enums (`@derive(Copy, Eq)`) can be read from a `Vec` index. Structs cannot be moved out of one.
 - In CI YAML, `a && 0 || 1` gives `1`, because `0` is falsy.
 
+## UI rules that bit us
+
+- **Dialogs live in the root stack, never in the workbench column.** A dialog is a `Fill` child.
+  Two `Fill` siblings in a column split the free height, so an open dialog used to halve the
+  panes and push the status bar up the window mid-layout. `gui_draw` is a stack:
+  `draw_workbench` (the column) plus `draw_dialogs` (the overlays, same box, drawn on top).
+- **One `Fill` per column, and it is the scroll.** The sidebar scrolls every section as one
+  (`sidebar-sections`) so a long tree or change list scrolls instead of pushing the commit box
+  out of the window. Fixed-height lists inside a column cannot absorb a short window.
+
 ## Workflow rules
 
 - Commit to the Arena-provided current branch, push only to it, and do not create other branches.
@@ -73,15 +83,22 @@ blood build --release --lto=thin --strip-blame -o bin/git-client
 
 ## Open items, in priority order
 
-1. **Visual check.** The file tree and the hunk buttons have not been seen on screen; the
-   screenshots in `docs/screenshots/` predate the tree, and `README.md` says so. Ask for a
-   screenshot after each UI change.
+1. **Visual check.** One screenshot has been seen: it showed the file tree rendering empty and a
+   dialog squeezing the layout, both traced to dialogs being `Fill` children of the workbench
+   column (see UI rules). That, the sidebar's single scroll and the shorter commit box have not
+   been re-checked on screen. The screenshots in `docs/screenshots/` predate the tree, and
+   `README.md` says so. Ask for a screenshot after each UI change.
 2. **Background Git.** Git commands still run from the update path, so a slow network operation can make the window wait. Move them behind a worker and poll with `Cmds.after` when Blood's task API is stable enough for the app.
-3. **Byte-exact diff previews.** Stage, unstage, and discard preserve raw filename bytes; the diff preview still uses the lossy display path for invalid UTF-8 names.
-4. **Hunk staging breadth.** `git apply --cached` is exercised on a modified tracked file only.
+3. **Mouse wheel over the open file.** `pkg/ui` 0.0.30 wires no wheel, Page Up or Page Down into
+   `View.editor`, so the text follows the caret only. There is no app-level route: wheel events
+   are readable (`Input.Wheel`, `on_input`), but `SharedDocument.position` writes `scroll_y`
+   which the editor takes only on focus and re-derives from the caret while focused. Re-check on
+   a toolchain bump; do not fake it by moving the caret.
+4. **Byte-exact diff previews.** Stage, unstage, and discard preserve raw filename bytes; the diff preview still uses the lossy display path for invalid UTF-8 names.
+5. **Hunk staging breadth.** `git apply --cached` is exercised on a modified tracked file only.
    New-file, deletion and rename hunks are refused in the UI (the file-level button handles
    them), and line-level staging does not exist.
-5. **Remote default-branch tests.** The implementation asks Git for the remote HEAD, but the fallback paths need an integration test against a remote with a non-`main` default branch.
+6. **Remote default-branch tests.** The implementation asks Git for the remote HEAD, but the fallback paths need an integration test against a remote with a non-`main` default branch.
 
 ## Research sources
 

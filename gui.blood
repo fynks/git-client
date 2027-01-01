@@ -197,6 +197,8 @@ fn load_tree(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     } else {
         app.tree_files = []
     }
+    // The file list is the truth: a folder it no longer holds is not expanded anymore.
+    app.tree_open = retain_open(app.tree_open, app.tree_files)
     rebuild_tree(mut app)
 }
 
@@ -1083,7 +1085,8 @@ const TOOLBAR_H: f32 = 52.0
 const ACTIONBAR_H: f32 = 44.0
 const STATUS_H: f32 = 28.0
 const SIDEBAR_W: f32 = 320.0
-const STAGED_MAX_ROWS: u64 = 5
+// The commit message box: a summary and a couple of detail lines, then it scrolls.
+const COMMIT_H: f32 = 64.0
 // Icon sizes by context: 14 in list rows, 16 in buttons, 18 for the app mark and empty states.
 const ICON_ROW: f32 = 14.0
 const ICON_BTN: f32 = 16.0
@@ -1342,18 +1345,6 @@ fn spacer(mut v: ui.View<GuiMsg>, key: str) {
     v.row(key, ui.Box { w: .Fill, h: .Hug }) { _v => }
 }
 
-/// Height of a list that shows `n` rows, capped at `max_rows`. An empty list is one row tall.
-fn list_height(n: u64, max_rows: u64) -> f32 {
-    let rows = if n > max_rows { max_rows } else { n }
-    let h: f32 = 0.0
-    let i: u64 = 0
-    while i < rows {
-        h += ROW_H
-        i += 1
-    }
-    if h < ROW_H { ROW_H } else { h }
-}
-
 /// Whether file `i` belongs to one section (staged or not) and matches the filter.
 fn in_section(app: GuiApp, i: u64, staged: bool) -> bool {
     let is_staged = app.status.files[i].section is .Staged
@@ -1460,16 +1451,14 @@ fn draw_file_tree(app: GuiApp, mut v: ui.View<GuiMsg>) {
         if filtering { v.text("files-filter", "filtered", text_style(mut v, color_muted())) }
     }
     if !app.files_open { return }
-    v.scroll("file-tree", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        if app.tree_rows.len() == 0 {
-            empty_row(mut v, "tree-empty", if filtering { "No matching files" } else { "No files" })
-        }
-        for i in 0..app.tree_rows.len() {
-            draw_tree_row(app, mut v, i)
-        }
-        if app.tree_truncated {
-            empty_row(mut v, "tree-more", "More files than can be listed. Type in the filter to narrow them.")
-        }
+    if app.tree_rows.len() == 0 {
+        empty_row(mut v, "tree-empty", if filtering { "No matching files" } else { "No files" })
+    }
+    for i in 0..app.tree_rows.len() {
+        draw_tree_row(app, mut v, i)
+    }
+    if app.tree_truncated {
+        empty_row(mut v, "tree-more", "More files than can be listed. Type in the filter to narrow them.")
     }
 }
 
@@ -1485,6 +1474,9 @@ fn fold_head(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: boo
     v.on_click(move msg)
 }
 
+/// The left column: a filter, then every section in one scroll, then the commit box.
+/// The sections scroll together — one `Fill` inside the column — so a long tree or a
+/// long change list scrolls instead of pushing the commit box off the window.
 fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let panel = fill(mut v, color_surface(), color_text())
     let filtering = app.file_query.trim().len() > 0
@@ -1501,26 +1493,24 @@ fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.field("file-search", "Filter files", app.file_query, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: CTRL_H }, style: search_style }, { move text => GuiMsg.FileQueryEdited { text: text } })
             if app.file_query.len() > 0 { icon_btn(mut v, "search-clear", "x", .Ghost, .ClearFileQuery) }
         }
-        draw_file_tree(app, mut v)
-        // Stage all and Unstage all act on the whole list, so they are hidden while a filter narrows it.
-        v.row("staged-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
-            fold_head(mut v, "staged", "Staged", "${app.status.staged_count}", app.staged_open, .ToggleStaged)
-            if !filtering && app.status.staged_count > 0 { action_btn(mut v, "unstage-all", "minus", "Unstage all", .Ghost, .UnstageAll) }
-        }
-        if app.staged_open {
-            v.scroll("staged-list", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: list_height(staged_n, STAGED_MAX_ROWS) } }) { mut v =>
+        v.scroll("sidebar-sections", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            draw_file_tree(app, mut v)
+            // Stage all and Unstage all act on the whole list, so they are hidden while a filter narrows it.
+            v.row("staged-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+                fold_head(mut v, "staged", "Staged", "${app.status.staged_count}", app.staged_open, .ToggleStaged)
+                if !filtering && app.status.staged_count > 0 { action_btn(mut v, "unstage-all", "minus", "Unstage all", .Ghost, .UnstageAll) }
+            }
+            if app.staged_open {
                 if staged_n == 0 { empty_row(mut v, "staged-empty", if filtering { "No matches" } else { "Nothing staged" }) }
                 for i in 0..app.status.files.len() {
                     if in_section(app, i, true) { draw_file_row(app, mut v, i) }
                 }
             }
-        }
-        v.row("changes-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
-            fold_head(mut v, "changes", "Changes", "${app.status.unstaged_count}", app.changes_open, .ToggleChanges)
-            if !filtering && app.status.unstaged_count > 0 { action_btn(mut v, "stage-all", "plus", "Stage all", .Ghost, .StageAll) }
-        }
-        if app.changes_open {
-            v.scroll("changes-list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("changes-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+                fold_head(mut v, "changes", "Changes", "${app.status.unstaged_count}", app.changes_open, .ToggleChanges)
+                if !filtering && app.status.unstaged_count > 0 { action_btn(mut v, "stage-all", "plus", "Stage all", .Ghost, .StageAll) }
+            }
+            if app.changes_open {
                 if changes_n == 0 { empty_row(mut v, "changes-empty", if filtering { "No matches" } else { "No changes" }) }
                 for i in 0..app.status.files.len() {
                     if in_section(app, i, false) { draw_file_row(app, mut v, i) }
@@ -1530,7 +1520,7 @@ fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.row("commit-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, align: ui.Align.Center }) { mut v =>
             v.label_styled("Commit", title_style(mut v, color_text()))
         }
-        v.field("commit", "Summary, then a blank line and details", app.commit, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: 96.0 }, style: message_style }, { move text => GuiMsg.CommitEdited { text: text } })
+        v.field("commit", "Summary, then a blank line and details", app.commit, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: COMMIT_H }, style: message_style }, { move text => GuiMsg.CommitEdited { text: text } })
         v.row("commit-row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
             let label = if app.amend { "Amend commit" } else { "Commit" }
             // Commit needs staged changes, or an amend to rewrite.
@@ -1864,9 +1854,22 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
+/// The whole window. A stack, so a dialog draws over the workbench instead of
+/// taking its space: a dialog is a `Fill` child, and two `Fill` siblings in a
+/// column split the free height, which used to squeeze the sidebar and push the
+/// status bar up the window.
 pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let root = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), ..ui.Style.plain() })
-    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        draw_workbench(app, mut v)
+        draw_dialogs(app, mut v)
+    }
+}
+
+/// The window: keys, header, action bar, notices, the two panes and the status bar.
+/// This is the column that shares its height, so nothing here can overlay.
+fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    v.col("workbench", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         // On Linux, Blood maps Ctrl to `cmd` and the Super key to `ctrl`.
         v.key(.Char { ch: 'r' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Refresh)
         v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .OpenRepo)
@@ -1951,91 +1954,93 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
             }
         }
 
-        draw_status_bar(app, mut v)
-
-        if app.dialog is .Help {
-            ui.kit.dialog(mut v, "help", true, "Keyboard shortcuts", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-                v.label("Ctrl+R   Refresh")
-                v.label("Ctrl+O   Open repository")
-                v.label("Ctrl+Enter   Commit")
-                v.label("Ctrl+S   Save the open file")
-                v.label("Ctrl+P   Open a file from this repository")
-                v.label("Ctrl+Z / Ctrl+Shift+Z   Undo / redo in the editor")
-                v.label("Ctrl+W   Close the open file")
-                v.label("Ctrl+Q   Quit")
-                v.label("? or Ctrl+/   Keyboard shortcuts")
-                v.label("Esc   Close a dialog")
-                v.row("help-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                    button(mut v, "help-close", "", "Close", .Primary, .CloseDialog)
-                }
-            }
-        }
-        if app.dialog is .ConfirmDiscard {
-            ui.kit.dialog(mut v, "discard", true, "Discard changes", ui.tokens.Theme.Dark, .ConfirmNo) { mut v =>
-                if app.discard_index < app.status.files.len() {
-                    v.label("Discard changes to ${app.status.files[app.discard_index].path}? This cannot be undone.")
-                } else {
-                    v.label("Discard the selected change? This cannot be undone.")
-                }
-                v.row("discard-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                    button(mut v, "discard-no", "", "Cancel", .Secondary, .ConfirmNo)
-                    button(mut v, "discard-yes", "trash-2", "Discard", .Danger, .ConfirmYes)
-                }
-            }
-        }
-        if app.dialog is .Open {
-            ui.kit.dialog(mut v, "open", true, "Choose a folder", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-                v.label_styled(app.folder_path, text_style(mut v, color_muted()))
-                button(mut v, "up", "arrow-up", "Up one level", .Ghost, .FolderUp)
-                v.scroll("folders", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 220.0 } }) { mut v =>
-                    for i in 0..app.folders.len() {
-                        list_btn(mut v, "dir-$i", "folder", app.folders[i].name, .FolderEnter { index: i })
-                    }
-                }
-                v.field("open-path", "Path", app.open_path, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.OpenPathEdited { text: text } })
-                v.row("open-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                    button(mut v, "open-cancel", "", "Cancel", .Secondary, .CloseDialog)
-                    button(mut v, "open-ok", "folder-open", "Open folder", .Primary, .FolderSelect)
-                }
-            }
-        }
-        if app.dialog is .Clone {
-            ui.kit.dialog(mut v, "clone", true, "Clone repository", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-                v.field("clone-url", "Repository URL", app.clone_url, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.CloneUrlEdited { text: text } })
-                v.field("clone-dest", "Destination", app.clone_dest, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.CloneDestEdited { text: text } })
-                v.row("clone-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                    button(mut v, "clone-cancel", "", "Cancel", .Secondary, .CloseDialog)
-                    button(mut v, "clone-ok", "copy", "Clone", .Primary, .DoClone)
-                }
-            }
-        }
-        if app.dialog is .UndoCommit {
-            ui.kit.dialog(mut v, "undo-commit", true, "Undo last commit", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-                v.label("The commit is removed. Its changes stay staged, and its message goes back into the commit box.")
-                // With no commits ahead of the upstream, this commit is already on the remote.
-                if app.status.branch.upstream.len() > 0 && app.status.branch.ahead == 0 {
-                    notice(mut v, "undo-pushed", "This commit is already on the remote. Undoing it needs a force push to update the remote.", color_warn(), color_warn_tint())
-                }
-                v.row("undo-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                    button(mut v, "undo-cancel", "", "Cancel", .Secondary, .CloseDialog)
-                    button(mut v, "undo-yes", "rotate-ccw", "Undo commit", .Warn, .UndoCommitYes)
-                }
-            }
-        }
-        if app.dialog is .Branches {
-            ui.kit.dialog(mut v, "branches", true, "Branches", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
-                for i in 0..app.branches.len() {
-                    let icon = if app.branches[i].current { "check" } else { "git-branch" }
-                    list_btn(mut v, "br-$i", icon, app.branches[i].name, .BranchPick { index: i })
-                }
-                v.field("new-branch", "New branch", app.branch_name, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.BranchEdited { text: text } })
-                v.row("branch-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
-                    button(mut v, "br-create", "plus", "Create branch", .Primary, .BranchCreate)
-                }
-            }
-        }
-        draw_editor_overlays(app, mut v)
     }
+}
+
+/// Dialogs and the picker: they draw over the workbench, in the root stack.
+fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    if app.dialog is .Help {
+        ui.kit.dialog(mut v, "help", true, "Keyboard shortcuts", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+            v.label("Ctrl+R   Refresh")
+            v.label("Ctrl+O   Open repository")
+            v.label("Ctrl+Enter   Commit")
+            v.label("Ctrl+S   Save the open file")
+            v.label("Ctrl+P   Open a file from this repository")
+            v.label("Ctrl+Z / Ctrl+Shift+Z   Undo / redo in the editor")
+            v.label("Ctrl+W   Close the open file")
+            v.label("Ctrl+Q   Quit")
+            v.label("? or Ctrl+/   Keyboard shortcuts")
+            v.label("Esc   Close a dialog")
+            v.row("help-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "help-close", "", "Close", .Primary, .CloseDialog)
+            }
+        }
+    }
+    if app.dialog is .ConfirmDiscard {
+        ui.kit.dialog(mut v, "discard", true, "Discard changes", ui.tokens.Theme.Dark, .ConfirmNo) { mut v =>
+            if app.discard_index < app.status.files.len() {
+                v.label("Discard changes to ${app.status.files[app.discard_index].path}? This cannot be undone.")
+            } else {
+                v.label("Discard the selected change? This cannot be undone.")
+            }
+            v.row("discard-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "discard-no", "", "Cancel", .Secondary, .ConfirmNo)
+                button(mut v, "discard-yes", "trash-2", "Discard", .Danger, .ConfirmYes)
+            }
+        }
+    }
+    if app.dialog is .Open {
+        ui.kit.dialog(mut v, "open", true, "Choose a folder", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+            v.label_styled(app.folder_path, text_style(mut v, color_muted()))
+            button(mut v, "up", "arrow-up", "Up one level", .Ghost, .FolderUp)
+            v.scroll("folders", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: 220.0 } }) { mut v =>
+                for i in 0..app.folders.len() {
+                    list_btn(mut v, "dir-$i", "folder", app.folders[i].name, .FolderEnter { index: i })
+                }
+            }
+            v.field("open-path", "Path", app.open_path, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.OpenPathEdited { text: text } })
+            v.row("open-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "open-cancel", "", "Cancel", .Secondary, .CloseDialog)
+                button(mut v, "open-ok", "folder-open", "Open folder", .Primary, .FolderSelect)
+            }
+        }
+    }
+    if app.dialog is .Clone {
+        ui.kit.dialog(mut v, "clone", true, "Clone repository", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+            v.field("clone-url", "Repository URL", app.clone_url, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.CloneUrlEdited { text: text } })
+            v.field("clone-dest", "Destination", app.clone_dest, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.CloneDestEdited { text: text } })
+            v.row("clone-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "clone-cancel", "", "Cancel", .Secondary, .CloseDialog)
+                button(mut v, "clone-ok", "copy", "Clone", .Primary, .DoClone)
+            }
+        }
+    }
+    if app.dialog is .UndoCommit {
+        ui.kit.dialog(mut v, "undo-commit", true, "Undo last commit", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+            v.label("The commit is removed. Its changes stay staged, and its message goes back into the commit box.")
+            // With no commits ahead of the upstream, this commit is already on the remote.
+            if app.status.branch.upstream.len() > 0 && app.status.branch.ahead == 0 {
+                notice(mut v, "undo-pushed", "This commit is already on the remote. Undoing it needs a force push to update the remote.", color_warn(), color_warn_tint())
+            }
+            v.row("undo-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "undo-cancel", "", "Cancel", .Secondary, .CloseDialog)
+                button(mut v, "undo-yes", "rotate-ccw", "Undo commit", .Warn, .UndoCommitYes)
+            }
+        }
+    }
+    if app.dialog is .Branches {
+        ui.kit.dialog(mut v, "branches", true, "Branches", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+            for i in 0..app.branches.len() {
+                let icon = if app.branches[i].current { "check" } else { "git-branch" }
+                list_btn(mut v, "br-$i", icon, app.branches[i].name, .BranchPick { index: i })
+            }
+            v.field("new-branch", "New branch", app.branch_name, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.BranchEdited { text: text } })
+            v.row("branch-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "br-create", "plus", "Create branch", .Primary, .BranchCreate)
+            }
+        }
+    }
+    draw_editor_overlays(app, mut v)
 }
 
 /// Status bar: repository facts on the left, the last result and the key hint on the right.
