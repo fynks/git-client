@@ -374,9 +374,9 @@ pub fn save_editor_document(mut ed: EditorState, repo_root: str, kind: SaveKind)
     }
     ed.save_state = .Saving
     ed.error = ""
-    // Own the buffer before serializing: the serializers keep a view of their
-    // input, and `ed` is written to below.
-    let source = ed.doc.text().clone()
+    // Own the buffer before serializing: `doc.text()` lends a view of the
+    // document and `ed` is written to below.
+    let source = ed.doc.text().to_owned()
     let text = serialize_editor_text(source, ed.newlines, ed.bom)
     let bytes = std.bytes.of_str(text)
     if bytes.len() > EDITOR_MAX_BYTES {
