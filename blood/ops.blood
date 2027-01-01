@@ -349,6 +349,19 @@ pub fn commit_message(repo: str, message: str, amend: bool) -> () needs { std.sy
     ensure_ok("Committing", ["commit"], result)?
 }
 
+/// Undo the last commit with `git reset --soft HEAD~1`: the commit goes, and its
+/// changes stay staged. Returns the old message so the caller can restore it.
+pub fn undo_last_commit(repo: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let parent = run_git(repo, ["rev-parse", "--verify", "--quiet", "HEAD~1"], .{ read_only: true, timeout_ms: 5000, max_bytes: 4096 })
+    if !parent.ok { fail Fail { message: "There is no commit to undo.", code: "no_parent" } }
+    let read = run_git(repo, ["log", "-1", "--format=%B"], .{ read_only: true, timeout_ms: 5000, max_bytes: 64 * 1024 })
+    let message: str = ""
+    if read.ok { message = read.stdout.trim().clone() }
+    let result = run_git(repo, ["reset", "--soft", "HEAD~1"], .{ timeout_ms: 30000 })
+    ensure_ok("Undoing the commit", ["reset"], result)?
+    message
+}
+
 /// Point `refs/remotes/<remote>/HEAD` at the remote's real default branch.
 ///
 /// Git is the source of truth: `remote set-head --auto` asks the remote for its

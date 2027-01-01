@@ -235,6 +235,27 @@ test "amend rewrites the last commit message" {
     }
 }
 
+test "undo last commit keeps its changes staged and returns the message" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gc-undo-")?
+        defer std.r#test.TempDir.close_quiet(tmp)
+        let dir = tmp.path()
+        init_repo(dir)
+        std.sys.write_text(std.path.join(dir, "a.txt"), "a\n")?
+        git_ok(dir, ["add", "--all"])
+        git_ok(dir, ["commit", "--quiet", "--message", "First"])
+        std.sys.write_text(std.path.join(dir, "a.txt"), "b\n")?
+        git_ok(dir, ["add", "--all"])
+        git_ok(dir, ["commit", "--quiet", "--message", "Second"])
+        let message = undo_last_commit(dir)?
+        assert message == "Second"
+        let log = run_git(dir, ["log", "--format=%s"], .{ read_only: true, timeout_ms: 10000, max_bytes: 65536 })
+        assert log.stdout.trim() == "First"
+        let staged = run_git(dir, ["diff", "--cached", "--name-only"], .{ read_only: true, timeout_ms: 10000, max_bytes: 65536 })
+        assert staged.stdout.trim() == "a.txt"
+    }
+}
+
 test "folders lists directories only, sorted by name" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("gc-fs-")?

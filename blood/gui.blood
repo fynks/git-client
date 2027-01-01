@@ -13,6 +13,8 @@ pub enum GuiMsg {
     UnstageAll
     Commit
     ToggleAmend
+    UndoCommitAsk
+    UndoCommitYes
     SetDiffMode { side: bool }
     ToggleStaged
     ToggleChanges
@@ -50,6 +52,7 @@ pub enum GuiDialog {
     Branches
     ConfirmDiscard
     Help
+    UndoCommit
 }
 
 pub struct GuiApp {
@@ -321,6 +324,19 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
                 }
             }
             app.dialog = .None
+        },
+        .UndoCommitAsk => app.dialog = .UndoCommit,
+        .UndoCommitYes => {
+            app.dialog = .None
+            match try undo_last_commit(app.status.repo_path) {
+                .Ok(message) => {
+                    // Restore the old message, unless the box already has new text.
+                    if app.commit.trim().len() == 0 { app.commit = message }
+                    reload_gui(mut app)
+                    gui_note(mut app, false, "Last commit undone. Its changes are staged.")
+                },
+                .Err(e) => gui_note(mut app, true, e.message),
+            }
         },
         .ConfirmNo => app.dialog = .None,
         .Fetch => {
@@ -969,6 +985,8 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 button(mut v, "fetch", "download", "Fetch", .Ghost, .Fetch)
                 button(mut v, "pull", "arrow-down", "Pull", .Ghost, .Pull)
                 button(mut v, "push", "arrow-up", "Push", .Ghost, .Push)
+                divider(mut v, "sep-undo")
+                button(mut v, "undo-commit", "rotate-ccw", "Undo commit", .Ghost, .UndoCommitAsk)
             }
         }
 
@@ -1071,6 +1089,19 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 v.row("clone-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
                     button(mut v, "clone-cancel", "", "Cancel", .Secondary, .CloseDialog)
                     button(mut v, "clone-ok", "copy", "Clone", .Primary, .DoClone)
+                }
+            }
+        }
+        if app.dialog is .UndoCommit {
+            ui.kit.dialog(mut v, "undo-commit", true, "Undo last commit", ui.tokens.Theme.Dark, .CloseDialog) { mut v =>
+                v.label("The commit is removed. Its changes stay staged, and its message goes back into the commit box.")
+                // With no commits ahead of the upstream, this commit is already on the remote.
+                if app.status.branch.upstream.len() > 0 && app.status.branch.ahead == 0 {
+                    notice(mut v, "undo-pushed", "This commit is already on the remote. Undoing it needs a force push to update the remote.", color_warn(), color_warn_tint())
+                }
+                v.row("undo-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                    button(mut v, "undo-cancel", "", "Cancel", .Secondary, .CloseDialog)
+                    button(mut v, "undo-yes", "rotate-ccw", "Undo commit", .Warn, .UndoCommitYes)
                 }
             }
         }
