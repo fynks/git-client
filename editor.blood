@@ -197,7 +197,9 @@ pub fn detect_newlines(text: str) -> NewlineStyle {
 /// disturb a multi-byte UTF-8 sequence.
 pub fn normalize_to_lf(text: str) -> str {
     let b: [u8] = text
-    if std.bytes.find_byte(b, 0u64, b.len, 13u8) >= b.len { return text.clone() }
+    // No CR anywhere: hand back an owned copy of the buffer. `.to_owned()` is what
+    // turns a view of the caller's text into an owner; a view cannot be returned.
+    if std.bytes.find_byte(b, 0u64, b.len, 13u8) >= b.len { return text.to_owned() }
     let out: Vec<u8> = []
     let i: u64 = 0
     while i < b.len {
@@ -214,12 +216,11 @@ pub fn normalize_to_lf(text: str) -> str {
 }
 
 /// Serializes the LF buffer back to the file's own convention, with its BOM.
-/// The LF path copies nothing: strings are shared, so the buffer is handed back
-/// as-is and only a BOM needs a new string. CRLF and CR take one byte pass, so a
-/// save allocates its result once and never a line at a time.
+/// The LF path copies the buffer once, CRLF and CR take one copy plus a single
+/// byte pass, so a save allocates its output once and never a line at a time.
 pub fn serialize_editor_text(text: str, newlines: NewlineStyle, bom: bool) -> str {
     if newlines is .Lf {
-        if !bom { return text.clone() }
+        if !bom { return text.to_owned() }
         return "$UTF8_BOM$text"
     }
     let b: [u8] = text
@@ -347,6 +348,8 @@ pub fn save_editor_document(mut ed: EditorState, repo_root: str, kind: SaveKind)
     if ed.path.len() == 0 || !ed.dirty {
         return .Skipped
     }
+    // A save consumes the pending auto-save slot; the next edit re-arms it.
+    ed.autosave_due = 0u64
     // Containment is re-checked: the path must still be the same regular file.
     let .Some(abs) = repo_file_path(repo_root, ed.path) else {
         ed.save_state = .Failed

@@ -731,7 +731,13 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         },
         .Select { index } => {
             app.selected = index
-            load_gui_diff(mut app)
+            // While the editor fills the panel there is no diff on screen, so this
+            // does not spend a `git diff` on every click; leaving Edit loads it.
+            if app.editor_mode && app.editor is .Some(_) {
+                app.selected = clamp_selected(app.selected, app.status.files.len())
+            } else {
+                load_gui_diff(mut app)
+            }
         },
         .StageOne { index } => {
             if index < app.status.files.len() {
