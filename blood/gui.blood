@@ -425,7 +425,7 @@ fn bar(mut v: ui.View<GuiMsg>, bg: ui.Color) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(bg),
         color: .Some(color_text()),
-        pad: ui.Insets { left: GAP_LG, top: 0.0, right: GAP_LG, bottom: 0.0, specified: true },
+        pad: ui.Insets { left: SPACE_4, top: 0.0, right: SPACE_4, bottom: 0.0, specified: true },
         ..ui.Style.plain()
     })
 }
@@ -446,6 +446,11 @@ fn mono_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
 
 fn tint_style(mut v: ui.View<GuiMsg>, bg: ui.Color) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(bg), ..ui.Style.plain() })
+}
+
+/// The welcome card: a generous 24 px inset so it reads as a page, not a panel.
+fn welcome_style(mut v: ui.View<GuiMsg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), pad: pad_all(SPACE_6), ..ui.Style.plain() })
 }
 
 fn banner_style(mut v: ui.View<GuiMsg>) -> ui.StyleId {
@@ -838,7 +843,7 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 draw_diff_panel(app, mut v)
             }
         } else if app.status.error.len() == 0 {
-            v.col("welcome", ui.Box { w: .Fill, h: .Fill, gap: GAP_LG, style: fill(mut v, color_canvas(), color_text()) }) { mut v =>
+            v.col("welcome", ui.Box { w: .Fill, h: .Fill, gap: SPACE_5, style: welcome_style(mut v) }) { mut v =>
                 v.label_styled("Open a repository to start.", title_style(mut v, color_text()))
                 if !app.status.git_available {
                     v.label_styled("Git is not installed. Install it, then restart this app.", text_style(mut v, color_bad()))
