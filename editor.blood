@@ -14,7 +14,8 @@ pub const AUTOSAVE_DELAY_MS: i64 = 700
 /// Bounded, lazy enumeration for the path picker. Never scans the whole tree.
 pub const PICKER_FILE_LIMIT: u64 = 2000
 pub const PICKER_MAX_DEPTH: u64 = 10
-pub const PICKER_ROW_LIMIT: u64 = 60
+/// Rows drawn in the picker: enough to scroll, small enough to stay cheap.
+pub const PICKER_ROW_LIMIT: u64 = 24
 
 /// The main window of `ui.app.run` is sequence 1 in `ui.app.Runner`.
 const EDITOR_WINDOW: u64 = 1
@@ -213,22 +214,32 @@ pub fn normalize_to_lf(text: str) -> str {
 }
 
 /// Serializes the LF buffer back to the file's own convention, with its BOM.
+/// The LF path copies nothing: strings are shared, so the buffer is handed back
+/// as-is and only a BOM needs a new string. CRLF and CR take one byte pass, so a
+/// save allocates its result once and never a line at a time.
 pub fn serialize_editor_text(text: str, newlines: NewlineStyle, bom: bool) -> str {
-    let ending = match newlines {
-        .Lf => "\n",
-        .Crlf => "\r\n",
-        .Cr => "\r",
+    if newlines is .Lf {
+        if !bom { return text.clone() }
+        return "$UTF8_BOM$text"
     }
-    let lines = text.split("\n")
-    let out = ""
-    if bom { out.push(UTF8_BOM) }
+    let b: [u8] = text
+    let out: Vec<u8> = []
+    // The UTF-8 BOM, byte by byte: EF BB BF.
+    if bom { out.push_bytes([239u8, 187u8, 191u8]) }
     let i: u64 = 0
-    while i < lines.len() {
-        if i > 0 { out.push(ending) }
-        out.push(lines[i])
+    while i < b.len {
+        if b[i] == 10u8 {
+            match newlines {
+                .Lf => out.push_byte(10u8),
+                .Crlf => out.push_bytes([13u8, 10u8]),
+                .Cr => out.push_byte(13u8),
+            }
+        } else {
+            out.push_byte(b[i])
+        }
         i += 1
     }
-    out
+    std.text.from_utf8(out) catch { _ => "" }
 }
 
 /// Fixed height for the editor inside the panel's scroll container. Extra room
@@ -273,7 +284,7 @@ pub fn open_editor_file(repo_root: str, rel_path: str, generation: u64) -> Edito
     let normalized = normalize_to_lf(body)
     let nb: [u8] = normalized
     if std.bytes.count_byte(nb, 10) + 1 > EDITOR_MAX_LINES {
-        fail Fail { message: "Too many lines to edit (limit 16000).", code: "too_many_lines" }
+        fail Fail { message: "Too many lines to edit (limit $EDITOR_MAX_LINES).", code: "too_many_lines" }
     }
     let limit = ui.doc.HistoryLimit { edits: HISTORY_EDITS, bytes: HISTORY_BYTES }
     let .Some(doc) = ui.SharedDocument.new(ui.key("editor-doc").index(generation), move normalized, limit, EDITOR_PANE_CAP) else {

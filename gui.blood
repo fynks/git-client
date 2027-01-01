@@ -193,6 +193,14 @@ fn reload_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process 
     }
 }
 
+/// After a save: refresh the Git state the status bar shows, and the diff only
+/// when it is on screen. Editing does not pay for a `git diff` per save.
+fn refresh_after_save(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    app.status = status_of(mut app.state)
+    app.selected = clamp_selected(app.selected, app.status.files.len())
+    if !app.editor_mode { load_gui_diff(mut app) }
+}
+
 
 fn ask_editor_guard(mut app: GuiApp, pending: EditorPending) {
     app.pending = pending.clone()
@@ -282,7 +290,7 @@ fn request_editor_open(mut app: GuiApp, path: str) needs { std.sys.Fs } {
         return
     }
     if editor_dirty(app.editor) {
-        ask_editor_guard(mut app, .OpenFile { path: path })
+        ask_editor_guard(mut app, .OpenFile { path: path.clone() })
         return
     }
     open_editor_path(mut app, path)
@@ -344,8 +352,8 @@ fn save_open_editor(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Pr
             app.editor = .Some(ed)
             match outcome {
                 .Saved => {
-                    // Refresh Git state and the diff without touching the buffer.
-                    reload_gui(mut app)
+                    // Refresh Git state without touching the buffer.
+                    refresh_after_save(mut app)
                     gui_note(mut app, false, "Saved $path")
                 },
                 .Failed => gui_note(mut app, true, note),
@@ -368,7 +376,7 @@ fn autosave_open_editor(mut app: GuiApp, generation: u64, rev: u64, mut cmds: ui
                 match save_editor_document(mut ed, repo, .Auto) {
                     .Saved => {
                         app.editor = .Some(ed)
-                        reload_gui(mut app)
+                        refresh_after_save(mut app)
                     },
                     .Failed => {
                         let note = ed.error.clone()
@@ -439,7 +447,7 @@ fn overwrite_open_editor(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.s
             app.editor = .Some(ed)
             match outcome {
                 .Saved => {
-                    reload_gui(mut app)
+                    refresh_after_save(mut app)
                     gui_note(mut app, false, "Saved $path over the external change")
                 },
                 .Failed => gui_note(mut app, true, note),
@@ -500,7 +508,7 @@ fn save_then_continue(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.
             app.editor = .Some(ed)
             match outcome {
                 .Saved | .Skipped => {
-                    reload_gui(mut app)
+                    refresh_after_save(mut app)
                     app.dialog = .None
                     resume_editor_pending(mut app)
                 },
@@ -617,7 +625,10 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             }
         },
         .EditorModeEdit => enter_edit_mode(mut app),
-        .EditorModeDiff => app.editor_mode = false,
+        .EditorModeDiff => {
+            app.editor_mode = false
+            if app.status.open { load_gui_diff(mut app) }
+        },
         .EditorOpenSelected => open_selected_in_editor(mut app),
         .EditorOpenPicker => open_file_picker(mut app),
         .EditorPickerClose => app.picker_open = false,
@@ -1410,9 +1421,9 @@ fn draw_diff_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 v.label_styled(folder, single_line_style(mut v, color_muted()))
             }
             spacer(mut v, "title-gap")
-            button(mut v, "diff-open-file", "folder-open", "Open file", .Ghost, .EditorOpenPicker)
+            action_btn(mut v, "diff-open-file", "folder-open", "Open file", .Ghost, .EditorOpenPicker)
             if rel_path_ok(file.path) {
-                button(mut v, "diff-edit-file", "pencil", "Edit", .Secondary, .EditorOpenSelected)
+                action_btn(mut v, "diff-edit-file", "pencil", "Edit", .Secondary, .EditorOpenSelected)
             }
         }
         v.row("diff-meta", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
@@ -1464,27 +1475,31 @@ fn save_state_color(state: SaveState) -> ui.Color {
     }
 }
 
-/// The editor header: name and repository path on the left, the save controls
-/// and a spelled-out save state on the right. Never an icon on its own.
+/// The editor header, built from the same rows and buttons as the diff header:
+/// file name and folder on the left, then the spelled-out save state and the
+/// controls. The state is always words, never an icon on its own.
 fn draw_editor_header(ed: EditorState, mut v: ui.View<GuiMsg>) {
-    v.row("ed-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: CTRL_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+    v.row("ed-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
         v.label_styled(basename(ed.path), single_line_title_style(mut v, color_text()))
-        v.label_styled(dirname(ed.path), single_line_style(mut v, color_muted()))
+        let folder = dirname(ed.path)
+        if folder != "." {
+            v.label_styled(folder, single_line_style(mut v, color_muted()))
+        }
         spacer(mut v, "ed-head-gap")
         v.label_styled(save_state_label(ed.save_state), text_style(mut v, save_state_color(ed.save_state)))
         if ed.dirty {
-            button(mut v, "ed-save", "arrow-down-to-line", "Save", .Primary, .EditorSave)
+            action_btn(mut v, "ed-save", "arrow-down-to-line", "Save", .Primary, .EditorSave)
         } else {
-            disabled_btn(mut v, "ed-save", "arrow-down-to-line", "Save", .Hug)
+            draw_button(mut v, "ed-save", "arrow-down-to-line", "Save", .Disabled, .Compact, .Hug, .Center)
         }
-        let auto_label = if ed.autosave { "Auto-save on" } else { "Auto-save off" }
         if ed.autosave {
-            button(mut v, "ed-auto", "", auto_label, .Secondary, .EditorToggleAutosave)
+            action_btn(mut v, "ed-auto", "", "Auto-save on", .Secondary, .EditorToggleAutosave)
         } else {
-            button(mut v, "ed-auto", "", auto_label, .Ghost, .EditorToggleAutosave)
+            action_btn(mut v, "ed-auto", "", "Auto-save off", .Ghost, .EditorToggleAutosave)
         }
-        button(mut v, "ed-reload", "refresh-cw", "Reload", .Ghost, .EditorReload)
-        button(mut v, "ed-diff", "columns-2", "Diff", .Ghost, .EditorModeDiff)
+        divider(mut v, "ed-sep")
+        action_btn(mut v, "ed-reload", "refresh-cw", "Reload", .Ghost, .EditorReload)
+        action_btn(mut v, "ed-diff", "columns-2", "Diff", .Ghost, .EditorModeDiff)
         icon_btn(mut v, "ed-close", "x", .Ghost, .EditorClose)
     }
 }
@@ -1524,7 +1539,7 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
             .None => {
                 v.row("ed-empty", ui.Box { w: .Fill, h: .Hug, gap: GAP_ICON, align: ui.Align.Center }) { mut v =>
                     lucide_icon(mut v, "ed-empty-ic", "file", ICON_MARK, color_muted())
-                    v.label_styled("No file is open in the editor.", text_style(mut v, color_muted()))
+                    v.label_styled("No file is open. Open file, or pick one in the sidebar.", text_style(mut v, color_muted()))
                     spacer(mut v, "ed-empty-gap")
                     button(mut v, "ed-empty-open", "folder-open", "Open file", .Secondary, .EditorOpenPicker)
                 }
@@ -1641,7 +1656,11 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 v.label_styled(app.toast, text_style(mut v, if app.toast_error { color_bad() } else { color_ok() }))
             }
             spacer(mut v, "status-gap")
-            v.label_styled("Ctrl+O open  ·  ? shortcuts", text_style(mut v, color_muted()))
+            if app.status.open {
+                v.label_styled("Ctrl+O open  ·  Ctrl+P file  ·  ? shortcuts", text_style(mut v, color_muted()))
+            } else {
+                v.label_styled("Ctrl+O open  ·  ? shortcuts", text_style(mut v, color_muted()))
+            }
         }
 
         if app.dialog is .Help {
