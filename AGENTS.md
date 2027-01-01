@@ -38,5 +38,5 @@ blood pkg fetch                  # after package.lock changes; CI asserts the lo
 blood check
 blood lint --dead --entry git_client.main
 blood test --timeout 60 --slowest 10
-blood build --release --lto=thin --strip-blame -o bin/git-client
+blood build --release --opt=z --lto=full --strip-blame -o bin/git-client
 ./bin/git-client /path/to/repo    # or the plain binary: reopens the last repository

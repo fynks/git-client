@@ -37,6 +37,7 @@ pub enum GuiMsg {
     BranchEdited { text: str }
     CloneUrlEdited { text: str }
     CloneDestEdited { text: str }
+    CloneBrowse
     OpenPathEdited { text: str }
     FolderUp
     FolderEnter { index: u64 }
@@ -57,9 +58,10 @@ pub enum GuiMsg {
     FindClose
     FindQueryEdited { text: str }
     FindStep { forward: bool }
-    /// A wheel or touchpad scroll over the file's text: `dy` points down, and the
-    /// editor's own height, which is the viewport the scroll is clamped to.
-    EditorScroll { dy: f32, view_h: f32 }
+    /// A wheel or touchpad scroll over the file's text: `dy` points down, `precise`
+    /// marks a trackpad's fine delta rather than a mouse notch, and `view_h` is the
+    /// editor's own height, which the scroll is clamped to.
+    EditorScroll { dy: f32, precise: bool, view_h: f32 }
     /// The pointer went down in the text, so the pane holds the keyboard.
     EditorEngaged
     /// The pointer went down in the query field, so the pane does not.
@@ -133,6 +135,8 @@ pub struct GuiApp {
     pub branch_name: str
     pub clone_url: str
     pub clone_dest: str
+    /// Whether the user typed the clone destination, so URL edits stop deriving it.
+    pub clone_dest_edited: bool
     pub open_path: str
     pub discard_index: u64
     /// The file open in the editor, if any. Its `ui.SharedDocument` is the only
@@ -191,6 +195,7 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         branch_name: "",
         clone_url: "",
         clone_dest: "",
+        clone_dest_edited: false,
         open_path: "",
         discard_index: 0,
         editor: .None,
@@ -328,6 +333,17 @@ fn open_repo_now(mut app: GuiApp, path: str) needs { std.sys.Env, std.sys.Fs, st
         },
         .Err(e) => gui_note(mut app, true, e.message),
     }
+}
+
+/// The parent folder of the last opened repository, so clones land beside it.
+/// With no repository remembered, the home folder is the base.
+fn clone_base(app: GuiApp) -> str needs { std.sys.Env, std.sys.Fs } {
+    let last = if app.status.repo_path.len() > 0 { app.status.repo_path.clone() } else { read_last_repository() }
+    if last.len() > 0 {
+        let parent = dirname(last)
+        if parent.len() > 0 && parent != "." { return parent }
+    }
+    app.status.home.clone()
 }
 
 fn clone_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -775,7 +791,7 @@ fn refresh_find(mut app: GuiApp) {
 fn editor_input(ev: ui.InputEvent) -> ui.Reply<GuiMsg> {
     let h = ev.rect.h
     match ev.kind {
-        .Wheel { dy, .. } => ui.Reply.Send(GuiMsg.EditorScroll { dy: dy, view_h: h }),
+        .Wheel { dy, precise, .. } => ui.Reply.Send(GuiMsg.EditorScroll { dy: dy, precise: precise, view_h: h }),
         _ => ui.Reply.Pass,
     }
 }
@@ -808,9 +824,13 @@ fn jump_to_hit(mut app: GuiApp, index: u64, grab: bool, mut cmds: ui.Cmds<GuiMsg
 
 /// One wheel or touchpad step over the text. The editor takes its scroll from the
 /// pane, but only while it is not focused, so the focus is dropped first and the
-/// value is clamped to the document the way the editor would clamp it.
-fn scroll_editor(mut app: GuiApp, dy: f32, view_h: f32, mut cmds: ui.Cmds<GuiMsg>) {
+/// value is clamped to the document the way the editor would clamp it. A mouse
+/// notch arrives as a 120-point step in this toolkit; half of that is three lines,
+/// the usual desktop pace. Trackpad deltas are already point-precise and pass
+/// through unscaled.
+fn scroll_editor(mut app: GuiApp, dy: f32, precise: bool, view_h: f32, mut cmds: ui.Cmds<GuiMsg>) {
     if !(std.f32.is_finite(dy)) || !(std.f32.is_finite(view_h)) { return }
+    let step = if precise { dy } else { dy * 0.5 }
     match app.editor.take() {
         .Some(ed) => {
             let lines = ed.doc.line_count()
@@ -820,7 +840,7 @@ fn scroll_editor(mut app: GuiApp, dy: f32, view_h: f32, mut cmds: ui.Cmds<GuiMsg
                 .Some(sess) => sess.scroll_y,
                 .None => 0.0,
             }
-            let top = from + dy
+            let top = from + step
             if top < 0.0 { top = 0.0 }
             if top > most { top = most }
             let sel = match ed.doc.session(ed.pane) {
@@ -968,7 +988,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             }
         },
         .ToggleSidebar => app.sidebar_open = !app.sidebar_open,
-        .EditorScroll { dy, view_h } => scroll_editor(mut app, dy, view_h, mut cmds),
+        .EditorScroll { dy, precise, view_h } => scroll_editor(mut app, dy, precise, view_h, mut cmds),
         .EditorEngaged => app.editor_focused = true,
         .FindEngaged => app.editor_focused = false,
         .FindOpen => {
@@ -1002,8 +1022,28 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .CloseRepo => close_repo_guarded(mut app),
         .CommitEdited { text } => app.commit = text,
         .BranchEdited { text } => app.branch_name = text,
-        .CloneUrlEdited { text } => app.clone_url = text,
-        .CloneDestEdited { text } => app.clone_dest = text,
+        .CloneUrlEdited { text } => {
+            app.clone_url = text
+            if !app.clone_dest_edited {
+                let base = clone_base(app)
+                let name = clone_repo_name(app.clone_url)
+                app.clone_dest = if name.len() > 0 { std.path.join(base, name) } else { base }
+            }
+        },
+        .CloneDestEdited { text } => {
+            app.clone_dest = text
+            app.clone_dest_edited = true
+        },
+        .CloneBrowse => {
+            let start = if app.clone_dest.len() > 0 { dirname(app.clone_dest) } else { clone_base(app) }
+            if native_folder(start) is .Some(picked) {
+                if picked.len() > 0 {
+                    let name = clone_repo_name(app.clone_url)
+                    app.clone_dest = if name.len() > 0 { std.path.join(picked, name) } else { picked }
+                    app.clone_dest_edited = true
+                }
+            }
+        },
         .OpenPathEdited { text } => app.open_path = text,
         .OpenRepo => {
             let start = if app.status.repo_path.len() > 0 { app.status.repo_path.clone() } else { app.status.home.clone() }
@@ -1021,7 +1061,10 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         },
         .ClonePrompt => {
             app.dialog = .Clone
-            app.clone_dest = if app.status.repo_path.len() > 0 { dirname(app.status.repo_path) } else { app.status.home.clone() }
+            app.clone_dest_edited = false
+            let base = clone_base(app)
+            let name = clone_repo_name(app.clone_url)
+            app.clone_dest = if name.len() > 0 { std.path.join(base, name) } else { base }
         },
         .FolderUp => {
             app.folder_path = dirname(app.folder_path)
@@ -2331,6 +2374,7 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.field("clone-url", "Repository URL", app.clone_url, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.CloneUrlEdited { text: text } })
             v.field("clone-dest", "Destination", app.clone_dest, ui.FieldSpec { style: field_style(mut v) }, { move text => GuiMsg.CloneDestEdited { text: text } })
             v.row("clone-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "clone-browse", "folder-open", "Browse destination", .Ghost, .CloneBrowse)
                 button(mut v, "clone-cancel", "", "Cancel", .Secondary, .CloseDialog)
                 button(mut v, "clone-ok", "copy", "Clone", .Primary, .DoClone)
             }

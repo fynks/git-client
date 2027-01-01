@@ -6,7 +6,6 @@ Written in [Blood](https://github.com/anomalyco/blood) 0.0.30, with Blood's `pkg
 
 ![Workbench: the file tree, staged and unstaged changes, and a diff](docs/screenshots/gui-workbench.png)
 
-*The screenshots predate the file tree in the sidebar.*
 
 ![Welcome screen](docs/screenshots/gui-welcome.png)
 
@@ -26,7 +25,7 @@ The exact downloads and checksums are pinned in [`.github/workflows/ci.yml`](.gi
 blood check
 blood lint --dead --entry git_client.main
 blood test
-blood build --release --lto=thin --strip-blame -o bin/git-client
+blood build --release --opt=z --lto=full --strip-blame -o bin/git-client
 ./bin/git-client                 # reopens the last repository, if there is one
 ./bin/git-client /path/to/repo   # opens a repository
 ```
@@ -85,7 +84,7 @@ Every icon-only button carries an accessible name (`View.describe_label`), disab
 - **Edit:** open a file from the tree or with `Edit` on the diff title row, and close it again with `Ctrl+W`. Blood's native editor fills the diff panel and scrolls its own text to keep the caret in view: typing, selection, clipboard, undo and redo all come from `pkg/ui`. `Ctrl+S` saves to the working tree; auto-save writes 700 ms after the last edit and can be switched off. The header always spells out the state: Saved, Unsaved changes, Saving, or Save failed. Files are opened only when they are regular UTF-8 files under the repository and at most 1 MiB; a symbolic link is refused. Line endings and a UTF-8 BOM are preserved, saves are atomic, and a file changed by something else is reported as a conflict instead of being overwritten. Unsaved edits are never dropped silently: switching files, closing the editor and closing the repository all ask first.
 - **Sync:** fetch, pull (fast-forward only), and push (default branch only).
 - **Branches:** list, switch, and create.
-- **Open and clone:** choose a folder with `kdialog` or `zenity`. Cancelling the dialog does nothing. The app's own folder browser opens only when neither is installed.
+- **Open and clone:** choose a folder with `kdialog` or `zenity`. Cancelling the dialog does nothing. The app's own folder browser opens only when neither is installed. In the clone dialog, typing a repository URL fills the destination with the repository name beside the last opened repository (for example `/home/ali/Github/git-client`); edit it freely or use **Browse destination**, and the manual path is kept.
 
 The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json`, or `~/.config/git-client/config.json`.
 
@@ -120,7 +119,7 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 ## Known limitations
 
 - Linux only. macOS and Windows are not built or tested.
-- The editor is plain text: no syntax highlighting. `pkg/ui` does not route Page Up, Page Down or mouse-wheel events into its editor — the upstream `View.editor` doc for 0.0.30 says "internal wheel scrolling are not yet wired" — so the app handles the wheel itself and moves the pane's scroll by the wheel's own point delta, which is what a trackpad and a notched mouse both send on Wayland. A focused editor owns its scroll and ignores the pane's, so the first wheel step drops the focus. Page Up and Page Down are still unwired upstream: clicking, the arrow keys and `Ctrl+Home`/`Ctrl+End` reach every line. IME composition works through the native shell, but the app cannot call `Scene.reconcile_document` from an app-level update, so a preedit in progress is settled by the next frame rather than remapped in place.
+- The editor is plain text: no syntax highlighting. `pkg/ui` does not route Page Up, Page Down or mouse-wheel events into its editor — the upstream `View.editor` doc for 0.0.30 says "internal wheel scrolling are not yet wired" — so the app handles the wheel itself: trackpad deltas pass through point-for-point, while a mouse notch, which arrives as 120 points, is halved to three lines; the result is clamped to the document. A focused editor owns its scroll and ignores the pane's, so the first wheel step drops the focus. Page Up and Page Down are still unwired upstream: clicking, the arrow keys and `Ctrl+Home`/`Ctrl+End` reach every line. IME composition works through the native shell, but the app cannot call `Scene.reconcile_document` from an app-level update, so a preedit in progress is settled by the next frame rather than remapped in place.
 - `Ctrl+Q` asks before quitting with unsaved edits. Closing the window with the title-bar button still exits at once, because the window runner has no close hook to intercept; auto-save limits that to the last 700 ms of typing.
 - The diff view clips very long lines at the pane edge so they do not wrap into the gutter. Open the file in an editor to read a line beyond the visible width.
 - The file tree reads up to 4000 files and draws up to 400 rows at a time, and says when it stops. The Explorer tab is the tree's alone, so it gets the sidebar's whole height, while Source Control's two lists scroll together above the commit box.

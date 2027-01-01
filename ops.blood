@@ -486,6 +486,23 @@ priv fn url_ok(url: str) -> bool {
     false
 }
 
+/// The folder name a clone URL suggests: the last path segment without `.git`,
+/// handling both URL slashes and the SCP-style `git@host:owner/repo` colon.
+pub fn clone_repo_name(url: str) -> str {
+    let u = url.trim().clone()
+    while u.len() > 0 && (u.ends_with("/") || u.ends_with("\\")) {
+        u = u[0..u.len() - 1].clone()
+    }
+    if u.ends_with(".git") { u = u[0..u.len() - 4].clone() }
+    let b: [u8] = u
+    let cut: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '/' || b[i] == '\\' || b[i] == ':' { cut = i + 1 }
+    }
+    let name = if cut < u.len() { u[cut..u.len()].trim().clone() } else { "" }
+    if name == "." || name == ".." { "" } else { name }
+}
+
 pub fn clone_repo(mut state: RepoState, url: str, destination: str) -> RepoStatus needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
     let u = url.trim()
     let dest = destination.trim()

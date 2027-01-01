@@ -161,3 +161,12 @@ test "staging one hunk leaves the other in the working tree" {
         assert clean.removed == 0
     }
 }
+
+test "clone destination derives the repository name from the URL" {
+    assert clone_repo_name("https://github.com/fynks/git-client.git") == "git-client"
+    assert clone_repo_name("https://github.com/fynks/awesome-android-root/") == "awesome-android-root"
+    assert clone_repo_name("git@github.com:fynks/git-client.git") == "git-client"
+    assert clone_repo_name("  git@gitlab.com:group/sub/project  ") == "project"
+    assert clone_repo_name("") == ""
+    assert clone_repo_name("..") == ""
+}
