@@ -147,17 +147,18 @@ pub fn file_matches(path: str, query: str) -> bool {
     std.text.ascii_lower_str(path).contains(needle)
 }
 
-/// Ask the desktop for a folder. KDE first, then GTK. An empty result means
-/// the caller should use the in-app folder browser.
-pub fn native_folder(start: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let kde = run_git_dialog("kdialog", ["--getexistingdirectory", start.clone()])
-    if kde.len() > 0 { return kde }
-    let gtk = run_git_dialog("zenity", ["--file-selection", "--directory", "--filename", "$start/"])
-    gtk
+/// Ask the desktop for a folder. KDE first, then GTK.
+/// `None` means no picker could run, so the caller may use the in-app browser.
+/// `Some("")` means a picker ran and the user cancelled: do nothing.
+pub fn native_folder(start: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(kde) = run_git_dialog("kdialog", ["--getexistingdirectory", start.clone()]) else {
+        return run_git_dialog("zenity", ["--file-selection", "--directory", "--filename", "$start/"])
+    }
+    .Some(kde)
 }
 
-fn run_git_dialog(program: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let .Some(bin) = std.sys.which(program, .BinaryOnly) else { return "" }
+fn run_git_dialog(program: str, args: Vec<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(bin) = std.sys.which(program, .BinaryOnly) else { return .None }
     let cmd = std.sys.Command {
         program: bin,
         args: args.clone(),
@@ -168,11 +169,12 @@ fn run_git_dialog(program: str, args: Vec<str>) -> str needs { std.sys.Env, std.
         timeout_ns: 120000000000,
         raw_win_args: .None,
     }
+    // A cancelled dialog exits non-zero; its output is empty, which is the cancel signal.
     let out = std.sys.Process.run(cmd) catch {
-        std.sys.IoError { .. } => return "",
+        std.sys.IoError { .. } => return .None,
         std.sys.Nonzero { output } => output,
     }
-    out.stdout.trim().clone()
+    .Some(out.stdout.trim().clone())
 }
 
 pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -209,22 +211,26 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .OpenPathEdited { text } => app.open_path = text,
         .OpenRepo => {
             let start = if app.status.repo_path.len() > 0 { app.status.repo_path.clone() } else { app.status.home.clone() }
-            let picked = native_folder(start)
-            if picked.len() > 0 {
-                match try open_repo(mut app.state, picked) {
-                    .Ok(st) => {
-                        app.status = st
-                        app.selected = 0
-                        load_gui_diff(mut app)
-                        gui_note(mut app, false, "Repository opened.")
-                    },
-                    .Err(e) => gui_note(mut app, true, e.message),
-                }
-            } else {
-                app.dialog = .Open
-                app.folder_path = start
-                app.open_path = app.folder_path.clone()
-                app.folders = list_folders(app.folder_path) ?? []
+            match native_folder(start.clone()) {
+                .Some(picked) => {
+                    if picked.len() > 0 {
+                        match try open_repo(mut app.state, picked) {
+                            .Ok(st) => {
+                                app.status = st
+                                app.selected = 0
+                                load_gui_diff(mut app)
+                                gui_note(mut app, false, "Repository opened.")
+                            },
+                            .Err(e) => gui_note(mut app, true, e.message),
+                        }
+                    }
+                },
+                .None => {
+                    app.dialog = .Open
+                    app.folder_path = start
+                    app.open_path = app.folder_path.clone()
+                    app.folders = list_folders(app.folder_path) ?? []
+                },
             }
         },
         .ClonePrompt => {
@@ -800,7 +806,10 @@ pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.key(.Char { ch: 'r' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Refresh)
         v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .OpenRepo)
         v.key(.Enter, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Commit)
-        v.key(.Char { ch: '/' }, ui.Mods { cmd: false, shift: true, opt: false, ctrl: false }, .Help)
+        // Shift+/ types '?', so bind the character; Ctrl+/ is cmd on Linux.
+        v.key(.Char { ch: '?' }, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .Help)
+        v.key(.Char { ch: '?' }, ui.Mods { cmd: false, shift: true, opt: false, ctrl: false }, .Help)
+        v.key(.Char { ch: '/' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Help)
         v.key(.Escape, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .CloseDialog)
 
         // Top bar: where you are. Action bar: what you can do here.
