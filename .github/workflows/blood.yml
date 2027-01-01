@@ -2,7 +2,11 @@ name: Blood
 
 # Build and test the Blood client. The desktop window is the default front end;
 # the terminal client is `--tui`. The TypeScript browser client keeps its own
-# workflow. The build itself does not open a window.
+# workflow. The build itself does not open a window; the last job smokes the real
+# window under Xvfb.
+#
+# Every external download is pinned to an exact version and checked against a
+# published SHA-256 digest, and the installed compiler version is asserted.
 
 on:
   push:
@@ -17,27 +21,44 @@ concurrency:
   group: blood-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  BLOOD_VERSION: "0.0.30"
+  BLOOD_SHA256: "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
+  WGPU_VERSION: "v29.0.0.0"
+  WGPU_SHA256: "cf614af80f23c6364a13f6569e7ae4ca7367ebf6062e3d3d6e80e205264636b4"
+  BANDAGE_VERSION: "v0.3.2"
+  BANDAGE_SHA256: "4da31f48cc2dc969cf232aa2c87f689bb8029cabb8216953aed4f25d2b51c78a"
+
 jobs:
   build-test:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Blood 0.0.28
+      - name: Install Blood
         run: |
-          curl -fsSL https://blood-lang.org/install.sh | sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          curl -fsSL --retry 3 -o /tmp/blood.tar.gz "$url"
+          echo "${BLOOD_SHA256}  /tmp/blood.tar.gz" | sha256sum --check -
+          sudo mkdir -p /usr/local/blood
+          sudo tar -xzf /tmp/blood.tar.gz -C /usr/local/blood --strip-components=1
+          sudo ln -sf /usr/local/blood/bin/blood /usr/local/bin/blood
+          blood --version
+          blood --version | grep -F "${BLOOD_VERSION}"
 
       - name: Install the Linux window libraries
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang-19 unzip \
+          sudo apt-get install -y -qq clang-19 unzip xvfb \
             libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
             libvulkan1 mesa-vulkan-drivers
-          curl -fsSL -o /tmp/wgpu.zip https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.0.0/wgpu-linux-x86_64-release.zip
+          curl -fsSL --retry 3 -o /tmp/wgpu.zip "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/wgpu-linux-x86_64-release.zip"
+          echo "${WGPU_SHA256}  /tmp/wgpu.zip" | sha256sum --check -
           unzip -q /tmp/wgpu.zip -d /tmp/wgpu
           sudo mkdir -p /usr/local/include/webgpu /usr/local/lib
           sudo cp /tmp/wgpu/include/webgpu/*.h /usr/local/include/webgpu/
@@ -48,6 +69,7 @@ jobs:
       - name: Fetch locked packages
         working-directory: blood
         run: |
+          set -euo pipefail
           blood --version
           blood pkg fetch
           git diff --exit-code -- package.lock
@@ -63,7 +85,9 @@ jobs:
       - name: Bandage
         working-directory: blood
         run: |
-          curl -fsSL -o /tmp/bandage.tgz https://github.com/anveld-dev/bandage/releases/download/v0.3.2/bandage-linux-x86_64.tar.gz
+          set -euo pipefail
+          curl -fsSL --retry 3 -o /tmp/bandage.tgz "https://github.com/anveld-dev/bandage/releases/download/${BANDAGE_VERSION}/bandage-linux-x86_64.tar.gz"
+          echo "${BANDAGE_SHA256}  /tmp/bandage.tgz" | sha256sum --check -
           tar -xzf /tmp/bandage.tgz -C /tmp
           /tmp/bandage lint --fail-on warn
 
@@ -74,8 +98,27 @@ jobs:
       - name: Build
         working-directory: blood
         run: |
+          set -euo pipefail
           mkdir -p bin
           blood build --release --lto=thin -o bin/git-client
           ./bin/git-client --version
           ./bin/git-client --healthcheck
           ./bin/git-client --help
+
+      - name: Headless GUI smoke test
+        working-directory: blood
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/gui-home
+          set +e
+          timeout --signal=TERM 30 xvfb-run -a env HOME=/tmp/gui-home XDG_CONFIG_HOME=/tmp/gui-home/.config ./bin/git-client > /tmp/gui.log 2>&1
+          code=$?
+          set -e
+          cat /tmp/gui.log
+          # 124 means the window stayed open until the timeout; 0 means it opened
+          # and closed cleanly. Anything else is a crash.
+          if [ "$code" -ne 124 ] && [ "$code" -ne 0 ]; then
+            echo "GUI exited unexpectedly with status $code"
+            exit 1
+          fi
+          echo "GUI smoke test passed (status $code)"

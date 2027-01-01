@@ -604,12 +604,18 @@ fn inline_text(row: DiffRow) -> str {
     "$gutter  ${row.text}"
 }
 
+/// Rows drawn in the diff pane. This matches the diff loader's line cap, so a
+/// loaded diff is never cut short here; anything beyond it is reported, not hidden.
+pub const DIFF_ROW_LIMIT: u64 = 2000
+
 fn draw_diff_rows(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let shown: u64 = 0
+    let total = app.diff_rows.len()
+    let next: u64 = 0
     if app.side_by_side {
         let i: u64 = 0
-        while i < app.diff_rows.len() {
-            if shown >= 300 { break }
+        while i < total {
+            if shown >= DIFF_ROW_LIMIT { break }
             let row = app.diff_rows[i].clone()
             if row.kind is .Hunk || row.kind is .Header {
                 v.text("d-$shown", row.text, text_style(mut v, row_color(row.kind)))
@@ -617,7 +623,7 @@ fn draw_diff_rows(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 i += 1
                 continue
             }
-            let paired = row.kind is .Del && i + 1 < app.diff_rows.len() && app.diff_rows[i + 1].kind is .Add
+            let paired = row.kind is .Del && i + 1 < total && app.diff_rows[i + 1].kind is .Add
             v.row_ix(shown, ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
                 if paired {
                     let added = app.diff_rows[i + 1].clone()
@@ -635,14 +641,22 @@ fn draw_diff_rows(app: GuiApp, mut v: ui.View<GuiMsg>) {
             shown += 1
             i += if paired { 2 } else { 1 }
         }
+        next = i
     } else {
-        for row in app.diff_rows {
-            if shown >= 400 { break }
-            v.text("d-$shown", inline_text(row), text_style(mut v, row_color(row.kind)))
+        let i: u64 = 0
+        while i < total {
+            if shown >= DIFF_ROW_LIMIT { break }
+            let row = app.diff_rows[i].clone()
+            v.text("d-$shown", inline_text(row.clone()), text_style(mut v, row_color(row.kind)))
             shown += 1
+            i += 1
         }
+        next = i
     }
-    if app.diff_rows.len() == 0 && !app.diff.truncated && !app.diff.too_large {
+    if next < total {
+        v.label_styled("Showing the first $next of $total rows. The rest of this diff is not drawn.", text_style(mut v, breeze_warn()))
+    }
+    if total == 0 && !app.diff.truncated && !app.diff.too_large {
         v.label_styled("No textual changes to display.", text_style(mut v, breeze_muted()))
     }
 }

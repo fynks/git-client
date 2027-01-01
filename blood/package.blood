@@ -4,7 +4,7 @@ Package {
     version: "0.2.0"
     entry: "git_client.main"
     caps: [.Clock, .Env, .Fs, .Process, .Stdio, .Tty]
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     ffi: Ffi {}
     deps: [
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }

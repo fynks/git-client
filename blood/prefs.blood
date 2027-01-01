@@ -36,18 +36,23 @@ pub fn read_last_repository() -> str needs { std.sys.Env, std.sys.Fs } {
 }
 
 /// Record the open repository for the next launch; best effort.
+///
+/// The file is built with the standard JSON encoder, so every JSON control
+/// character in a path (newline, tab, quote, backslash, and the C0 range) is
+/// escaped by the serializer instead of by a hand-written rule that silently
+/// missed all but two of them.
 pub fn save_last_repository(path: str) needs { std.sys.Env, std.sys.Fs } {
     let dir = config_dir()
     match try std.sys.Fs.make_dir_all(dir) {
         .Ok(_) => {},
         .Err(_) => return,
     }
-    let body = if path.len() == 0 {
-        "{\n  \"schemaVersion\": 1\n}\n"
-    } else {
-        let escaped = path.replace("\\", "\\\\").replace("\"", "\\\"")
-        "{\n  \"schemaVersion\": 1,\n  \"lastRepositoryPath\": \"$escaped\"\n}\n"
+    let mut obj = std.json.object()
+    obj.push("schemaVersion", std.json.Value.from_u64(1))
+    if path.len() > 0 {
+        obj.push("lastRepositoryPath", .Str { value: path.clone() })
     }
+    let body = std.json.Value.encode(std.json.ObjectBuilder.finish(obj))
     let dest = std.path.join(dir, "config.json")
     match try std.sys.Fs.write_atomic(dest, body) {
         .Ok(_) => {},

@@ -177,8 +177,8 @@ test "discard restores a tracked file and removes an untracked one" {
         std.sys.write_text(std.path.join(dir, "keep.txt"), "changed\n")?
         std.sys.write_text(std.path.join(dir, "scratch.txt"), "tmp\n")?
 
-        discard_file(dir, FileChange { id: "unstaged:keep.txt", path: "keep.txt", old_path: "", kind: .Modified, section: .Unstaged, similarity: 0 })?
-        discard_file(dir, FileChange { id: "unstaged:scratch.txt", path: "scratch.txt", old_path: "", kind: .Untracked, section: .Unstaged, similarity: 0 })?
+        discard_file(dir, FileChange { id: "unstaged:keep.txt", path: "keep.txt", old_path: "", path_bytes: std.bytes.Bytes.from_vec(std.bytes.of_str("keep.txt")), old_path_bytes: std.bytes.Bytes.new(), kind: .Modified, section: .Unstaged, similarity: 0 })?
+        discard_file(dir, FileChange { id: "unstaged:scratch.txt", path: "scratch.txt", old_path: "", path_bytes: std.bytes.Bytes.from_vec(std.bytes.of_str("scratch.txt")), old_path_bytes: std.bytes.Bytes.new(), kind: .Untracked, section: .Unstaged, similarity: 0 })?
 
         let state = create_repo_state(dir)
         let status = status_of(mut state)

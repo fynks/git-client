@@ -30,6 +30,17 @@ pub fn git_bin() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     std.sys.which("git", .BinaryOnly)
 }
 
+/// The child environment as an `EnvMap`, which `RawCommand` needs so a path that
+/// is not valid UTF-8 can still be handed to Git byte for byte.
+priv fn env_map(read_only: bool) -> std.sys.EnvMap needs { std.sys.Env } {
+    let mut pairs: Vec<(str, str)> = []
+    for line in env_entries(read_only) {
+        let cut = line.find("=") ?? line.len()
+        pairs.push((line[0..cut].clone(), line[cut + 1..line.len()].clone()))
+    }
+    std.sys.EnvMap.from(pairs) ?? std.sys.EnvMap.empty()
+}
+
 priv fn env_entries(read_only: bool) -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
     for pair in std.sys.Env.vars() {
@@ -107,6 +118,12 @@ pub fn run_git(cwd: str, args: Vec<str>, opts: RunOpts) -> GitResult needs { std
         return failed_result(true, false, "git not found")
     }
     let code = exit_code(out.status)
+    bytes_result(code, out)
+}
+
+/// The `GitResult` both runners share: raw stdout bytes stay raw, and the text
+/// fields are the lossy view the UI reads.
+priv fn bytes_result(code: u8, out: std.sys.BytesOutput) -> GitResult {
     GitResult {
         stdout: std.text.from_utf8_lossy(out.stdout.view_of()),
         stdout_bytes: out.stdout,
@@ -118,6 +135,46 @@ pub fn run_git(cwd: str, args: Vec<str>, opts: RunOpts) -> GitResult needs { std
         missing_git: false,
         missing_folder: false,
     }
+}
+
+/// Run Git with byte-exact arguments.
+///
+/// Git filenames on POSIX are bytes, not UTF-8. `run_git` carries `str` words, so
+/// a name holding invalid UTF-8 would arrive as U+FFFD and every later command
+/// would aim at a path that does not exist. This runner carries the same
+/// argument array as `std.bytes.Bytes`, so the name reaches the child verbatim.
+///
+/// The raw batch runner has no run budget, so this is for the local, path-shaped
+/// commands (`add`, `restore`, `clean`, `diff --`) where a child cannot block on
+/// the network. Network commands keep the timed `run_git`.
+pub fn run_git_bytes(cwd: str, argv: Vec<std.bytes.Bytes>, opts: RunOpts) -> GitResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(bin) = git_bin() else {
+        return failed_result(true, false, "git not found")
+    }
+    if cwd.len() > 0 && !(std.sys.Fs.exists(cwd) ?? false) {
+        return failed_result(false, true, "The folder no longer exists.")
+    }
+    let mut words: Vec<std.bytes.Bytes> = []
+    words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(bin)))
+    words.push(std.bytes.Bytes.from_vec(std.bytes.of_str("--literal-pathspecs")))
+    for a in argv { words.push(a.clone()) }
+    let mut cmd = std.sys.RawCommand.new(move words)
+    std.sys.RawCommand.in_dir(mut cmd, cwd)
+    cmd.env = .Some(env_map(opts.read_only))
+    let mut outs = match try std.sys.run_bytes_batch([cmd], 1) {
+        .Ok(v) => v,
+        .Err(_) => return failed_result(git_bin() is .None, cwd.len() > 0 && !(std.sys.Fs.exists(cwd) ?? false), "Could not start Git."),
+    }
+    let .Some(out) = outs.try_pop() else {
+        return failed_result(false, false, "Git did not run.")
+    }
+    if out.spawn is .Some(_) {
+        if cwd.len() > 0 && !(std.sys.Fs.exists(cwd) ?? false) {
+            return failed_result(false, true, "The folder no longer exists.")
+        }
+        return failed_result(true, false, "git not found")
+    }
+    bytes_result(exit_code(out.status), out)
 }
 
 priv fn run_with_stdin(bin: str, cwd: str, args: Vec<str>, opts: RunOpts, timeout_ns: u64, limit: u64) -> GitResult needs { std.sys.Env, std.sys.Process, std.sys.Fs } {

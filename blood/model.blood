@@ -21,10 +21,18 @@ pub enum FileSection {
 
 /// One appearance of a file in the staged or the unstaged list.
 /// A path with both staged and unstaged edits yields two entries.
+///
+/// `path` and `old_path` are the display form: the exact name when it is valid
+/// UTF-8, otherwise a lossy view. `path_bytes` and `old_path_bytes` are the exact
+/// bytes Git wrote, and every command that acts on a name uses those, so a
+/// filename holding invalid UTF-8 is never mangled into a path that does not
+/// exist.
 pub struct FileChange {
     pub id: str
     pub path: str
     pub old_path: str
+    pub path_bytes: std.bytes.Bytes
+    pub old_path_bytes: std.bytes.Bytes
     pub kind: ChangeKind
     pub section: FileSection
     pub similarity: u64
