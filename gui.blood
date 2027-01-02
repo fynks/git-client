@@ -246,8 +246,14 @@ pub struct GuiApp {
     /// again after every look, so nothing else has to remember it.
     pub poll_armed: bool
     /// The remote verb running on its own, if one is. The window draws while it runs;
-    /// its answer is collected a frame or two later.
+    /// its answer is collected a moment later.
     pub remote: Option<RemoteJob>
+    /// Counts the verbs started this session, so each one gets a hand-off folder that
+    /// no earlier verb — and no verb of a session that crashed — can have used.
+    pub job_gen: u64
+    /// The selected file as it was when its diff was last read. A file that is already
+    /// dirty changes without `git status` moving, so the diff follows this, not the list.
+    pub diff_stamp: Option<FileStamp>
 }
 
 pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -300,6 +306,8 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         commit_menu: false,
         poll_armed: false,
         remote: .None,
+        job_gen: 0,
+        diff_stamp: .None,
     }
     if app.status.open { load_gui_diff_boot(app) } else { app }
 }
@@ -360,7 +368,19 @@ fn load_gui_diff(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     let loaded = load_selected_diff(app.status, app.selected)
     app.diff = loaded.diff
     app.diff_rows = loaded.rows
+    let stamp = selected_stamp(app)
+    app.diff_stamp = stamp
     if loaded.error.len() > 0 { gui_note(mut app, true, loaded.error) }
+}
+
+/// The selected file as the working tree has it right now. A file that is already
+/// dirty can change again without `git status` saying anything new, so the diff pane
+/// follows the file's own stamp rather than the status it was listed under.
+fn selected_stamp(app: GuiApp) -> Option<FileStamp> needs { std.sys.Fs } {
+    if !app.status.open || app.selected >= app.status.files.len() { return .None }
+    let path = std.path.join(app.status.repo_path, app.status.files[app.selected].path)
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(stamp_of(st))
 }
 
 fn reload_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -599,7 +619,9 @@ fn reload_open_editor(mut app: GuiApp) needs { std.sys.Fs } {
         gui_note(mut app, true, "No file is open.")
         return
     }
-    // Re-reads the working-tree file into a new document; unsaved edits go away.
+    // Re-reads the working-tree file into a new document; unsaved edits go away. A
+    // glide started on the old document must not go on writing to the new one.
+    app.glide = .None
     open_editor_path(mut app, path)
 }
 
@@ -857,6 +879,9 @@ fn same_status(a: RepoStatus, b: RepoStatus) -> bool {
     while i < a.files.len() {
         if a.files[i].id != b.files[i].id { return false }
         if a.files[i].kind != b.files[i].kind { return false }
+        // A file can change section, or be renamed, without its id or kind moving.
+        if a.files[i].section != b.files[i].section { return false }
+        if a.files[i].path != b.files[i].path { return false }
         i += 1
     }
     true
@@ -885,14 +910,22 @@ fn auto_poll(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, st
             app.selected = clamp_selected(app.selected, app.status.files.len())
             if app.status.open {
                 load_tree(mut app)
-                if !app.editor_mode { load_gui_diff(mut app) }
             }
-            // The open file may have been written by something else since the last
-            // look; its own words about that are better than a silent reload.
-            check_editor_external(mut app)
+        }
+        // The open file may have been written by something else since the last look,
+        // whatever `git status` says about the tree, and its own words about that are
+        // better than a silent reload.
+        check_editor_external(mut app)
+        // A second edit to a file that is already dirty leaves the status untouched, so
+        // the diff is reloaded from the file's own stamp.
+        if app.status.open && !app.editor_mode && selected_stamp(app) != app.diff_stamp {
+            load_gui_diff(mut app)
         }
     }
-    cmds.after(std.time.millis(AUTO_POLL_MS), .AutoPoll)
+    // With nothing open there is nothing to look at, so the next look is a slower beat:
+    // no Git runs either way, and the window is not woken every second for nothing.
+    let beat = if app.status.open { AUTO_POLL_MS } else { AUTO_POLL_IDLE_MS }
+    cmds.after(std.time.millis(beat), .AutoPoll)
 }
 
 /// Back to the patch view: the editor stays open and keeps its text. This is
@@ -1185,17 +1218,19 @@ fn commit_label(app: GuiApp) -> str {
 
 /// Whether the Commit button may run. A commit needs both halves: something staged
 /// to record and a message to record it with, which is what VS Code's own button
-/// waits for. A branch that owes its remote work of its own is work too, so Sync and
-/// Publish do not ask for a message.
+/// waits for. An amend is the exception on both counts — `git commit --amend` records
+/// what is already staged, and an empty box keeps the message the commit has. A
+/// branch that owes its remote work of its own is work too, so Sync and Publish ask
+/// for nothing.
 fn commit_ready(app: GuiApp) -> bool {
     let verb = commit_verb(app)
     if verb is .None { return false }
-    if verb is .Commit { return (app.amend || app.status.staged_count > 0) && app.commit.trim().len() > 0 }
+    if verb is .Commit { return app.amend || (app.status.staged_count > 0 && app.commit.trim().len() > 0) }
     true
 }
 
 /// The one Commit button, whatever it currently stands for.
-fn commit_primary(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn commit_primary(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let verb = commit_verb(app)
     let post = app.post_commit
     match verb {
@@ -1220,7 +1255,7 @@ fn commit_primary(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.En
 /// button goes on saying it: pick Commit & push once and it stays Commit & push.
 /// The commit itself is local and quick; the push that follows it is announced
 /// like every other remote verb, because it is the one that waits.
-fn commit_and(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, post: PostCommit) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn commit_and(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, post: PostCommit) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     match try commit_message(app.status.repo_path, app.commit, app.amend) {
         .Ok(_) => {
             app.commit = ""
@@ -1253,7 +1288,7 @@ fn remote_busy(task: RemoteTask) -> str {
 /// Starts a remote verb. `git fetch`, `git pull` and `git push` wait on the network,
 /// so they run in a process of their own and the window keeps drawing while they do;
 /// `busy` says which one is running. The answer is collected by [[poll_remote]].
-fn remote_go(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn remote_go(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if !app.status.open { return }
     // One at a time: a second press while one is running would queue another wait.
     if app.busy.len() > 0 || app.remote is .Some(_) { return }
@@ -1286,13 +1321,17 @@ fn verb_block(app: GuiApp, verb: RemoteVerb) -> Option<str> {
 }
 
 /// Starts `verb` for `task` in a session of its own, and remembers what the answer owes.
-fn start_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb: RemoteVerb) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn start_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb: RemoteVerb) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if verb_block(app, verb) is .Some(why) {
         gui_note(mut app, true, why)
         app.busy = ""
         return
     }
-    let dir = job_dir()
+    // One folder per verb, never a reused one. A verb that outlived the five-minute
+    // watch, or one whose files could not be removed, must never be able to leave an
+    // answer where the next verb will read it as its own.
+    app.job_gen += 1
+    let dir = std.path.join(job_dir(), "${std.time.wall_ns()}-${app.job_gen}")
     // The folder is how the answer comes back: without it, or without a `setsid` to
     // detach the verb, there is nothing to poll, so wait for it the old way. The
     // feature degrades to a still window rather than to a broken button.
@@ -1306,7 +1345,6 @@ fn start_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb
         wait_verb(mut app, mut cmds, task, verb)
         return
     }
-    let _ = clear_detached(dir)
     let args = remote_argv(app.state, app.status, verb)
     let started = run_git_detached(app.state.toplevel, args, dir)
     if !started.ok {
@@ -1319,7 +1357,7 @@ fn start_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb
 }
 
 /// The verbs that could not be detached, run the blocking way and finished the same.
-fn wait_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb: RemoteVerb) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn wait_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb: RemoteVerb) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     app.busy = remote_busy(task)
     let trouble: Option<str> = match verb {
         .Fetch => match try fetch_remote(mut app.state, app.status) {
@@ -1338,17 +1376,15 @@ fn wait_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb:
     finish_step(mut app, mut cmds, task, verb, trouble)
 }
 
-/// Collects the answer a detached verb left behind, and asks again next frame while
-/// there is none: a push that takes ten seconds costs ten cheap reads of one file.
-fn poll_remote(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    // A repository closed while its verb ran leaves nothing to finish.
+/// Collects the answer a detached verb left behind, and asks again a moment later
+/// while there is none: a push that takes ten seconds costs a few dozen cheap reads of
+/// one small file.
+fn poll_remote(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    // A repository closed while its verb ran leaves nothing to finish. The folder is
+    // left where it is: the verb may still be writing into it, and the next one gets a
+    // folder of its own anyway.
     if !app.status.open {
-        match app.remote.take() {
-            .None => {},
-            .Some(job) => {
-                let _ = clear_detached(job.dir)
-            },
-        }
+        let _ = app.remote.take()
         app.busy = ""
         return
     }
@@ -1363,9 +1399,8 @@ fn poll_remote(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, 
                 if secs > 0u64 { app.busy = "${remote_busy(job.task)} ${secs}s" }
                 if job.ticks > GIVE_UP_POLLS {
                     // Five minutes with no answer: stop watching rather than counting
-                    // for ever. The verb in its own session may still finish; its
-                    // answer is simply no longer wanted.
-                    let _ = clear_detached(job.dir)
+                    // for ever. The folder is not cleared — the verb may still write
+                    // into it — and the job is dropped, so nothing reads it again.
                     app.busy = ""
                     gui_note(mut app, true, "Stopped waiting on the remote. The verb may still finish in the background.")
                     return
@@ -1387,7 +1422,7 @@ fn poll_remote(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, 
 
 /// Says how a finished step ended, and starts the next one when the intent has more to
 /// do: a sync pulls first and pushes second, and each half is its own detached verb.
-fn finish_step(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, done: RemoteVerb, trouble: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn finish_step(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, done: RemoteVerb, trouble: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     reload_gui(mut app)
     match trouble {
         .Some(message) => {
@@ -2396,7 +2431,7 @@ fn draw_commit_menu(app: GuiApp, mut v: ui.View<GuiMsg>) {
         commit_menu_row(mut v, "cm-amend", "pencil", "Amend the last commit", app.amend, .Ghost, .CommitAmend)
         commit_menu_row(mut v, "cm-stage", "plus", "Stage all & commit", false, .Ghost, .StageAllCommit)
         if app.status.unstaged_count > 0 {
-            commit_menu_row(mut v, "cm-discard", "trash-2", "Discard all changes", false, .Danger, .DiscardAllAsk)
+            commit_menu_row(mut v, "cm-discard", "trash-2", "Discard all unstaged changes", false, .Danger, .DiscardAllAsk)
         }
         commit_menu_row(mut v, "cm-undo", "rotate-ccw", "Undo the last commit", false, .Ghost, .UndoCommitAsk)
     }
@@ -2479,7 +2514,7 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.row("changes-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
                 fold_head(mut v, "changes", "Changes", "${app.status.unstaged_count}", app.changes_open, .ToggleChanges)
                 if app.status.unstaged_count > 0 {
-                    icon_btn(mut v, "discard-all", "trash-2", "Discard all changes", .Danger, .DiscardAllAsk)
+                    icon_btn(mut v, "discard-all", "trash-2", "Discard all unstaged changes", .Danger, .DiscardAllAsk)
                     icon_btn(mut v, "stage-all", "plus", "Stage all", .Ghost, .StageAll)
                 }
             }
@@ -2528,6 +2563,8 @@ pub const DIFF_ROW_LIMIT: u64 = 2000
 /// How often the working tree is looked at on its own, in milliseconds: a change made
 /// outside the app shows up within a second of being made.
 const AUTO_POLL_MS: i64 = 1000
+/// The same look with no repository open: no Git, just a slower wake-up.
+const AUTO_POLL_IDLE_MS: i64 = 2000
 /// How long the words of a remote verb are left on screen before the call that waits
 /// on the network runs, so the window says "Pushing…" instead of appearing hung.
 /// How often a detached remote verb is asked whether it has finished. A read of one
@@ -3006,11 +3043,11 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
         }
     }
     if app.dialog is .ConfirmDiscardAll {
-        ui.kit.dialog(mut v, "discard-all", true, "Discard every change", ui.tokens.Theme.Dark, .ConfirmNo) { mut v =>
-            v.label("Discard all ${app.status.unstaged_count} changes in the working tree? This cannot be undone. Staged changes and commits stay where they are.")
+        ui.kit.dialog(mut v, "discard-all", true, "Discard unstaged changes", ui.tokens.Theme.Dark, .ConfirmNo) { mut v =>
+            v.label("Discard all ${app.status.unstaged_count} unstaged changes in the working tree? This cannot be undone. Staged changes and commits stay where they are.")
             v.row("discard-all-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
                 button(mut v, "discard-all-no", "", "Cancel", .Secondary, .ConfirmNo)
-                button(mut v, "discard-all-yes", "trash-2", "Discard all", .Danger, .ConfirmYes)
+                button(mut v, "discard-all-yes", "trash-2", "Discard unstaged", .Danger, .ConfirmYes)
             }
         }
     }

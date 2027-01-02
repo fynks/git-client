@@ -140,7 +140,9 @@ priv fn bytes_result(code: u8, move out: std.sys.BytesOutput) -> GitResult {
 }
 
 /// The exit status a detached verb left in its `code` file, as a byte. Anything that
-/// is not one to three digits is a verb that did not end the way it was asked to.
+/// is not one to three digits is a verb that did not end the way it was asked to, so
+/// it reads as 255 — the same number a shell gives a verb killed by a signal. The two
+/// are the same news here: the verb failed, and `stderr` is the only account of it.
 priv fn status_byte(text: str) -> u8 {
     let trimmed = text.trim()
     let digits: [u8] = trimmed
@@ -238,9 +240,10 @@ pub fn detached_result(dir: str) -> Option<GitResult> needs { std.sys.Fs } {
     })
 }
 
-/// Empties the hand-off folder, so the next verb cannot read the last one's answer.
-/// Says whether it is empty now; a file that would not go only costs a poll, so the
-/// caller is told rather than interrupted.
+/// Empties a hand-off folder once its answer has been read, so a long session does not
+/// leave a pile of small files behind. Says whether it is empty now: the folder is
+/// thrown away either way — each verb gets one of its own — so a file that will not go
+/// is news, not a problem.
 pub fn clear_detached(dir: str) -> bool needs { std.sys.Fs } {
     let names: Vec<str> = ["out", "err", "code"]
     let clean = true

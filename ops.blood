@@ -406,12 +406,20 @@ pub fn list_git_files(repo: str, limit: u64) -> Vec<str> needs { std.sys.Env, st
 
 pub fn commit_message(repo: str, message: str, amend: bool) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
     let text = message.trim()
-    if text.len() == 0 { fail Fail { message: "Commit message cannot be empty.", code: "empty_message" } }
+    let keep = amend && text.len() == 0
+    if text.len() == 0 && !keep { fail Fail { message: "Commit message cannot be empty.", code: "empty_message" } }
     let args: Vec<str> = ["commit"]
     if amend { args.push("--amend") }
-    args.push("-F")
-    args.push("-")
-    let result = run_git(repo, args, .{ timeout_ms: 30000, stdin: text, has_stdin: true })
+    // Amending with an empty box is not an empty commit message: it is the message the
+    // commit already has, kept as it is.
+    let result = if keep {
+        args.push("--no-edit")
+        run_git(repo, args, .{ timeout_ms: 30000 })
+    } else {
+        args.push("-F")
+        args.push("-")
+        run_git(repo, args, .{ timeout_ms: 30000, stdin: text, has_stdin: true })
+    }
     let both = result.stdout.clone()
     both.push("\n")
     both.push(result.stderr)
@@ -495,8 +503,9 @@ pub fn remote_argv(state: RepoState, current: RepoStatus, verb: RemoteVerb) -> V
             args.push("--ff-only")
         },
         .Push => {
-            let upstream = run_git(state.toplevel, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], .{ read_only: true, timeout_ms: 5000, max_bytes: 4096 })
-            let has_upstream = upstream.ok && upstream.stdout.trim().len() > 0
+            // The status already asked Git for the upstream, so the push does not spawn
+            // a `rev-parse` of its own before it starts.
+            let has_upstream = current.branch.upstream.len() > 0
             args.push("push")
             if !has_upstream { args.push("-u") }
             args.push(current.default_remote.clone())
@@ -518,7 +527,7 @@ pub fn remote_finish(mut state: RepoState, current: RepoStatus, verb: RemoteVerb
         },
         .Pull => {
             let low = std.text.ascii_lower_str(result.stderr)
-            if !result.ok && (low.contains("not possible to fast-forward") || low.contains("non-fast-forward") || low.contains("rejected") || low.contains("diverg") || low.contains("fetch first")) {
+            if !result.ok && (low.contains("not possible to fast-forward") || low.contains("non-fast-forward") || low.contains("diverg") || low.contains("fetch first")) {
                 fail Fail { message: "Pull rejected: your branch has diverged from the remote.", code: "git_error" }
             }
             ensure_ok("Pulling changes", ["pull"], result)?
