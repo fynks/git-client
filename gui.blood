@@ -3240,8 +3240,11 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
 fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
     v.row("status", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: STATUS_H }, gap: SPACE_3, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
         if app.status.open {
-            // The repository's name, since the header belongs to the two panes now.
-            v.label_styled(basename(app.status.repo_path), single_line_style(mut v, color_muted()))
+            // The repository's name, since the header belongs to the two panes now. Capped:
+            // a deep path must not push the counts and the verbs' state off the bar.
+            v.row("status-repo", ui.Box { w: .Hug, h: ui.Sizing.Fixed { pt: BADGE_H }, max_w: 220.0, align: ui.Align.Center }) { mut v =>
+                v.label_styled(basename(app.status.repo_path), single_line_style(mut v, color_muted()))
+            }
             // The branch is the one piece of state that belongs in the status bar: it
             // says where the work is going, not what it is doing.
             let branch = v.style(ui.Style {
