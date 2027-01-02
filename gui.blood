@@ -1817,8 +1817,8 @@ const ACTIVITY_W: f32 = 40.0
 const ACTIVITY_TAB: f32 = 38.0
 // Matches the find row lists before it scrolls.
 // Width of a find match's line-number column, so the snippets line up.
-// The commit message box: a summary and a couple of detail lines, then it scrolls.
-const COMMIT_H: f32 = 72.0
+// The commit message box: one line of text, with a quarter of a line above and below.
+const COMMIT_H: f32 = 30.0
 // Icon sizes by context: 14 in list rows, 16 in buttons, 18 for the app mark and empty states.
 const ICON_ROW: f32 = 14.0
 const ICON_BTN: f32 = 16.0
@@ -2036,28 +2036,19 @@ fn icon_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, tone: Tone, 
     v.on_click(move msg)
 }
 
-/// An icon with a 9 pt label under it. The header's git verbs are not guessable from
-/// their glyphs, so the name is drawn as well as announced.
-fn nav_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, tone: Tone, move msg: GuiMsg) {
-    draw_nav(mut v, key, icon, name, tone)
+/// A square icon control for the Source Control verbs. The glyph alone is not a name,
+/// so the words are announced and shown on hover; the row itself stays quiet.
+fn tool_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, move msg: GuiMsg) {
+    draw_button(mut v, key, icon, "", .Ghost, .Control, .Hug, .Center)
+    v.describe_label(name)
     v.on_click(move msg)
 }
 
-/// The same button, unavailable: no click, and it says so.
-fn nav_off(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str) {
-    draw_nav(mut v, key, icon, name, .Disabled)
-    v.describe(ui.DISABLED, "")
-}
-
-fn draw_nav(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, tone: Tone) {
-    let ink = tone_ink(tone)
-    let st = button_style(mut v, tone, pad_xy(SPACE_1, 0.0))
-    let label = tiny_style(mut v, ink)
-    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
-        lucide_icon(mut v, "i-$key", icon, ICON_ROW, ink)
-        v.label_styled(name, label)
-    }
+/// The same square, unavailable: no click, and it says so.
+fn tool_off(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str) {
+    draw_button(mut v, key, icon, "", .Disabled, .Control, .Hug, .Center)
     v.describe_label(name)
+    v.describe(ui.DISABLED, "")
 }
 
 /// A full-width list row that acts like a button (folders, branches).
@@ -2294,23 +2285,13 @@ fn fold_head(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: boo
     v.on_click(move msg)
 }
 
-/// The left column: a filter, then every section in one scroll, then the commit box.
-/// The sections scroll together — one `Fill` inside the column — so a long tree or a
-/// long change list scrolls instead of pushing the commit box off the window.
-/// The left column: an activity bar, then the panel of the tab it selects.
+/// The panel of the tab the strip selected. The strip itself is drawn by the shell, so
+/// it can run the window's whole height; this is only the column beside it.
 fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    // Closed, the strip stays: it is the way back, and it is one icon wide.
-    let width = if app.sidebar_open { SIDEBAR_W } else { ACTIVITY_W }
-    v.row("panes", ui.Box { w: .Fixed { pt: width }, h: .Fill, gap: 0.0 }) { mut v =>
-        draw_activity(app, mut v)
-        // Closed, the strip is canvas like the code panel beside it, so the two need
-        // a seam; open, the panel's own surface is the seam.
-        if !app.sidebar_open { vrule(mut v, "panes-rule") }
-        if app.sidebar_open {
-            match app.sidebar_tab {
-                .Explorer => draw_explorer(app, mut v),
-                .SourceControl => draw_source_control(app, mut v),
-            }
+    v.row("panes", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: 0.0 }) { mut v =>
+        match app.sidebar_tab {
+            .Explorer => draw_explorer(app, mut v),
+            .SourceControl => draw_source_control(app, mut v),
         }
     }
 }
@@ -2349,7 +2330,7 @@ fn tab_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, active: bool,
     v.on_click(move msg)
 }
 
-/// The smallest text in the app: a count on an activity tab, a label under a nav icon.
+/// The smallest text in the app: a count on an activity tab.
 fn tiny_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
     v.style(ui.Style {
         color: .Some(fg),
@@ -2435,34 +2416,30 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
         // One verb at a time: while a remote one runs, the row is greyed rather than
         // queueing a second wait behind the first.
         let locked = app.busy.len() > 0
-        v.row("scm-tools", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+        v.row("scm-tools", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1, align: ui.Align.Center }) { mut v =>
             if locked {
-                nav_off(mut v, "refresh", "refresh-cw", "Refresh")
+                tool_off(mut v, "refresh", "refresh-cw", "Refresh")
             } else {
-                nav_btn(mut v, "refresh", "refresh-cw", "Refresh", .Ghost, .Refresh)
+                tool_btn(mut v, "refresh", "refresh-cw", "Refresh", .Refresh)
             }
             if app.status.remotes.len() > 0 && !locked {
-                nav_btn(mut v, "fetch", "download", "Fetch", .Ghost, .Fetch)
+                tool_btn(mut v, "fetch", "download", "Fetch", .Fetch)
             } else {
-                nav_off(mut v, "fetch", "download", "Fetch")
-            }
-            if app.status.pull.allowed && !locked {
-                nav_btn(mut v, "pull", "arrow-down", "Pull", .Ghost, .Pull)
-            } else {
-                nav_off(mut v, "pull", "arrow-down", "Pull")
+                tool_off(mut v, "fetch", "download", "Fetch")
             }
             if app.status.push.allowed && !locked {
-                nav_btn(mut v, "push", "arrow-up", "Push", .Ghost, .Push)
+                tool_btn(mut v, "push", "arrow-up", "Push", .Push)
             } else {
-                nav_off(mut v, "push", "arrow-up", "Push")
+                tool_off(mut v, "push", "arrow-up", "Push")
             }
             spacer(mut v, "scm-tools-gap")
-            // Undo is not a remote verb: it is separated from the ones that wait.
+            // Pull is the one that changes the working tree, so it keeps a rule of its
+            // own: the three reads on the left, the merge on the right.
             divider(mut v, "scm-tools-sep")
-            if locked {
-                nav_off(mut v, "undo-commit", "rotate-ccw", "Undo")
+            if app.status.pull.allowed && !locked {
+                tool_btn(mut v, "pull", "arrow-down", "Pull", .Pull)
             } else {
-                nav_btn(mut v, "undo-commit", "rotate-ccw", "Undo", .Ghost, .UndoCommitAsk)
+                tool_off(mut v, "pull", "arrow-down", "Pull")
             }
         }
         // The message and the buttons, then the lists: committing is what the tab is
@@ -2905,54 +2882,79 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.key(.Char { ch: '/' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Help)
         v.key(.Escape, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .CloseDialog)
 
-        // One bar: where you are, then the actions that open or close a repository.
-        // The git verbs live in the Source Control panel they act on, beside the
-        // lists they change, so the top of the window stays about the repository.
-        v.row("header", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, gap: SPACE_2, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
-            lucide_icon(mut v, "app-ic", "git-commit-horizontal", ICON_MARK, color_accent())
-            if app.status.open {
-                v.label_styled(basename(app.status.repo_path), title_style(mut v, color_text()))
-                button(mut v, "branch", "git-branch", branch_label(app.status.branch), .Ghost, .OpenBranches)
-                if app.status.branch.has_ahead { v.label_styled("${app.status.branch.ahead} ahead", text_style(mut v, color_muted())) }
-                if app.status.branch.has_behind { v.label_styled("${app.status.branch.behind} behind", text_style(mut v, color_muted())) }
-            } else {
-                v.label_styled("Git Client", title_style(mut v, color_text()))
-            }
-            spacer(mut v, "header-gap")
-            button(mut v, "open", "folder-open", "Open", .Secondary, .OpenRepo)
-            button(mut v, "clone", "copy", "Clone", .Secondary, .ClonePrompt)
-            if app.status.open { button(mut v, "close-repo", "x", "Close", .Ghost, .CloseRepo) }
-        }
-
-        if app.status.error.len() > 0 {
-            notice(mut v, "error", app.status.error, color_bad(), color_del_tint())
-        }
-        if app.busy.len() > 0 {
-            notice(mut v, "busy", app.busy, color_warn(), color_warn_tint())
-        }
-
-        if app.status.open {
-            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-                draw_sidebar(app, mut v)
-                draw_diff_panel(app, mut v)
-            }
-        } else if app.status.error.len() == 0 {
-            v.col("welcome", ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, style: welcome_style(mut v) }) { mut v =>
-                v.label_styled("Open a repository to start.", title_style(mut v, color_text()))
-                if !app.status.git_available {
-                    v.label_styled("Git is not installed. Install it, then restart this app.", text_style(mut v, color_bad()))
-                } else {
-                    v.label_styled("Review changes, commit, and sync with your remote.", text_style(mut v, color_muted()))
+        // The strip runs the whole height, so the working tree starts at the very top;
+        // the bar over it holds only the repository in the middle and the actions that
+        // open or close one, borderless, at the right.
+        v.row("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            draw_activity(app, mut v)
+            v.col("shell-main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.stack("header", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, style: bar(mut v, color_surface()) }) { mut v =>
+                    // The repository, in the middle, in a quiet pill: the name and the
+                    // branch together, so the eye reads one thing and not a row of them.
+                    v.row("header-pill-row", ui.Box { w: .Fill, h: .Fill, justify: ui.Justify.Center, align: ui.Align.Center }) { mut v =>
+                        if app.status.open {
+                            let pill = v.style(ui.Style {
+                                bg: .Some(color_elevated()),
+                                radius: RADIUS,
+                                pad: pad_xy(SPACE_2, 0.0),
+                                ..ui.Style.plain()
+                            })
+                            v.row("header-pill", ui.Box { w: .Hug, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_1, align: ui.Align.Center, style: pill }) { mut v =>
+                                lucide_icon(mut v, "repo-ic", "git-branch", ICON_ROW, color_muted())
+                                v.label_styled(basename(app.status.repo_path), single_line_title_style(mut v, color_text()))
+                                v.label_styled("·", text_style(mut v, color_muted()))
+                                button(mut v, "branch", "", branch_label(app.status.branch), .Ghost, .OpenBranches)
+                            }
+                        }
+                    }
+                    // Drawn last, so the buttons sit above the pill's row.
+                    v.row("header-actions", ui.Box { w: .Fill, h: .Fill, gap: SPACE_1, justify: ui.Justify.End, align: ui.Align.Center }) { mut v =>
+                        button(mut v, "open", "folder-open", "Open", .Ghost, .OpenRepo)
+                        button(mut v, "clone", "copy", "Clone", .Ghost, .ClonePrompt)
+                        if app.status.open { button(mut v, "close-repo", "x", "Close", .Ghost, .CloseRepo) }
+                    }
                 }
-                v.row("welcome-actions", ui.Box { h: .Hug, gap: GAP }) { mut v =>
-                    button(mut v, "welcome-open", "folder-open", "Open repository", .Primary, .OpenRepo)
-                    button(mut v, "welcome-clone", "copy", "Clone repository", .Secondary, .ClonePrompt)
+
+                if app.status.error.len() > 0 {
+                    notice(mut v, "error", app.status.error, color_bad(), color_del_tint())
                 }
-                v.label_styled("Ctrl+O to open  ·  ? for shortcuts", text_style(mut v, color_muted()))
+                if app.busy.len() > 0 {
+                    notice(mut v, "busy", app.busy, color_warn(), color_warn_tint())
+                }
+
+                if app.status.open {
+                    v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                        if app.sidebar_open {
+                            draw_sidebar(app, mut v)
+                        } else {
+                            // Closed, the strip is canvas like the code panel beside it,
+                            // so the two need a seam; open, the panel's surface is it.
+                            vrule(mut v, "panes-rule")
+                        }
+                        draw_diff_panel(app, mut v)
+                    }
+                } else if app.status.error.len() == 0 {
+                    // Nothing open: one quiet block in the middle of the pane, not a
+                    // paragraph stuck to the top-left corner.
+                    v.col("welcome", ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, justify: ui.Justify.Center, align: ui.Align.Center, style: welcome_style(mut v) }) { mut v =>
+                        lucide_icon(mut v, "welcome-ic", "git-commit-horizontal", ICON_MARK, color_muted())
+                        v.label_styled("Git Client", title_style(mut v, color_text()))
+                        if !app.status.git_available {
+                            v.label_styled("Git is not installed. Install it, then restart this app.", text_style(mut v, color_bad()))
+                        } else {
+                            v.label_styled("Open a repository, or clone one, to review changes and sync.", text_style(mut v, color_muted()))
+                        }
+                        v.row("welcome-actions", ui.Box { h: .Hug, gap: GAP }) { mut v =>
+                            button(mut v, "welcome-open", "folder-open", "Open repository", .Primary, .OpenRepo)
+                            button(mut v, "welcome-clone", "copy", "Clone repository", .Ghost, .ClonePrompt)
+                        }
+                        v.label_styled("Ctrl+O to open  ·  ? for shortcuts", text_style(mut v, color_muted()))
+                    }
+                }
+
+                draw_status_bar(app, mut v)
             }
         }
-
-        draw_status_bar(app, mut v)
     }
 }
 
