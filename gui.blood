@@ -1809,7 +1809,7 @@ const CTRL_H: f32 = 30.0
 const COMPACT_H: f32 = 26.0
 const ROW_H: f32 = 26.0
 const BADGE_H: f32 = 16.0
-const TOOLBAR_H: f32 = 40.0
+const TOOLBAR_H: f32 = 34.0
 const STATUS_H: f32 = 24.0
 const SIDEBAR_W: f32 = 288.0
 // The activity bar: a strip of tab icons, and the height of one tab.
@@ -2303,7 +2303,7 @@ fn draw_activity(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let strip = v.style(ui.Style {
         bg: .Some(color_canvas()),
         color: .Some(color_text()),
-        pad: pad_all(SPACE_1),
+        pad: pad_all(SPACE_2),
         ..ui.Style.plain()
     })
     v.col("activity", ui.Box { w: .Fixed { pt: ACTIVITY_W }, h: .Fill, gap: SPACE_1, style: strip }) { mut v =>
@@ -2882,15 +2882,25 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.key(.Char { ch: '/' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Help)
         v.key(.Escape, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .CloseDialog)
 
-        // The strip runs the whole height, so the working tree starts at the very top;
-        // the bar over it holds only the repository in the middle and the actions that
-        // open or close one, borderless, at the right.
+        // The strip and the panel run the window's whole height, so the working tree —
+        // files or changes — starts at the very top of the window. Only the code pane
+        // gets a bar, and that bar carries one thing: the repository, in the middle of
+        // the window, with the branch beside it and the actions at the right.
         v.row("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-            draw_activity(app, mut v)
-            v.col("shell-main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                v.stack("header", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, style: bar(mut v, color_surface()) }) { mut v =>
-                    // The repository, in the middle, in a quiet pill: the name and the
-                    // branch together, so the eye reads one thing and not a row of them.
+            // With nothing open the strip has nothing to switch between, so the welcome
+            // gets the window instead of a column of empty tabs.
+            if app.status.open {
+                draw_activity(app, mut v)
+            }
+            if app.sidebar_open {
+                draw_sidebar(app, mut v)
+            } else {
+                // Closed, the strip is canvas like the code pane beside it, so the two
+                // need a seam; open, the panel's own surface is the seam.
+                vrule(mut v, "panes-rule")
+            }
+            v.col("pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.stack("header", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, style: bar(mut v, color_canvas()) }) { mut v =>
                     v.row("header-pill-row", ui.Box { w: .Fill, h: .Fill, justify: ui.Justify.Center, align: ui.Align.Center }) { mut v =>
                         if app.status.open {
                             let pill = v.style(ui.Style {
@@ -2899,11 +2909,18 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
                                 pad: pad_xy(SPACE_2, 0.0),
                                 ..ui.Style.plain()
                             })
+                            // The name, then the branch it is on: the glyph belongs to
+                            // the branch, not to the repository.
                             v.row("header-pill", ui.Box { w: .Hug, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_1, align: ui.Align.Center, style: pill }) { mut v =>
-                                lucide_icon(mut v, "repo-ic", "git-branch", ICON_ROW, color_muted())
                                 v.label_styled(basename(app.status.repo_path), single_line_title_style(mut v, color_text()))
                                 v.label_styled("·", text_style(mut v, color_muted()))
+                                lucide_icon(mut v, "branch-ic", "git-branch", ICON_ROW, color_muted())
                                 button(mut v, "branch", "", branch_label(app.status.branch), .Ghost, .OpenBranches)
+                            }
+                            // Centred on the window rather than on the pane: the sidebar
+                            // comes off the right, so the pill does not drift with it.
+                            if app.sidebar_open {
+                                v.row("pill-shift", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Hug }) { _v => }
                             }
                         }
                     }
@@ -2923,16 +2940,7 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 }
 
                 if app.status.open {
-                    v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-                        if app.sidebar_open {
-                            draw_sidebar(app, mut v)
-                        } else {
-                            // Closed, the strip is canvas like the code panel beside it,
-                            // so the two need a seam; open, the panel's surface is it.
-                            vrule(mut v, "panes-rule")
-                        }
-                        draw_diff_panel(app, mut v)
-                    }
+                    draw_diff_panel(app, mut v)
                 } else if app.status.error.len() == 0 {
                     // Nothing open: one quiet block in the middle of the pane, not a
                     // paragraph stuck to the top-left corner.
@@ -2951,10 +2959,10 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
                         v.label_styled("Ctrl+O to open  ·  ? for shortcuts", text_style(mut v, color_muted()))
                     }
                 }
-
-                draw_status_bar(app, mut v)
             }
         }
+
+        draw_status_bar(app, mut v)
     }
 }
 
