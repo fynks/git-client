@@ -1166,12 +1166,14 @@ fn commit_label(app: GuiApp) -> str {
     "Commit"
 }
 
-/// Whether the Commit button may run. Staged work is what gives a commit something
-/// to say; a branch that owes its remote work of its own is work too.
+/// Whether the Commit button may run. A commit needs both halves: something staged
+/// to record and a message to record it with, which is what VS Code's own button
+/// waits for. A branch that owes its remote work of its own is work too, so Sync and
+/// Publish do not ask for a message.
 fn commit_ready(app: GuiApp) -> bool {
     let verb = commit_verb(app)
     if verb is .None { return false }
-    if verb is .Commit { return app.amend || app.status.staged_count > 0 }
+    if verb is .Commit { return (app.amend || app.status.staged_count > 0) && app.commit.trim().len() > 0 }
     true
 }
 
@@ -1180,7 +1182,17 @@ fn commit_primary(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.En
     let verb = commit_verb(app)
     let post = app.post_commit
     match verb {
-        .Commit => commit_and(mut app, mut cmds, post),
+        // Ctrl+Enter reaches this even when the button is greyed: say which half is
+        // missing rather than letting Git refuse the commit for us.
+        .Commit => {
+            if commit_ready(app) {
+                commit_and(mut app, mut cmds, post)
+            } else if app.commit.trim().len() == 0 {
+                gui_note(mut app, true, "Write a commit message first.")
+            } else {
+                gui_note(mut app, true, "Stage a change first: there is nothing to commit.")
+            }
+        },
         .Sync => remote_go(mut app, mut cmds, .Sync),
         .Publish => remote_go(mut app, mut cmds, .Publish),
         .None => {},
@@ -1583,6 +1595,8 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             // letting Git refuse the commit with a sentence about the index.
             if commit_ready(app) {
                 commit_and(mut app, mut cmds, post)
+            } else if app.commit.trim().len() == 0 {
+                gui_note(mut app, true, "Write a commit message first.")
             } else {
                 gui_note(mut app, true, "Stage a change first: there is nothing to commit.")
             }
@@ -2680,10 +2694,12 @@ fn draw_editor_header(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
         }
         spacer(mut v, "ed-head-gap")
         v.label_styled(save_state_label(ed.save_state), text_style(mut v, save_state_color(ed.save_state)))
+        // One name, two states: the glyph says whether it is on, so the row never
+        // reflows as it is toggled and the words never have to mean "off".
         if ed.autosave {
             action_btn(mut v, "ed-auto", "check", "Auto-save", .Ghost, .EditorToggleAutosave)
         } else {
-            action_btn(mut v, "ed-auto", "", "Auto-save off", .Ghost, .EditorToggleAutosave)
+            action_btn(mut v, "ed-auto", "x", "Auto-save", .Muted, .EditorToggleAutosave)
         }
         // Text, not glyphs: "reload", "find" and "diff" are not guessable from an icon,
         // and this row has the width for the words.
