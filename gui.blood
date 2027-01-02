@@ -854,9 +854,16 @@ fn same_status(a: RepoStatus, b: RepoStatus) -> bool {
 /// neither wants the lists replaced under it. Being a timer rather than a watcher, it
 /// also costs nothing while the window is closed.
 fn auto_poll(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if app.status.open && app.dialog is .None && app.busy.len() == 0 {
+    // A dirty buffer means someone is typing: `git status` on a large repository is
+    // hundreds of milliseconds of work, and a second of them is a hitch in the text.
+    // Saving refreshes the panel anyway, so nothing is missed.
+    let typing = editor_dirty(app.editor)
+    if app.status.open && app.dialog is .None && app.busy.len() == 0 && !typing {
         let next = status_of(mut app.state)
-        if !same_status(app.status, next) {
+        // One reading that could not be taken — a lock left by another Git process, say
+        // — is not worth replacing a good panel with: the next look will tell.
+        let usable = next.error.len() == 0 || app.status.error.len() > 0
+        if usable && !same_status(app.status, next) {
             app.status = next
             app.selected = clamp_selected(app.selected, app.status.files.len())
             if app.status.open {
