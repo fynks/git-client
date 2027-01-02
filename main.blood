@@ -25,19 +25,21 @@ fn healthcheck() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys
 }
 
 fn usage() -> str {
-    "Git Client $VERSION\n\nA local Git workbench.\n\nUsage:\n  git-client [PATH]\n  git-client --version\n  git-client --healthcheck\n  git-client --help\n\nThe desktop window opens the repository at PATH.\n"
+    "Git Client $VERSION\n\nA local Git workbench.\n\nUsage:\n  git-client [PATH]\n  git-client --version\n  git-client --healthcheck\n  git-client --bench-startup\n  git-client --help\n\nThe desktop window opens the repository at PATH.\n--bench-startup opens it, waits for the first painted frames, prints startup_ms=<n>\non stderr and exits, so two builds of one commit can be compared.\n"
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, GitWatchSys, std.os.ExitCleanup, ui.WindowHost } {
         let args = std.os.args()
         let i: u64 = 0
         let repo = ""
+        let bench = false
         while i < args.len() {
             let a = args[i].clone()
             if a == "--version" || a == "-v" { return write_out("$VERSION\n") }
             if a == "--help" || a == "-h" { return write_out(usage()) }
             if a == "--healthcheck" { return healthcheck() }
+            if a == "--bench-startup" { bench = true; i += 1; continue }
             if a.starts_with("-") {
                 std.sys.Stdio.eprintln("Unknown option: $a")
                 return 2
@@ -46,7 +48,11 @@ pub fn main() -> u8 {
             i += 1
         }
         if repo.len() > 0 { save_last_repository(repo) }
-        let code = start_gui()
+        // The clock starts before the window does, so the number covers everything a user
+        // waits for: the process, the fonts, the GPU and the first paint.
+        let started = if bench { std.sys.Clock.now() } else { 0u64 }
+        if bench { std.sys.Stdio.eprintln("bench start at=${started}") }
+        let code = start_gui(started)
         if code == 2 {
             std.sys.Stdio.eprintln("Could not open a window. Check that a display is available (DISPLAY or WAYLAND_DISPLAY).")
             return 1

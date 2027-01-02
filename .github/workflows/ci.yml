@@ -26,7 +26,16 @@ on:
       - '**.md'
       - 'LICENSE'
       - '.gitignore'
+  # `bench: true` adds two steps that are useless on every other run: the same commit is
+  # built a second time at `--opt=3` and both binaries are timed from process start to the
+  # first painted frame. They print notices instead of failing the run, so a noisy runner
+  # cannot make a pull request red.
   workflow_dispatch:
+    inputs:
+      bench:
+        description: 'Also build --opt=3 and compare it with --opt=z'
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
@@ -158,6 +167,10 @@ jobs:
         run: |
           set -o pipefail
           blood lint --dead --entry git_client.main 2>&1 | tee /tmp/lint.log
+          # The installers are shell, which `blood lint` never looks at.
+          for script in packaging/install-local.sh packaging/arch/*.sh; do
+            bash -n "$script"
+          done
 
       - name: Bandage
         env:
@@ -202,6 +215,12 @@ jobs:
           fi
           (cd bin && sha256sum git-client > SHA256SUMS)
           test ! -e bin/libwgpu_native.so
+          # The artifact carries the desktop entry, the icons and the user installer with
+          # the binary, so a downloaded build can be installed — and show its own icon in
+          # the taskbar — with one command. `install-local.sh` finds them at ../packaging.
+          mkdir -p bin/packaging
+          cp packaging/git-client.desktop packaging/install-local.sh bin/packaging/
+          cp -R packaging/icons bin/packaging/icons
 
       - name: Headless GUI smoke test
         run: |
@@ -219,9 +238,44 @@ jobs:
             exit 1
           fi
           echo "GUI smoke test passed (status $code)"
+          # `--bench-startup` is what the manual bench step times, so every run proves it
+          # exits and prints a number: a broken benchmark must not look like a slow build.
+          timeout --signal=TERM 30 xvfb-run -a env HOME=/tmp/gui-home XDG_CONFIG_HOME=/tmp/gui-home/.config ./bin/git-client --bench-startup > /tmp/bench.log 2>&1
+          if ! grep -q 'startup_ms=[0-9]' /tmp/bench.log; then
+            echo "::error title=bench log::$(tr '\n' '|' < /tmp/bench.log)"
+            exit 1
+          fi
+          echo "Startup to first painted frames: $(grep -o 'startup_ms=[0-9]*' /tmp/bench.log)"
+
+      # Manual only. `--bench-startup` prints the milliseconds from process start to the
+      # window's first painted frames on stderr, so this is a like-for-like comparison of
+      # the two builds: same commit, same runner, same Xvfb, same llvmpipe. The sizes are
+      # the other half of the answer, because `-O3` normally costs bytes.
+      - name: Compare -Oz with -O3
+        if: ${{ inputs.bench }}
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          blood build --release --opt=3 --lto=full --strip-blame -o bin/git-client-opt3 2>&1 | tail -3
+          size_z=$(stat -c%s bin/git-client)
+          size_3=$(stat -c%s bin/git-client-opt3)
+          echo "::notice title=Size::--opt=z ${size_z} bytes, --opt=3 ${size_3} bytes, $(( (size_3 - size_z) * 100 / size_z ))% larger"
+          mkdir -p /tmp/bench-home
+          for pair in "z:bin/git-client" "3:bin/git-client-opt3"; do
+            level=${pair%%:*}
+            binary=${pair#*:}
+            total=0
+            runs=5
+            for run in $(seq 1 $runs); do
+              ms=$(timeout --signal=TERM 30 xvfb-run -a env HOME=/tmp/bench-home XDG_CONFIG_HOME=/tmp/bench-home/.config "$binary" --bench-startup 2>&1 >/dev/null | grep -o 'startup_ms=[0-9]*' | cut -d= -f2 || true)
+              total=$(( total + ${ms:-0} ))
+            done
+            echo "::notice title=Startup --opt=$level::mean $(( total / runs )) ms to first painted frames over $runs runs"
+          done
 
       # Downloadable from the run's Artifacts section for local testing. Unpack it,
-      # check SHA256SUMS, and run ./git-client. wgpu-native is linked statically.
+      # check SHA256SUMS, and run ./git-client — or install it with
+      # ./packaging/install-local.sh ./git-client. wgpu-native is linked statically.
       - name: Upload the Linux build
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

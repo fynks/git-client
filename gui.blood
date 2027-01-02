@@ -11,8 +11,6 @@ pub enum GuiMsg {
     Push
     StageAll
     UnstageAll
-    Commit
-    ToggleAmend
     UndoCommitAsk
     UndoCommitYes
     SetDiffMode { side: bool }
@@ -20,6 +18,10 @@ pub enum GuiMsg {
     ToggleChanges
     OpenBranches
     ToggleFiles
+    /// Opens the Explorer's filter: every repository file whose path holds the query.
+    FilterOpen
+    FilterClose
+    FilterEdited { text: str }
     ShowTab { tab: SidebarTab }
     ToggleTreeDir { path: str }
     TreeFileOpen { path: str }
@@ -58,10 +60,13 @@ pub enum GuiMsg {
     FindClose
     FindQueryEdited { text: str }
     FindStep { forward: bool }
-    /// A wheel or touchpad scroll over the file's text: `dy` points down, `precise`
-    /// marks a trackpad's fine delta rather than a mouse notch, and `view_h` is the
-    /// editor's own height, which the scroll is clamped to.
-    EditorScroll { dy: f32, precise: bool, view_h: f32 }
+    /// A wheel or trackpad scroll over the file's text: `dy` points down, `precise`
+    /// marks a trackpad's fine delta rather than a mouse notch, `fast` marks Alt,
+    /// and `view_h` is the editor's own height, which the scroll is clamped to.
+    EditorScroll { dy: f32, precise: bool, fast: bool, view_h: f32 }
+    /// One frame of a glide: `ticket` names the glide it belongs to, so a tick that
+    /// a newer notch outran cannot move the view.
+    EditorScrollTick { ticket: u64 }
     /// The pointer went down in the text, so the pane holds the keyboard.
     EditorEngaged
     /// The pointer went down in the query field, so the pane does not.
@@ -71,7 +76,63 @@ pub enum GuiMsg {
     EditorSaveAndContinue
     EditorDiscardAndContinue
     EditorCancelPending
+    /// The one Commit button, which says what it will do and does it.
+    CommitPrimary
+    /// Commit and then follow it with what the caret was asked for, remembering
+    /// that choice so the button keeps saying it.
+    CommitAs { post: PostCommit }
+    /// Amend the last commit, from the caret's list.
+    CommitAmend
+    /// Stage everything, then commit it.
+    StageAllCommit
+    /// The caret beside Commit: open or shut the list of what else it can do.
+    ToggleCommitMenu
+    /// Throw away every change in the Changes list, after asking.
+    DiscardAllAsk
+    /// Collects the answer a detached remote verb left behind, and asks again while
+    /// there is none.
+    RemotePoll
+    /// The once-a-second look at the working tree, so a change made outside the app
+    /// shows up on its own. With a watcher open this is only the backstop.
+    AutoPoll
+    /// The watch's own look: drains the kernel queue and, once a burst of writes has
+    /// settled, asks Git what the tree looks like now.
+    WatchTick
     Quit
+}
+
+/// The verbs that talk to a remote, and therefore take long enough to need a frame
+/// that says so. The two `Latest` ones follow a commit that has already landed.
+@derive(Copy, Eq)
+pub enum RemoteTask {
+    Fetch
+    Pull
+    Push
+    Sync
+    Publish
+    CommitPush
+    CommitSync
+}
+
+/// What follows a commit, once it lands: nothing, a push, or a pull and then a
+/// push. The caret beside Commit picks it and the app remembers it, so the one
+/// button keeps saying what it will do.
+@derive(Copy, Eq)
+pub enum PostCommit {
+    Nothing
+    Push
+    Sync
+}
+
+/// What the one Commit button stands for right now. It walks the same ladder
+/// Source Control walks elsewhere: commit what is staged, else sync what the branch
+/// owes its remote, else publish a branch that has no remote yet.
+@derive(Copy, Eq)
+pub enum CommitVerb {
+    Commit
+    Sync
+    Publish
+    None
 }
 
 /// The sidebar's two views, one per activity-bar tab: the file tree, and Source
@@ -89,6 +150,7 @@ pub enum GuiDialog {
     Clone
     Branches
     ConfirmDiscard
+    ConfirmDiscardAll
     Help
     UndoCommit
     EditorUnsaved
@@ -104,6 +166,19 @@ pub enum EditorPending {
     OpenRepo { path: str }
     Clone
     Quit
+}
+
+/// A remote verb running in a process of its own: which verb, what it was handed, and
+/// the folder it will leave what it printed in. `task` is the whole intent, so a sync
+/// that has pulled knows it still owes a push.
+pub struct RemoteJob {
+    pub task: RemoteTask
+    pub verb: RemoteVerb
+    pub args: Vec<str>
+    pub dir: str
+    /// Answers that have come back empty: the verb is still running. It gives the busy
+    /// row its seconds, and the point at which watching stops.
+    pub ticks: u64
 }
 
 pub struct GuiApp {
@@ -165,6 +240,42 @@ pub struct GuiApp {
     /// Expanded directory paths.
     pub tree_open: Vec<str>
     pub tree_truncated: bool
+    /// Whether the Explorer's filter bar is showing, and what it holds. With an empty query
+    /// the tree is the tree; one character and it becomes the files that hold it.
+    pub filter_open: bool
+    pub filter_query: str
+    /// The code pane gliding to where a wheel notch sent it, or none at rest.
+    pub glide: Option<ScrollGlide>
+    /// The glide handed out last: a tick for an older one is dropped, so two
+    /// glides cannot write the same pane by turns.
+    pub glide_ticket: u64
+    /// What follows the next commit, picked in the commit button's caret.
+    pub post_commit: PostCommit
+    /// Whether the caret's list of commit variants is open.
+    pub commit_menu: bool
+    /// Whether the once-a-second working-tree look has been armed. It arms itself
+    /// again after every look, so nothing else has to remember it.
+    pub poll_armed: bool
+    /// The remote verb running on its own, if one is. The window draws while it runs;
+    /// its answer is collected a moment later.
+    pub remote: Option<RemoteJob>
+    /// Counts the verbs started this session, so each one gets a hand-off folder that
+    /// no earlier verb — and no verb of a session that crashed — can have used.
+    pub job_gen: u64
+    /// The selected file as it was when its diff was last read. A file that is already
+    /// dirty changes without `git status` moving, so the diff follows this, not the list.
+    pub diff_stamp: Option<FileStamp>
+    /// The watcher over the open repository, rebuilt when the repository changes.
+    pub watch: RepoWatch
+    /// Ticks left before a burst of file events counts as settled; zero means nothing is
+    /// pending and no Git will run because of the watcher.
+    pub watch_pending: u64
+    /// Beats since the last full reading of the tree, so the backstop keeps running even
+    /// when the watcher is quiet.
+    pub watch_quiet: u64
+    /// When a `--bench-startup` run began, in monotonic nanoseconds, or zero for a normal
+    /// start. The run prints the time to its first painted frames and exits.
+    pub bench_at: u64
 }
 
 pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -211,6 +322,20 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         tree_rows: [],
         tree_open: [],
         tree_truncated: false,
+        filter_open: false,
+        filter_query: "",
+        glide: .None,
+        glide_ticket: 0,
+        post_commit: .Nothing,
+        commit_menu: false,
+        poll_armed: false,
+        remote: .None,
+        job_gen: 0,
+        diff_stamp: .None,
+        watch: watch_none(),
+        watch_pending: 0,
+        watch_quiet: 0,
+        bench_at: 0u64,
     }
     if app.status.open { load_gui_diff_boot(app) } else { app }
 }
@@ -243,7 +368,13 @@ fn rebuild_tree(mut app: GuiApp) {
         app.tree_truncated = false
         return
     }
-    let view = build_tree(app.tree_files, app.tree_open, app.status.files, TREE_ROW_LIMIT)
+    // A query turns the tree into the files that hold it, flat: the answer to "where is
+    // this file" is not inside a folder that happens to be folded shut.
+    let view = if app.filter_open && app.filter_query.len() > 0 {
+        filter_tree(app.tree_files, app.filter_query, app.status.files, TREE_ROW_LIMIT)
+    } else {
+        build_tree(app.tree_files, app.tree_open, app.status.files, TREE_ROW_LIMIT)
+    }
     app.tree_rows = view.rows
     app.tree_truncated = view.truncated
 }
@@ -271,7 +402,19 @@ fn load_gui_diff(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     let loaded = load_selected_diff(app.status, app.selected)
     app.diff = loaded.diff
     app.diff_rows = loaded.rows
+    let stamp = selected_stamp(app)
+    app.diff_stamp = stamp
     if loaded.error.len() > 0 { gui_note(mut app, true, loaded.error) }
+}
+
+/// The selected file as the working tree has it right now. A file that is already
+/// dirty can change again without `git status` saying anything new, so the diff pane
+/// follows the file's own stamp rather than the status it was listed under.
+fn selected_stamp(app: GuiApp) -> Option<FileStamp> needs { std.sys.Fs } {
+    if !app.status.open || app.selected >= app.status.files.len() { return .None }
+    let path = std.path.join(app.status.repo_path, app.status.files[app.selected].path)
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(stamp_of(st))
 }
 
 fn reload_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -308,11 +451,13 @@ fn ask_editor_guard(mut app: GuiApp, pending: EditorPending) {
 /// this: `ui.SharedDocument` owns the text, so nothing else keeps a copy.
 fn close_editor(mut app: GuiApp) {
     app.editor = .None
+    app.glide = .None
     app.editor_mode = false
     reset_find(mut app)
 }
 
 fn close_repo_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    close_filter(mut app)
     app.status = close_repo(mut app.state)
     app.selected = 0
     app.diff = blank_diff()
@@ -324,6 +469,7 @@ fn close_repo_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Proc
 fn open_repo_now(mut app: GuiApp, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     match try open_repo(mut app.state, path) {
         .Ok(st) => {
+            close_filter(mut app)
             app.status = st
             app.dialog = .None
             app.selected = 0
@@ -509,7 +655,9 @@ fn reload_open_editor(mut app: GuiApp) needs { std.sys.Fs } {
         gui_note(mut app, true, "No file is open.")
         return
     }
-    // Re-reads the working-tree file into a new document; unsaved edits go away.
+    // Re-reads the working-tree file into a new document; unsaved edits go away. A
+    // glide started on the old document must not go on writing to the new one.
+    app.glide = .None
     open_editor_path(mut app, path)
 }
 
@@ -694,8 +842,18 @@ fn apply_editor_change(mut app: GuiApp, move change: ui.EditorChange, mut cmds: 
     }
 }
 
-/// Esc: the in-file search row, then a dialog.
+/// Esc: the in-file search row, the caret's list, then a dialog.
 fn dismiss_overlays(mut app: GuiApp) {
+    if app.commit_menu {
+        app.commit_menu = false
+        return
+    }
+    // The filter is the newest thing on screen, so Esc closes it first and the tree comes
+    // back whole; the in-file find is next, then the dialogs.
+    if app.filter_open {
+        close_filter(mut app)
+        return
+    }
     if app.find_open {
         app.find_open = false
         return
@@ -747,6 +905,112 @@ fn refresh_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process
     check_editor_external(mut app)
 }
 
+/// Whether a second reading of the repository would draw the same panel as the one
+/// on screen. The once-a-second look reloads the lists, the tree and the diff only
+/// when this says they differ, so a quiet tree costs one `git status` and no work.
+fn same_status(a: RepoStatus, b: RepoStatus) -> bool {
+    if a.open != b.open || a.git_available != b.git_available || a.error != b.error { return false }
+    if a.branch.head != b.branch.head || a.branch.upstream != b.branch.upstream { return false }
+    if a.branch.ahead != b.branch.ahead || a.branch.behind != b.branch.behind { return false }
+    if a.branch.unborn != b.branch.unborn || a.branch.detached != b.branch.detached { return false }
+    if a.staged_count != b.staged_count || a.unstaged_count != b.unstaged_count { return false }
+    if a.remotes.len() != b.remotes.len() { return false }
+    if a.pull.allowed != b.pull.allowed || a.push.allowed != b.push.allowed { return false }
+    if a.files.len() != b.files.len() { return false }
+    let i: u64 = 0
+    while i < a.files.len() {
+        if a.files[i].id != b.files[i].id { return false }
+        if a.files[i].kind != b.files[i].kind { return false }
+        // A file can change section, or be renamed, without its id or kind moving.
+        if a.files[i].section != b.files[i].section { return false }
+        if a.files[i].path != b.files[i].path { return false }
+        i += 1
+    }
+    true
+}
+
+/// The once-a-second look at the working tree. The cheap questions are asked every beat —
+/// is the open file still what it was, has the selected file moved under us — while `git
+/// status` runs when the tree says it changed. With a watcher open, which is the usual case
+/// on Linux, that happens half a second after a write; the beat then only stands backstop,
+/// so a missed event still becomes a refresh, and on a host with no watcher it is the only
+/// thing that notices a change at all.
+fn auto_poll(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // A dirty buffer means someone is typing: `git status` on a large repository is
+    // hundreds of milliseconds of work, and a second of them is a hitch in the text.
+    // Saving refreshes the panel anyway, so nothing is missed.
+    let live = app.status.open && app.dialog is .None && app.busy.len() == 0 && !editor_dirty(app.editor)
+    if live {
+        app.watch_quiet += 1u64
+        // Without a watcher this beat is the only thing that notices a change, so it reads
+        // the tree every time; with one, every eighth beat is enough for a backstop.
+        if !app.watch.live || app.watch_quiet >= WATCH_SAFETY_BEATS {
+            app.watch_quiet = 0u64
+            read_tree(mut app)
+        }
+        // The open file may have been written by something else since the last look,
+        // whatever `git status` says about the tree, and its own words about that are
+        // better than a silent reload.
+        check_editor_external(mut app)
+        // A second edit to a file that is already dirty leaves the status untouched, so
+        // the diff is reloaded from the file's own stamp.
+        if !app.editor_mode && selected_stamp(app) != app.diff_stamp {
+            load_gui_diff(mut app)
+        }
+    }
+    // With nothing open there is nothing to look at, so the next look is a slower beat:
+    // no Git runs either way, and the window is not woken every second for nothing.
+    let beat = if app.status.open { AUTO_POLL_MS } else { AUTO_POLL_IDLE_MS }
+    cmds.after(std.time.millis(beat), .AutoPoll)
+}
+
+/// Asks Git what the tree looks like now, and rebuilds the panel only when the answer
+/// changed. The beat and the watcher both refresh through here, so there is one place that
+/// knows what a fresh reading costs and when one is worth taking.
+fn read_tree(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let next = status_of(mut app.state)
+    // One reading that could not be taken — a lock left by another Git process, say — is
+    // not worth replacing a good panel with: the next look will tell.
+    let usable = next.error.len() == 0 || app.status.error.len() > 0
+    if usable && !same_status(app.status, next) {
+        app.status = next
+        app.selected = clamp_selected(app.selected, app.status.files.len())
+        if app.status.open {
+            load_tree(mut app)
+        }
+    }
+}
+
+/// One look at the kernel's queue. Nothing here runs Git: an event only starts a short
+/// settle window, and the refresh when it closes is the one the timer used to run every
+/// second. The watcher follows the open repository — opening, cloning or closing one
+/// rebuilds it — so nothing else has to remember to close or reopen a descriptor.
+fn watch_tick(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, GitWatchSys } {
+    let want = if app.status.open { app.status.repo_path.clone() } else { "" }
+    if want != app.watch.root {
+        watch_close(mut app.watch)
+        app.watch = watch_open(want)
+        app.watch_pending = 0u64
+        app.watch_quiet = 0u64
+    }
+    let live = app.status.open && app.dialog is .None && app.busy.len() == 0 && !editor_dirty(app.editor)
+    if live && app.watch.live {
+        // A burst restarts the window, so a checkout of ten thousand files costs one
+        // refresh after the last write rather than one for every write.
+        if watch_drain(app.watch) {
+            app.watch_pending = WATCH_SETTLE_TICKS
+        }
+        if app.watch_pending > 0u64 {
+            app.watch_pending -= 1u64
+            if app.watch_pending == 0u64 {
+                app.watch_quiet = 0u64
+                read_tree(mut app)
+            }
+        }
+    }
+    cmds.after(std.time.millis(WATCH_TICK_MS), .WatchTick)
+}
+
 /// Back to the patch view: the editor stays open and keeps its text. This is
 /// where the tree catches up with any auto-saves made while editing, so the
 /// patch and the sidebar are fresh when they come back on screen.
@@ -759,12 +1023,43 @@ fn leave_edit_mode(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
 /// Points the keyboard at the search field, so typing straight after `Ctrl+F`
 /// lands in the query and not in the open file.
 fn focus_editor(mut cmds: ui.Cmds<GuiMsg>) {
-    let key = ui.key("root").child("workbench").child("body").child("diff").child("editor-panel").child("ed-text")
+    let key = ui.key("root").child("workbench").child("shell").child("pane").child("diff").child("editor-panel").child("ed-text")
     cmds.focus(key)
 }
 
 fn focus_find(mut cmds: ui.Cmds<GuiMsg>) {
-    let key = ui.key("root").child("workbench").child("body").child("diff").child("editor-panel").child("find").child("find-query")
+    let key = ui.key("root").child("workbench").child("shell").child("pane").child("diff").child("editor-panel").child("find").child("find-query")
+    cmds.focus(key)
+}
+
+/// Opens the Explorer's filter and puts the caret in it: filtering the tree is a choice
+/// about the panel, so the panel comes with it — Explorer tab, sidebar open, files unfolded.
+fn open_filter(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) {
+    if !app.status.open {
+        gui_note(mut app, true, "Open a repository first: the filter searches its files.")
+        return
+    }
+    app.files_open = true
+    app.sidebar_open = true
+    app.sidebar_tab = .Explorer
+    app.filter_open = true
+    app.filter_query = ""
+    rebuild_tree(mut app)
+    focus_filter(mut cmds)
+}
+
+/// Closes the filter and folds the whole tree back the way it was.
+fn close_filter(mut app: GuiApp) {
+    if !app.filter_open && app.filter_query.len() == 0 { return }
+    app.filter_open = false
+    app.filter_query = ""
+    rebuild_tree(mut app)
+}
+
+/// Puts the caret in the filter's field, so a keystroke lands there without a click. The key
+/// is the node's own path: the shell, the panel, the explorer, the bar, the field.
+fn focus_filter(mut cmds: ui.Cmds<GuiMsg>) {
+    let key = ui.key("root").child("workbench").child("shell").child("panes").child("pane-body").child("explorer").child("filter").child("filter-query")
     cmds.focus(key)
 }
 
@@ -791,7 +1086,7 @@ fn refresh_find(mut app: GuiApp) {
 fn editor_input(ev: ui.InputEvent) -> ui.Reply<GuiMsg> {
     let h = ev.rect.h
     match ev.kind {
-        .Wheel { dy, precise, .. } => ui.Reply.Send(GuiMsg.EditorScroll { dy: dy, precise: precise, view_h: h }),
+        .Wheel { dy, precise, .. } => ui.Reply.Send(GuiMsg.EditorScroll { dy: dy, precise: precise, fast: ev.mods.opt, view_h: h }),
         _ => ui.Reply.Pass,
     }
 }
@@ -802,6 +1097,9 @@ fn editor_input(ev: ui.InputEvent) -> ui.Reply<GuiMsg> {
 fn jump_to_hit(mut app: GuiApp, index: u64, grab: bool, mut cmds: ui.Cmds<GuiMsg>) {
     if index >= app.find_hits.len() { return }
     app.find_index = index
+    // A jump is a scroll of its own: a glide still running would drag the view
+    // back off the hit it was sent to.
+    app.glide = .None
     let hit = app.find_hits[index]
     // `position` writes the pane's selection and scroll together, and the scroll is
     // what moves the view: a caret alone leaves the line where the view already was.
@@ -822,32 +1120,54 @@ fn jump_to_hit(mut app: GuiApp, index: u64, grab: bool, mut cmds: ui.Cmds<GuiMsg
     }
 }
 
-/// One wheel or touchpad step over the text. The editor takes its scroll from the
-/// pane, but only while it is not focused, so the focus is dropped first and the
-/// value is clamped to the document the way the editor would clamp it. A mouse
-/// notch arrives as a 120-point step in this toolkit; half of that is three lines,
-/// the usual desktop pace. Trackpad deltas are already point-precise and pass
-/// through unscaled.
-fn scroll_editor(mut app: GuiApp, dy: f32, precise: bool, view_h: f32, mut cmds: ui.Cmds<GuiMsg>) {
+/// Milliseconds from a fixed point, which is what a glide is timed in. The
+/// monotonic clock rather than the wall clock: a glide of 125 ms must not be
+/// stretched or cut short by the system setting its own time.
+fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.now().to_i64() / NS_PER_MS
+}
+
+/// One wheel or trackpad step over the text, which the view glides to rather than
+/// jumping to.
+///
+/// A mouse notch is animated over VS Code's 125 ms ease so the eye can follow it,
+/// and notches that land while it is running are taken on from where the view is
+/// drawn, so they add up instead of restarting. A trackpad's own point deltas are
+/// already smooth and are written straight through. The editor takes its scroll
+/// from the pane only while it is not focused, so the focus is dropped first.
+fn scroll_editor(mut app: GuiApp, dy: f32, precise: bool, fast: bool, view_h: f32, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Clock } {
     if !(std.f32.is_finite(dy)) || !(std.f32.is_finite(view_h)) { return }
-    let step = if precise { dy } else { dy * 0.5 }
+    let step = wheel_step(dy, precise, fast, EDITOR_LINE_H)
+    if step == 0.0 { return }
     match app.editor.take() {
         .Some(ed) => {
-            let lines = ed.doc.line_count()
-            let content = lines.to_f32() * EDITOR_LINE_H
-            let most = if content > view_h { content - view_h } else { 0.0 }
-            let from = match ed.doc.session(ed.pane) {
-                .Some(sess) => sess.scroll_y,
-                .None => 0.0,
+            let most = editor_most(ed.doc.line_count(), view_h)
+            let now = now_ms()
+            let gliding = app.glide
+            // Where the view is drawn right now: a glide already under way is
+            // somewhere between its ends, and a notch takes it on from there.
+            let from = match gliding {
+                .Some(glide) => glide_now(glide, now),
+                .None => match ed.doc.session(ed.pane) {
+                    .Some(session) => session.scroll_y,
+                    .None => 0.0,
+                },
             }
-            let top = from + step
-            if top < 0.0 { top = 0.0 }
-            if top > most { top = most }
-            let sel = match ed.doc.session(ed.pane) {
-                .Some(sess) => sess.selection,
-                .None => ui.doc.Selection { anchor: 0u64, caret: 0u64 },
+            let to = clamp_top(from + step, most)
+            if precise {
+                // A trackpad is fine-grained already: no animation, no ticket.
+                app.glide = .None
+                let _moved = set_editor_top(mut ed, to)
+            } else if glide_moves(from, to) {
+                app.glide_ticket += 1
+                let ticket = app.glide_ticket
+                let glide = glide_start(from, to, view_h, most, now, ticket)
+                app.glide = .Some(glide)
+                // The glide's own first frame lands with the notch, so the view answers
+                // the wheel at once and the ticks only carry it the rest of the way.
+                let _drawn = set_editor_top(mut ed, glide_now(glide, now))
+                cmds.after(std.time.millis(GLIDE_TICK_MS), .EditorScrollTick { ticket: ticket })
             }
-            let _moved = ed.doc.position(ed.pane, ed.doc.rev(), sel, top)
             app.editor = .Some(ed)
         },
         .None => {},
@@ -857,6 +1177,30 @@ fn scroll_editor(mut app: GuiApp, dy: f32, precise: bool, view_h: f32, mut cmds:
         app.editor_focused = false
         cmds.focus(ui.Id.none())
     }
+}
+
+/// One frame of a glide: writes the pane where the ease has got to and asks for the
+/// next frame until the glide sits on its destination. A tick for a glide that a
+/// newer notch replaced, or for a pane that has since been closed, stops here.
+fn scroll_tick(mut app: GuiApp, ticket: u64, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Clock } {
+    let .Some(glide) = app.glide else { return }
+    if glide.ticket != ticket { return }
+    let now = now_ms()
+    let top = glide_now(glide, now)
+    let landed = glide_arrived(glide, now)
+    let moved = match app.editor.take() {
+        .Some(ed) => {
+            let written = set_editor_top(mut ed, top)
+            app.editor = .Some(ed)
+            written
+        },
+        .None => false,
+    }
+    if landed || !moved {
+        app.glide = .None
+        return
+    }
+    cmds.after(std.time.millis(GLIDE_TICK_MS), .EditorScrollTick { ticket: ticket })
 }
 
 /// Next or previous hit, wrapping at either end.
@@ -942,9 +1286,351 @@ fn select_change_path(mut app: GuiApp, path: str, section: FileSection) needs { 
     load_gui_diff(mut app)
 }
 
-pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// What the one Commit button stands for right now: the same ladder Source Control
+/// walks, in this app's words. Commit what is staged; else sync what the branch owes
+/// its remote; else publish a branch that has no remote yet.
+fn commit_verb(app: GuiApp) -> CommitVerb {
+    if !app.status.open { return .None }
+    if app.amend || app.status.staged_count > 0 { return .Commit }
+    let branch = app.status.branch.clone()
+    if branch.upstream.len() > 0 && (branch.has_ahead || branch.has_behind) { return .Sync }
+    if branch.upstream.len() == 0 && !branch.unborn && branch.head.len() > 0 && app.status.remotes.len() > 0 { return .Publish }
+    .None
+}
+
+/// The glyph on the Commit button, which changes with the verb.
+fn commit_icon(app: GuiApp) -> str {
+    let verb = commit_verb(app)
+    if verb is .Commit && app.amend { return "pencil" }
+    match verb {
+        .Commit => "check",
+        .Sync => "refresh-cw",
+        .Publish => "upload",
+        .None => "check",
+    }
+}
+
+/// What the Commit button says it will do. The words are the promise: the caret
+/// beside it changes them, so the button never does something the label did not name.
+fn commit_label(app: GuiApp) -> str {
+    let verb = commit_verb(app)
+    if verb is .Commit {
+        if app.amend { return "Amend commit" }
+        if app.post_commit is .Push { return "Commit & push" }
+        if app.post_commit is .Sync { return "Commit & sync" }
+        return "Commit"
+    }
+    if verb is .Sync {
+        let branch = app.status.branch.clone()
+        let behind = if branch.has_behind { " ${branch.behind}↓" } else { "" }
+        let ahead = if branch.has_ahead { " ${branch.ahead}↑" } else { "" }
+        return "Sync$behind$ahead"
+    }
+    if verb is .Publish { return "Publish branch" }
+    "Commit"
+}
+
+/// Whether the Commit button may run. A commit needs both halves: something staged
+/// to record and a message to record it with, which is what VS Code's own button
+/// waits for. An amend is the exception on both counts — `git commit --amend` records
+/// what is already staged, and an empty box keeps the message the commit has. A
+/// branch that owes its remote work of its own is work too, so Sync and Publish ask
+/// for nothing.
+fn commit_ready(app: GuiApp) -> bool {
+    let verb = commit_verb(app)
+    if verb is .None { return false }
+    if verb is .Commit { return app.amend || (app.status.staged_count > 0 && app.commit.trim().len() > 0) }
+    true
+}
+
+/// The one Commit button, whatever it currently stands for.
+fn commit_primary(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let verb = commit_verb(app)
+    let post = app.post_commit
+    match verb {
+        // Ctrl+Enter reaches this even when the button is greyed: say which half is
+        // missing rather than letting Git refuse the commit for us.
+        .Commit => {
+            if commit_ready(app) {
+                commit_and(mut app, mut cmds, post)
+            } else if app.commit.trim().len() == 0 {
+                gui_note(mut app, true, "Write a commit message first.")
+            } else {
+                gui_note(mut app, true, "Stage a change first: there is nothing to commit.")
+            }
+        },
+        .Sync => remote_go(mut app, mut cmds, .Sync),
+        .Publish => remote_go(mut app, mut cmds, .Publish),
+        .None => {},
+    }
+}
+
+/// Commit, then what was asked to follow it. The choice is remembered, so the
+/// button goes on saying it: pick Commit & push once and it stays Commit & push.
+/// The commit itself is local and quick; the push that follows it is announced
+/// like every other remote verb, because it is the one that waits.
+fn commit_and(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, post: PostCommit) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    match try commit_message(app.status.repo_path, app.commit, app.amend) {
+        .Ok(_) => {
+            app.commit = ""
+            app.amend = false
+            app.post_commit = post
+            reload_gui(mut app)
+            match post {
+                .Nothing => gui_note(mut app, false, "Committed."),
+                .Push => remote_go(mut app, mut cmds, .CommitPush),
+                .Sync => remote_go(mut app, mut cmds, .CommitSync),
+            }
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+/// The words the busy row shows while a remote verb runs.
+fn remote_busy(task: RemoteTask) -> str {
+    match task {
+        .Fetch => "Fetching from the remote…",
+        .Pull => "Pulling from the remote…",
+        .Push => "Pushing to the remote…",
+        .Sync => "Syncing with the remote…",
+        .Publish => "Publishing the branch…",
+        .CommitPush => "Committed. Pushing to the remote…",
+        .CommitSync => "Committed. Syncing with the remote…",
+    }
+}
+
+/// Starts a remote verb. `git fetch`, `git pull` and `git push` wait on the network,
+/// so they run in a process of their own and the window keeps drawing while they do;
+/// `busy` says which one is running. The answer is collected by [[poll_remote]].
+fn remote_go(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !app.status.open { return }
+    // One at a time: a second press while one is running would queue another wait.
+    if app.busy.len() > 0 || app.remote is .Some(_) { return }
+    let verb: RemoteVerb = match task {
+        .Fetch => .Fetch,
+        .Pull => .Pull,
+        .Push => .Push,
+        .Publish => .Push,
+        .CommitPush => .Push,
+        .Sync => if app.status.branch.has_behind { .Pull } else { .Push },
+        .CommitSync => if app.status.branch.has_behind && app.status.pull.allowed { .Pull } else { .Push },
+    }
+    start_verb(mut app, mut cmds, task, verb)
+}
+
+/// The guards a verb needs before it may run, said the way the user would say them.
+/// Returns why it cannot run, or nothing when it can.
+fn verb_block(app: GuiApp, verb: RemoteVerb) -> Option<str> {
+    match verb {
+        .Fetch => if app.state.remotes.len() == 0 { .Some("No remote repository is configured.") } else { .None },
+        .Pull => {
+            if app.status.pull.allowed { return .None }
+            if app.status.pull.reason.len() > 0 { .Some(app.status.pull.reason.clone()) } else { .Some("There is nothing to pull.") }
+        },
+        .Push => {
+            if app.status.push.allowed { return .None }
+            if app.status.push.reason.len() > 0 { .Some(app.status.push.reason.clone()) } else { .Some("There is nothing to push.") }
+        },
+    }
+}
+
+/// Starts `verb` for `task` in a session of its own, and remembers what the answer owes.
+fn start_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb: RemoteVerb) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if verb_block(app, verb) is .Some(why) {
+        gui_note(mut app, true, why)
+        app.busy = ""
+        return
+    }
+    // One folder per verb, never a reused one. A verb that outlived the five-minute
+    // watch, or one whose files could not be removed, must never be able to leave an
+    // answer where the next verb will read it as its own.
+    app.job_gen += 1
+    let dir = std.path.join(job_dir(), "${std.time.wall_ns()}-${app.job_gen}")
+    // The folder is how the answer comes back: without it, or without a `setsid` to
+    // detach the verb, there is nothing to poll, so wait for it the old way. The
+    // feature degrades to a still window rather than to a broken button.
+    let made = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !made {
+        wait_verb(mut app, mut cmds, task, verb)
+        return
+    }
+    let args = remote_argv(app.state, app.status, verb)
+    let started = run_git_detached(app.state.toplevel, args, dir)
+    if !started.ok {
+        wait_verb(mut app, mut cmds, task, verb)
+        return
+    }
+    app.busy = remote_busy(task)
+    app.remote = .Some(RemoteJob { task: task, verb: verb, args: args, dir: dir, ticks: 0 })
+    cmds.after(std.time.millis(REMOTE_POLL_MS), .RemotePoll)
+}
+
+/// The verbs that could not be detached, run the blocking way and finished the same.
+fn wait_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb: RemoteVerb) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    app.busy = remote_busy(task)
+    let trouble: Option<str> = match verb {
+        .Fetch => match try fetch_remote(mut app.state, app.status) {
+            .Ok(_) => .None,
+            .Err(e) => .Some(e.message),
+        },
+        .Pull => match try pull_remote(mut app.state, app.status) {
+            .Ok(_) => .None,
+            .Err(e) => .Some(e.message),
+        },
+        .Push => match try push_branch(mut app.state, app.status) {
+            .Ok(_) => .None,
+            .Err(e) => .Some(e.message),
+        },
+    }
+    finish_step(mut app, mut cmds, task, verb, trouble)
+}
+
+/// Collects the answer a detached verb left behind, and asks again a moment later
+/// while there is none: a push that takes ten seconds costs a few dozen cheap reads of
+/// one small file.
+fn poll_remote(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    // A repository closed while its verb ran leaves nothing to finish. The folder is
+    // left where it is: the verb may still be writing into it, and the next one gets a
+    // folder of its own anyway.
+    if !app.status.open {
+        let _ = app.remote.take()
+        app.busy = ""
+        return
+    }
+    match app.remote.take() {
+        .None => {},
+        .Some(job) => match detached_result(job.dir) {
+            .None => {
+                job.ticks += 1
+                // The words carry the count, so a long push visibly keeps moving
+                // rather than sitting there looking like the old freeze.
+                let secs = (job.ticks * REMOTE_POLL_MS.to_u64()) / 1000u64
+                if secs > 0u64 { app.busy = "${remote_busy(job.task)} ${secs}s" }
+                if job.ticks > GIVE_UP_POLLS {
+                    // Five minutes with no answer: stop watching rather than counting
+                    // for ever. The folder is not cleared — the verb may still write
+                    // into it — and the job is dropped, so nothing reads it again.
+                    app.busy = ""
+                    gui_note(mut app, true, "Stopped waiting on the remote. The verb may still finish in the background.")
+                    return
+                }
+                app.remote = .Some(job)
+                cmds.after(std.time.millis(REMOTE_POLL_MS), .RemotePoll)
+            },
+            .Some(result) => {
+                let _ = clear_detached(job.dir)
+                let trouble: Option<str> = match try remote_finish(mut app.state, app.status, job.verb, job.args, result) {
+                    .Ok(_) => .None,
+                    .Err(e) => .Some(e.message),
+                }
+                finish_step(mut app, mut cmds, job.task, job.verb, trouble)
+            },
+        },
+    }
+}
+
+/// Says how a finished step ended, and starts the next one when the intent has more to
+/// do: a sync pulls first and pushes second, and each half is its own detached verb.
+fn finish_step(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, done: RemoteVerb, trouble: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    reload_gui(mut app)
+    match trouble {
+        .Some(message) => {
+            let words = if committed_first(task) { "Committed. ${message}" } else { message }
+            gui_note(mut app, true, words)
+            app.busy = ""
+        },
+        .None => {
+            match remote_next(app, task, done) {
+                .Some(verb) => start_verb(mut app, mut cmds, task, verb),
+                .None => {
+                    let (loud, words) = remote_note(task, done)
+                    if words.len() > 0 { gui_note(mut app, loud, words) }
+                    app.busy = ""
+                },
+            }
+        },
+    }
+}
+
+/// Whether this intent already put a commit in, so a failure afterwards still reads
+/// as "Committed. …" and the user knows the commit itself landed.
+fn committed_first(task: RemoteTask) -> bool {
+    match task {
+        .CommitPush => true,
+        .CommitSync => true,
+        _ => false,
+    }
+}
+
+/// The verb a multi-step intent still owes after `done`, or none when it is finished.
+/// The push half is asked for here rather than up front, because the pull may have
+/// been the last thing that was needed.
+fn remote_next(app: GuiApp, task: RemoteTask, done: RemoteVerb) -> Option<RemoteVerb> {
+    match task {
+        .Sync => match done {
+            .Pull => if app.status.push.allowed { .Some(.Push) } else { .None },
+            _ => .None,
+        },
+        .CommitSync => match done {
+            .Pull => if app.status.push.allowed { .Some(.Push) } else { .None },
+            _ => .None,
+        },
+        _ => .None,
+    }
+}
+
+/// What a finished intent says, and whether it is bad news.
+fn remote_note(task: RemoteTask, done: RemoteVerb) -> (bool, str) {
+    match task {
+        .Fetch => (false, "Fetched."),
+        .Pull => (false, "Pulled."),
+        .Push => (false, "Pushed."),
+        .Publish => (false, "Branch published."),
+        .Sync => match done {
+            .Push => (false, "Synced."),
+            _ => (false, "Pulled."),
+        },
+        .CommitPush => (false, "Committed and pushed."),
+        .CommitSync => match done {
+            .Push => (false, "Committed and pushed."),
+            _ => (false, "Committed."),
+        },
+    }
+}
+
+/// Throws away every change the Changes list shows, once the dialog has said yes.
+/// The list is copied first, because the reload that follows replaces it.
+fn discard_all_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let files: Vec<FileChange> = []
+    let i: u64 = 0
+    while i < app.status.files.len() {
+        files.push(app.status.files[i].clone())
+        i += 1
+    }
+    match try discard_all(app.status.repo_path, files) {
+        .Ok(_) => {
+            reload_gui(mut app)
+            gui_note(mut app, false, "Discarded every change.")
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc, GitWatchSys } {
     // Any new action clears the last notice, so a message never stays on screen.
     app.toast = ""
+    // The working-tree timer arms itself: the first message of any kind starts it, and
+    // every look arms the next one, so it can never be left stopped.
+    if !app.poll_armed {
+        app.poll_armed = true
+        cmds.after(std.time.millis(AUTO_POLL_MS), .AutoPoll)
+        cmds.after(std.time.millis(WATCH_TICK_MS), .WatchTick)
+    }
     match move msg {
         .EditorChanged { change } => apply_editor_change(mut app, move change, mut cmds),
         .EditorSave => save_open_editor(mut app),
@@ -977,8 +1663,8 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             focus_change_for(mut app, path)
         },
         .HunkApply { index } => apply_hunk(mut app, index),
-        // The tab already open closes the panel and leaves the strip: the code gets
-        // the width back without losing the way to reopen it.
+        // The tab already open closes the panel: the code gets the width back without
+        // losing the way to reopen it, since the tab itself stays in the header.
         .ShowTab { tab } => {
             if app.sidebar_open && app.sidebar_tab == tab {
                 app.sidebar_open = false
@@ -987,9 +1673,19 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
                 app.sidebar_tab = tab
             }
         },
+        .FilterOpen => open_filter(mut app, mut cmds),
+        .FilterClose => close_filter(mut app),
+        .FilterEdited { text } => {
+            app.filter_query = text
+            rebuild_tree(mut app)
+        },
         .ToggleSidebar => app.sidebar_open = !app.sidebar_open,
-        .EditorScroll { dy, precise, view_h } => scroll_editor(mut app, dy, precise, view_h, mut cmds),
-        .EditorEngaged => app.editor_focused = true,
+        .EditorScroll { dy, precise, fast, view_h } => scroll_editor(mut app, dy, precise, fast, view_h, mut cmds),
+        .EditorScrollTick { ticket } => scroll_tick(mut app, ticket, mut cmds),
+        .EditorEngaged => {
+            app.editor_focused = true
+            app.glide = .None
+        },
         .FindEngaged => app.editor_focused = false,
         .FindOpen => {
             // The bar lives inside the editor panel, so it only opens over one.
@@ -1012,7 +1708,6 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .FindStep { forward } => step_find(mut app, forward, mut cmds),
         .ToggleStaged => app.staged_open = !app.staged_open,
         .ToggleChanges => app.changes_open = !app.changes_open,
-        .ToggleAmend => app.amend = !app.amend,
         .Help => app.dialog = .Help,
         .OpenBranches => {
             app.dialog = .Branches
@@ -1123,22 +1818,55 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
                 .Err(e) => gui_note(mut app, true, e.message),
             }
         },
-        .Commit => {
-            match try commit_message(app.status.repo_path, app.commit, app.amend) {
+        .CommitPrimary => commit_primary(mut app, mut cmds),
+        .CommitAs { post } => {
+            app.commit_menu = false
+            // The list may be pressed with nothing staged; say so rather than
+            // letting Git refuse the commit with a sentence about the index.
+            if commit_ready(app) {
+                commit_and(mut app, mut cmds, post)
+            } else if app.commit.trim().len() == 0 {
+                gui_note(mut app, true, "Write a commit message first.")
+            } else {
+                gui_note(mut app, true, "Stage a change first: there is nothing to commit.")
+            }
+        },
+        .CommitAmend => {
+            app.commit_menu = false
+            app.amend = true
+            // `git commit --amend` needs the message it is to carry: with an empty
+            // box the amend stays armed and the button offers to run it, so nothing
+            // is committed by a press that had nothing to say.
+            if app.commit.trim().len() == 0 {
+                gui_note(mut app, true, "Write the message the amended commit should carry, then press Amend commit.")
+            } else {
+                let post = app.post_commit
+                commit_and(mut app, mut cmds, post)
+            }
+        },
+        .StageAllCommit => {
+            app.commit_menu = false
+            match try stage_all(app.status.repo_path) {
                 .Ok(_) => {
-                    app.commit = ""
-                    app.amend = false
                     reload_gui(mut app)
-                    gui_note(mut app, false, "Committed.")
+                    let post = app.post_commit
+                    commit_and(mut app, mut cmds, post)
                 },
                 .Err(e) => gui_note(mut app, true, e.message),
             }
         },
+        .ToggleCommitMenu => app.commit_menu = !app.commit_menu,
+        .DiscardAllAsk => app.dialog = .ConfirmDiscardAll,
         .DiscardAsk { index } => {
             app.discard_index = index
             app.dialog = .ConfirmDiscard
         },
         .ConfirmYes => {
+            if app.dialog is .ConfirmDiscardAll {
+                app.dialog = .None
+                discard_all_now(mut app)
+                return
+            }
             if app.discard_index < app.status.files.len() {
                 let file = app.status.files[app.discard_index].clone()
                 match try discard_file(app.status.repo_path, file) {
@@ -1162,24 +1890,12 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             }
         },
         .ConfirmNo => app.dialog = .None,
-        .Fetch => {
-            match try fetch_remote(mut app.state) {
-                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Fetched.") },
-                .Err(e) => gui_note(mut app, true, e.message),
-            }
-        },
-        .Pull => {
-            match try pull_remote(mut app.state, app.status) {
-                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Pulled.") },
-                .Err(e) => gui_note(mut app, true, e.message),
-            }
-        },
-        .Push => {
-            match try push_branch(mut app.state, app.status) {
-                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Pushed.") },
-                .Err(e) => gui_note(mut app, true, e.message),
-            }
-        },
+        .Fetch => remote_go(mut app, mut cmds, .Fetch),
+        .Pull => remote_go(mut app, mut cmds, .Pull),
+        .RemotePoll => poll_remote(mut app, mut cmds),
+        .AutoPoll => auto_poll(mut app, mut cmds),
+        .WatchTick => watch_tick(mut app, mut cmds),
+        .Push => remote_go(mut app, mut cmds, .Push),
         .BranchPick { index } => {
             if index < app.branches.len() {
                 match try switch_branch(app.status.repo_path, app.branches[index].name) {
@@ -1250,16 +1966,14 @@ const CTRL_H: f32 = 30.0
 const COMPACT_H: f32 = 26.0
 const ROW_H: f32 = 26.0
 const BADGE_H: f32 = 16.0
-const TOOLBAR_H: f32 = 40.0
+const TOOLBAR_H: f32 = 34.0
 const STATUS_H: f32 = 24.0
 const SIDEBAR_W: f32 = 288.0
 // The activity bar: a strip of tab icons, and the height of one tab.
-const ACTIVITY_W: f32 = 40.0
-const ACTIVITY_TAB: f32 = 38.0
 // Matches the find row lists before it scrolls.
 // Width of a find match's line-number column, so the snippets line up.
-// The commit message box: a summary and a couple of detail lines, then it scrolls.
-const COMMIT_H: f32 = 56.0
+// The commit message box: one line of text, with a quarter of a line above and below.
+const COMMIT_H: f32 = 30.0
 // Icon sizes by context: 14 in list rows, 16 in buttons, 18 for the app mark and empty states.
 const ICON_ROW: f32 = 14.0
 const ICON_BTN: f32 = 16.0
@@ -1313,6 +2027,11 @@ fn tint_style(mut v: ui.View<GuiMsg>, bg: ui.Color) -> ui.StyleId {
 }
 
 /// The welcome card: a generous inset so it reads as a page, not a panel.
+/// The welcome screen's title: the one place the app speaks at display size.
+fn hero_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(fg), font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), ..ui.Style.plain() })
+}
+
 fn welcome_style(mut v: ui.View<GuiMsg>) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), pad: pad_all(SPACE_6), ..ui.Style.plain() })
 }
@@ -1477,28 +2196,19 @@ fn icon_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, tone: Tone, 
     v.on_click(move msg)
 }
 
-/// An icon with a 9 pt label under it. The header's git verbs are not guessable from
-/// their glyphs, so the name is drawn as well as announced.
-fn nav_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, tone: Tone, move msg: GuiMsg) {
-    draw_nav(mut v, key, icon, name, tone)
+/// A square icon control for the Source Control verbs. The glyph alone is not a name,
+/// so the words are announced and shown on hover; the row itself stays quiet.
+fn tool_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, move msg: GuiMsg) {
+    draw_button(mut v, key, icon, "", .Ghost, .Control, .Hug, .Center)
+    v.describe_label(name)
     v.on_click(move msg)
 }
 
-/// The same button, unavailable: no click, and it says so.
-fn nav_off(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str) {
-    draw_nav(mut v, key, icon, name, .Disabled)
-    v.describe(ui.DISABLED, "")
-}
-
-fn draw_nav(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, tone: Tone) {
-    let ink = tone_ink(tone)
-    let st = button_style(mut v, tone, pad_xy(SPACE_1, 0.0))
-    let label = tiny_style(mut v, ink)
-    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
-        lucide_icon(mut v, "i-$key", icon, ICON_ROW, ink)
-        v.label_styled(name, label)
-    }
+/// The same square, unavailable: no click, and it says so.
+fn tool_off(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str) {
+    draw_button(mut v, key, icon, "", .Disabled, .Control, .Hug, .Center)
     v.describe_label(name)
+    v.describe(ui.DISABLED, "")
 }
 
 /// A full-width list row that acts like a button (folders, branches).
@@ -1539,7 +2249,7 @@ priv struct EmptyState {
 /// failed to load.
 fn empty_state(mut v: ui.View<GuiMsg>, key: str, state: EmptyState) {
     let st = v.style(ui.Style { ..ui.Style.plain() })
-    v.col(key, ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
+    v.col(key, ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
         lucide_icon(mut v, "$key-ic", state.icon, 28.0, color_muted())
         v.label_styled(state.title, title_style(mut v, color_text()))
         if state.hint.len() > 0 {
@@ -1703,13 +2413,28 @@ fn draw_tree_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
 /// The Files section: every file Git knows about, folded.
 fn draw_file_tree(app: GuiApp, mut v: ui.View<GuiMsg>) {
     v.row("files-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
-        let count = "${app.tree_files.len()}"
-        fold_head(mut v, "files", "Files", count, app.files_open, .ToggleFiles)
+        // Filtered, the count is what the query found, not what the repository holds.
+        let filtering = app.filter_open && app.filter_query.len() > 0
+        let count = if filtering { "${app.tree_rows.len()}" } else { "${app.tree_files.len()}" }
+        fold_head_face(mut v, "files", "Files", count, app.files_open)
+        v.on_click(.ToggleFiles)
+        // The shortcut has a button, like the finder's: the filter bar itself is the other way in.
+        if app.filter_open {
+            icon_btn(mut v, "files-filter", "search", "Close the filter", .Muted, .FilterClose)
+        } else {
+            icon_btn(mut v, "files-filter", "search", "Filter files (Ctrl+Shift+F)", .Ghost, .FilterOpen)
+        }
     }
     if !app.files_open { return }
     v.scroll("tree-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if app.tree_rows.len() == 0 {
-            empty_row(mut v, "tree-empty", "No files")
+            // Read here rather than captured: a closure keeps the values it is given, and
+            // the count above is a local of the caller.
+            if app.filter_open && app.filter_query.len() > 0 {
+                empty_row(mut v, "tree-empty", "No file holds that")
+            } else {
+                empty_row(mut v, "tree-empty", "No files")
+            }
         }
         for i in 0..app.tree_rows.len() {
             draw_tree_row(app, mut v, i)
@@ -1720,9 +2445,9 @@ fn draw_file_tree(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
-/// A section title that folds its list. Clicking the title toggles the list.
-/// The caller puts any section action after it, on the same row.
-fn fold_head(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: bool, move msg: GuiMsg) {
+/// The face of a section head: fold chevron, title, count. On its own it is not clickable, so
+/// a caller can put an action beside it on the same line before saying what a click means.
+fn fold_head_face(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: bool) {
     let chevron = if open { "chevron-down" } else { "chevron-right" }
     v.row("${key}-toggle", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
         lucide_icon(mut v, "${key}-chev", chevron, ICON_ROW, color_muted())
@@ -1732,22 +2457,22 @@ fn fold_head(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: boo
     // The count is in the pill; a screen reader hears the section, not a bare number.
     v.describe_label("$title, $count files")
     v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+}
+
+/// A section title that folds its list. Clicking the title toggles the list.
+fn fold_head(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: bool, move msg: GuiMsg) {
+    fold_head_face(mut v, key, title, count, open)
     v.on_click(move msg)
 }
 
-/// The left column: a filter, then every section in one scroll, then the commit box.
-/// The sections scroll together — one `Fill` inside the column — so a long tree or a
-/// long change list scrolls instead of pushing the commit box off the window.
-/// The left column: an activity bar, then the panel of the tab it selects.
+/// The panel of the tab the strip selected. The strip itself is drawn by the shell, so
+/// it can run the window's whole height; this is only the column beside it.
 fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    // Closed, the strip stays: it is the way back, and it is one icon wide.
-    let width = if app.sidebar_open { SIDEBAR_W } else { ACTIVITY_W }
-    v.row("panes", ui.Box { w: .Fixed { pt: width }, h: .Fill, gap: 0.0 }) { mut v =>
-        draw_activity(app, mut v)
-        // Closed, the strip is canvas like the code panel beside it, so the two need
-        // a seam; open, the panel's own surface is the seam.
-        if !app.sidebar_open { vrule(mut v, "panes-rule") }
-        if app.sidebar_open {
+    v.col("panes", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: 0.0 }) { mut v =>
+        // The two panes, chosen at the top of the column they switch, on the same line as
+        // the code pane's bar so the window keeps one band across its top edge.
+        draw_pane_tabs(app, mut v)
+        v.row("pane-body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
             match app.sidebar_tab {
                 .Explorer => draw_explorer(app, mut v),
                 .SourceControl => draw_source_control(app, mut v),
@@ -1756,67 +2481,106 @@ fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
-/// The two tabs, icon only. The strip is canvas and the panels are surface, so the
-/// bar reads as its own column without a border; the active tab is the only one
-/// with a background.
-fn draw_activity(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    let strip = v.style(ui.Style {
-        bg: .Some(color_canvas()),
-        color: .Some(color_text()),
-        pad: pad_all(SPACE_1),
-        ..ui.Style.plain()
-    })
-    v.col("activity", ui.Box { w: .Fixed { pt: ACTIVITY_W }, h: .Fill, gap: SPACE_1, style: strip }) { mut v =>
-        // The git tab carries the change count, so the strip says how much work is
-        // waiting without the panel being open.
-        let changes = app.status.staged_count + app.status.unstaged_count
-        tab_btn(mut v, "tab-explorer", "folder", "Explorer", app.sidebar_open && app.sidebar_tab is .Explorer, 0u64, .ShowTab { tab: .Explorer })
-        tab_btn(mut v, "tab-scm", "git-branch", "Source Control", app.sidebar_open && app.sidebar_tab is .SourceControl, changes, .ShowTab { tab: .SourceControl })
+/// The pane tab bar: Explorer and Source Control beside each other, above the lists they
+/// name. It is drawn at the top of the panel's column, and — when the panel is shut — at
+/// the top-left of the code pane's bar, on the same line, so the switch is always there.
+/// The tabs hug their words rather than splitting the column in half, so the change count
+/// fits beside the longer name.
+fn draw_pane_tabs(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    // Two equal halves over the panes, so the switch uses the whole column; hugging their
+    // labels in the code pane's bar, where the row is as wide as the window.
+    let width = if app.sidebar_open { ui.Sizing.Fill } else { ui.Sizing.Hug }
+    v.row("pane-tabs", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, gap: SPACE_1, pad: pad_xy(SPACE_2, 0.0), align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
+        pane_tab(mut v, "tab-explorer", "folder", "Explorer", app.sidebar_open && app.sidebar_tab is .Explorer, width, .ShowTab { tab: .Explorer })
+        pane_tab(mut v, "tab-scm", "git-branch", "Source Control", app.sidebar_open && app.sidebar_tab is .SourceControl, width, .ShowTab { tab: .SourceControl })
     }
 }
 
-/// One activity-bar tab.
-fn tab_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, active: bool, count: u64, move msg: GuiMsg) {
+/// One pane tab in the header. The two of them split the bar between them, so choosing a
+/// pane costs no column of its own: the window's left edge is the panel's own.
+/// One pane switch. `width` is what the two tabs share: `.Fill` over the panes, where they
+/// split the sidebar, and `.Hug` in the code pane's bar, where they share the line with the
+/// repository pill and the window's actions.
+fn pane_tab(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, active: bool, width: ui.Sizing, move msg: GuiMsg) {
     let bg = if active { color_elevated() } else { ui.Color.clear() }
     let ink = if active { color_text() } else { color_muted() }
-    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(color_hover()), radius: RADIUS, ..ui.Style.plain() })
-    v.col(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ACTIVITY_TAB }, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
-        lucide_icon(mut v, "${key}-ic", icon, ICON_MARK, ink)
-        // A count under the icon, the way an editor badges its source-control view.
-        if count > 0u64 { tab_count(mut v, "${key}-n", count, ink) }
+    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(color_hover()), radius: RADIUS, pad: pad_xy(SPACE_2, 0.0), ..ui.Style.plain() })
+    v.row(key, ui.Box { w: width, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: GAP_ICON, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
+        lucide_icon(mut v, "${key}-ic", icon, ICON_ROW, ink)
+        v.label_styled(label, text_style(mut v, ink))
     }
-    v.describe_label(name)
+    v.describe_label(label)
     v.describe(if active { ui.SELECTED } else { 0u8 }, "")
     v.on_click(move msg)
-}
-
-/// The smallest text in the app: a count on an activity tab, a label under a nav icon.
-fn tiny_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
-    v.style(ui.Style {
-        color: .Some(fg),
-        font: ui.Font.sized(9.0, ui.FACE_SEMIBOLD),
-        ..ui.Style.plain()
-    })
-}
-
-/// The smallest text in the app: a count on an activity tab.
-fn tab_count(mut v: ui.View<GuiMsg>, key: str, count: u64, fg: ui.Color) {
-    let st = tiny_style(mut v, fg)
-    v.row(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
-        v.label_styled("$count", st)
-    }
 }
 
 /// Explorer: the repository's file tree, and nothing else.
 fn draw_explorer(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let panel = fill(mut v, color_surface(), color_text())
     v.col("explorer", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, style: panel }) { mut v =>
+        if app.filter_open { draw_filter_bar(app, mut v) }
         draw_file_tree(app, mut v)
     }
 }
 
-/// Source Control: the commit box, then the change lists. The lists scroll together
-/// under it, so a long change list scrolls instead of pushing the box away.
+/// The Explorer's filter: one field, the count it found, and the way out. Typing narrows the
+/// list to the repository files whose path holds the words; Esc or the cross puts the tree
+/// back exactly as it was, with the folders that were open still open.
+fn draw_filter_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let st = field_style(mut v)
+    v.row("filter", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+        lucide_icon(mut v, "filter-ic", "search", ICON_ROW, color_muted())
+        v.field("filter-query", "Filter files", app.filter_query, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, style: st }, { move text => GuiMsg.FilterEdited { text: text } })
+        v.describe_label("Filter the repository's files by name, Esc closes it")
+        icon_btn(mut v, "filter-close", "x", "Close the filter", .Ghost, .FilterClose)
+    }
+}
+
+/// The caret beside Commit: one square control at the primary button's height, so
+/// the pair reads as one split button. Its glyph turns while the list is open.
+fn caret_btn(mut v: ui.View<GuiMsg>, key: str, name: str, open: bool, move msg: GuiMsg) {
+    draw_button(mut v, key, if open { "chevron-up" } else { "chevron-down" }, "", .Secondary, .Control, .Hug, .Center)
+    v.describe_label(name)
+    v.on_click(move msg)
+}
+
+/// One row of the caret's list: a glyph, the words, and a tick when it is the
+/// variant the button already promises. It acts on the press, as a commit variant
+/// should, and the tick then moves to it.
+fn commit_menu_row(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, chosen: bool, tone: Tone, move msg: GuiMsg) {
+    let mark = if chosen { "check" } else { icon.clone() }
+    draw_button(mut v, key, mark, label, tone, .Control, .Fill, .Start)
+    v.describe_label(label)
+    v.on_click(move msg)
+}
+
+/// The Commit button's caret, drawn in place under it: every way to commit, then
+/// the two housekeeping actions the flow needs. In place rather than floating, so
+/// it cannot cover the change lists it belongs to, and one that is already open is
+/// shut by the same caret or by Esc.
+fn draw_commit_menu(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let menu = v.style(ui.Style {
+        bg: .Some(color_elevated()),
+        radius: RADIUS,
+        pad: pad_all(SPACE_1),
+        ..ui.Style.plain()
+    })
+    v.col("commit-menu", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1, style: menu }) { mut v =>
+        commit_menu_row(mut v, "cm-now", "check", "Commit", app.post_commit is .Nothing, .Ghost, .CommitAs { post: .Nothing })
+        commit_menu_row(mut v, "cm-push", "arrow-up", "Commit & push", app.post_commit is .Push, .Ghost, .CommitAs { post: .Push })
+        commit_menu_row(mut v, "cm-sync", "refresh-cw", "Commit & sync", app.post_commit is .Sync, .Ghost, .CommitAs { post: .Sync })
+        commit_menu_row(mut v, "cm-amend", "pencil", "Amend the last commit", app.amend, .Ghost, .CommitAmend)
+        commit_menu_row(mut v, "cm-stage", "plus", "Stage all & commit", false, .Ghost, .StageAllCommit)
+        if app.status.unstaged_count > 0 {
+            commit_menu_row(mut v, "cm-discard", "trash-2", "Discard all unstaged changes", false, .Danger, .DiscardAllAsk)
+        }
+        commit_menu_row(mut v, "cm-undo", "rotate-ccw", "Undo the last commit", false, .Ghost, .UndoCommitAsk)
+    }
+}
+
+/// Source Control: the commit box, one button for the whole commit flow, then the
+/// change lists. The lists scroll together under it, so a long change list scrolls
+/// instead of pushing the box away.
 fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let panel = fill(mut v, color_surface(), color_text())
     let staged_n: u64 = 0
@@ -1827,28 +2591,60 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
     let message_style = field_style(mut v)
     v.col("scm", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, style: panel }) { mut v =>
-        // The message and the buttons first, then the lists: committing is what the
-        // tab is for, and VS Code puts the box there too.
+        // The message and the buttons, then the lists: committing is what the tab is
+        // for, and VS Code puts the box there too.
         v.field("commit", "Message (Ctrl+Enter to commit)", app.commit, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: COMMIT_H }, style: message_style }, { move text => GuiMsg.CommitEdited { text: text } })
         v.describe_label("Commit message, Ctrl+Enter to commit")
-        v.row("commit-row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
-            let label = if app.amend { "Amend commit" } else { "Commit" }
-            // Commit needs staged changes, or an amend to rewrite.
-            if app.amend || app.status.staged_count > 0 {
-                button_wide(mut v, "commit-btn", "check", label, .Primary, .Commit)
+        // The verbs sit between the message and the button that commits it: what the
+        // repository knows, then what that press will do with it. Refresh keeps a button
+        // of its own — it is what a user reaches for when the panel looks wrong, so it
+        // cannot be behind a menu. One verb at a time: while a remote one runs, the row
+        // is greyed rather than queueing a second wait behind the first.
+        let locked = app.busy.len() > 0
+        v.row("scm-tools", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1, align: ui.Align.Center }) { mut v =>
+            if locked {
+                tool_off(mut v, "refresh", "refresh-cw", "Refresh")
             } else {
-                disabled_btn(mut v, "commit-btn", "check", label, .Fill)
+                tool_btn(mut v, "refresh", "refresh-cw", "Refresh", .Refresh)
             }
-            if app.amend {
-                button(mut v, "amend", "pencil", "Amend", .Warn, .ToggleAmend)
+            if app.status.remotes.len() > 0 && !locked {
+                tool_btn(mut v, "fetch", "download", "Fetch", .Fetch)
             } else {
-                button(mut v, "amend", "pencil", "Amend", .Secondary, .ToggleAmend)
+                tool_off(mut v, "fetch", "download", "Fetch")
+            }
+            if app.status.push.allowed && !locked {
+                tool_btn(mut v, "push", "arrow-up", "Push", .Push)
+            } else {
+                tool_off(mut v, "push", "arrow-up", "Push")
+            }
+            spacer(mut v, "scm-tools-gap")
+            // Pull is the one that changes the working tree, so it keeps a rule of its
+            // own: the three reads on the left, the merge on the right.
+            divider(mut v, "scm-tools-sep")
+            if app.status.pull.allowed && !locked {
+                tool_btn(mut v, "pull", "arrow-down", "Pull", .Pull)
+            } else {
+                tool_off(mut v, "pull", "arrow-down", "Pull")
             }
         }
+        // One button for the commit flow, and a caret for the ways it can go. The
+        // label names what it will do this press — Commit, Commit & push, Sync or
+        // Publish branch — so the panel never needs a second row of verbs.
+        v.row("commit-row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
+            let icon = commit_icon(app)
+            let label = commit_label(app)
+            if commit_ready(app) && app.busy.len() == 0 {
+                button_wide(mut v, "commit-btn", icon, label, .Primary, .CommitPrimary)
+            } else {
+                disabled_btn(mut v, "commit-btn", icon, label, .Fill)
+            }
+            caret_btn(mut v, "commit-more", if app.commit_menu { "Hide the commit choices" } else { "More commit choices" }, app.commit_menu, .ToggleCommitMenu)
+        }
+        if app.commit_menu { draw_commit_menu(app, mut v) }
         v.scroll("scm-sections", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.row("staged-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
                 fold_head(mut v, "staged", "Staged", "${app.status.staged_count}", app.staged_open, .ToggleStaged)
-                if app.status.staged_count > 0 { action_btn(mut v, "unstage-all", "minus", "Unstage all", .Ghost, .UnstageAll) }
+                if app.status.staged_count > 0 { icon_btn(mut v, "unstage-all", "minus", "Unstage all", .Ghost, .UnstageAll) }
             }
             if app.staged_open {
                 if staged_n == 0 { empty_row(mut v, "staged-empty", "Nothing staged") }
@@ -1858,7 +2654,10 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
             }
             v.row("changes-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
                 fold_head(mut v, "changes", "Changes", "${app.status.unstaged_count}", app.changes_open, .ToggleChanges)
-                if app.status.unstaged_count > 0 { action_btn(mut v, "stage-all", "plus", "Stage all", .Ghost, .StageAll) }
+                if app.status.unstaged_count > 0 {
+                    icon_btn(mut v, "discard-all", "trash-2", "Discard all unstaged changes", .Danger, .DiscardAllAsk)
+                    icon_btn(mut v, "stage-all", "plus", "Stage all", .Ghost, .StageAll)
+                }
             }
             if app.changes_open {
                 if changes_n == 0 { empty_row(mut v, "changes-empty", "No changes") }
@@ -1901,6 +2700,32 @@ fn inline_text(row: DiffRow) -> str {
 /// Rows drawn in the diff pane. This matches the diff loader's line cap, so a
 /// loaded diff is never cut short here; anything beyond it is reported, not hidden.
 pub const DIFF_ROW_LIMIT: u64 = 2000
+
+/// How often the working tree is looked at on its own, in milliseconds: a change made
+/// outside the app shows up within a second of being made.
+const AUTO_POLL_MS: i64 = 1000
+/// The same look with no repository open: no Git, just a slower wake-up.
+const AUTO_POLL_IDLE_MS: i64 = 2000
+/// How often an open watcher's kernel queue is drained. A read of a queue that is almost
+/// always empty is a syscall, not a Git command, so it can be this cheap.
+const WATCH_TICK_MS: i64 = 250
+/// How many of those ticks a burst of writes must be quiet for before Git is asked. An
+/// editor writes a file in pieces and a checkout writes thousands at once; one refresh
+/// after the noise stops is worth a hundred during it.
+const WATCH_SETTLE_TICKS: u64 = 2
+/// The backstop, in timer beats: with a watcher open the poll re-reads the tree every
+/// eighth beat anyway, so a missed event or a tree too large to watch still refreshes.
+const WATCH_SAFETY_BEATS: u64 = 8
+/// How long the words of a remote verb are left on screen before the call that waits
+/// on the network runs, so the window says "Pushing…" instead of appearing hung.
+/// How often a detached remote verb is asked whether it has finished. A read of one
+/// small file, so it can be short; it is not a Git command.
+const REMOTE_POLL_MS: i64 = 120
+
+/// How many empty answers to watch before giving up on a remote verb: five minutes at
+/// the poll above. A push that a hook or a proxy has wedged should stop counting
+/// rather than keep the busy row up for the rest of the session.
+const GIVE_UP_POLLS: u64 = 2500
 
 /// Whether the hunk buttons can act on this diff.
 ///
@@ -2120,10 +2945,12 @@ fn draw_editor_header(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
         }
         spacer(mut v, "ed-head-gap")
         v.label_styled(save_state_label(ed.save_state), text_style(mut v, save_state_color(ed.save_state)))
+        // One name, two states: the glyph says whether it is on, so the row never
+        // reflows as it is toggled and the words never have to mean "off".
         if ed.autosave {
             action_btn(mut v, "ed-auto", "check", "Auto-save", .Ghost, .EditorToggleAutosave)
         } else {
-            action_btn(mut v, "ed-auto", "", "Auto-save off", .Ghost, .EditorToggleAutosave)
+            action_btn(mut v, "ed-auto", "", "Auto-save", .Muted, .EditorToggleAutosave)
         }
         // Text, not glyphs: "reload", "find" and "diff" are not guessable from an icon,
         // and this row has the width for the words.
@@ -2135,9 +2962,9 @@ fn draw_editor_header(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
         }
         action_btn(mut v, "ed-diff", "columns-2", "Diff", .Ghost, .EditorModeDiff)
         if ed.dirty {
-            action_btn(mut v, "ed-save", "arrow-down-to-line", "Save", .Primary, .EditorSave)
+            action_btn(mut v, "ed-save", "save", "Save", .Primary, .EditorSave)
         } else {
-            draw_button(mut v, "ed-save", "arrow-down-to-line", "Save", .Disabled, .Compact, .Hug, .Center)
+            draw_button(mut v, "ed-save", "save", "Save", .Disabled, .Compact, .Hug, .Center)
         }
         icon_btn(mut v, "ed-close", "x", "Close ${basename(ed.path)}", .Ghost, .EditorClose)
     }
@@ -2192,7 +3019,7 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
                     notice(mut v, "ed-conflict", ed.error, color_warn(), color_warn_tint())
                     v.row("ed-conflict-actions", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
                         action_btn(mut v, "ed-conflict-reload", "refresh-cw", "Reload from disk", .Secondary, .EditorReload)
-                        action_btn(mut v, "ed-conflict-write", "arrow-up-from-line", "Overwrite", .Warn, .EditorOverwrite)
+                        action_btn(mut v, "ed-conflict-write", "save", "Overwrite", .Warn, .EditorOverwrite)
                         action_btn(mut v, "ed-conflict-cancel", "", "Cancel", .Ghost, .EditorCancelConflict)
                     }
                 } else if ed.error.len() > 0 {
@@ -2221,7 +3048,19 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
 /// taking its space: a dialog is a `Fill` child, and two `Fill` siblings in a
 /// column split the free height, which used to squeeze the sidebar and push the
 /// status bar up the window.
-pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
+/// A `--bench-startup` run's whole exit path. A window nobody touches is never sent a message,
+/// so the timer that would normally do the timing never starts; the first frame does not wait
+/// for a message, which makes it the one reliable moment to measure. It prints the wait and
+/// leaves, and a normal start never reaches it.
+fn bench_report(app: GuiApp) needs { std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    if app.bench_at == 0u64 { return }
+    let took = (std.sys.Clock.now() - app.bench_at) / 1000000u64
+    std.sys.Stdio.eprintln("startup_ms=${took}")
+    std.os.exit(0)
+}
+
+pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) needs { std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    bench_report(app)
     let root = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), ..ui.Style.plain() })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
         draw_workbench(app, mut v)
@@ -2235,9 +3074,12 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
     v.col("workbench", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         // On Linux, Blood maps Ctrl to `cmd` and the Super key to `ctrl`.
         v.key(.Char { ch: 'r' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Refresh)
-        v.key(.Enter, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Commit)
+        v.key(.Enter, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .CommitPrimary)
         v.key(.Char { ch: 's' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorSave)
         v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .FindOpen)
+        // Shift is the difference between the file you are reading and the tree that holds
+        // it: Ctrl+F finds inside a file, Ctrl+Shift+F finds the file.
+        v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: true, opt: false, ctrl: false }, .FilterOpen)
         v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .OpenRepo)
         v.key(.Char { ch: 'w' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorClose)
         v.key(.Char { ch: 'b' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .ToggleSidebar)
@@ -2248,71 +3090,91 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.key(.Char { ch: '/' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Help)
         v.key(.Escape, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .CloseDialog)
 
-        // One bar: where you are, the repository's git verbs as icons, then the
-        // actions that open or close a repository. A second bar of verbs cost 40 pt
-        // of height across the whole window for four words.
-        v.row("header", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, gap: SPACE_2, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
-            lucide_icon(mut v, "app-ic", "git-commit-horizontal", ICON_MARK, color_accent())
+        // The panel and the code pane run the window's whole height, so the working tree —
+        // files or changes — starts at the very top of the window and at its left edge.
+        // Choosing between the two panes happens in the code pane's bar, which the two
+        // tabs share; there is no strip taking a column for two glyphs.
+        v.row("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            // The panel only belongs to a repository. With none open the welcome gets the
+            // whole window instead of a column of empty lists.
             if app.status.open {
-                v.label_styled(basename(app.status.repo_path), title_style(mut v, color_text()))
-                button(mut v, "branch", "git-branch", branch_label(app.status.branch), .Ghost, .OpenBranches)
-                if app.status.branch.has_ahead { v.label_styled("${app.status.branch.ahead} ahead", text_style(mut v, color_muted())) }
-                if app.status.branch.has_behind { v.label_styled("${app.status.branch.behind} behind", text_style(mut v, color_muted())) }
-            } else {
-                v.label_styled("Git Client", title_style(mut v, color_text()))
+                if app.sidebar_open {
+                    draw_sidebar(app, mut v)
+                } else {
+                    // Closed, the strip is canvas like the code pane beside it, so the two
+                    // need a seam; open, the panel's own surface is the seam.
+                    vrule(mut v, "panes-rule")
+                }
             }
-            spacer(mut v, "header-gap")
-            if app.status.open {
-                nav_btn(mut v, "refresh", "refresh-cw", "Refresh", .Ghost, .Refresh)
-                divider(mut v, "sep-actions")
-                if app.status.remotes.len() > 0 {
-                    nav_btn(mut v, "fetch", "download", "Fetch", .Ghost, .Fetch)
-                } else {
-                    nav_off(mut v, "fetch", "download", "Fetch")
+            v.col("pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.stack("header", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, style: bar(mut v, color_surface()) }) { mut v =>
+                    // The repository, in the middle of the window: name, dot, branch glyph,
+                    // branch. The panes are chosen at the top of their own column now, so
+                    // this bar holds what is open and where, not what it is showing.
+                    v.row("header-pill-row", ui.Box { w: .Fill, h: .Fill, justify: ui.Justify.Center, align: ui.Align.Center }) { mut v =>
+                        if app.status.open {
+                            let pill = v.style(ui.Style {
+                                bg: .Some(color_elevated()),
+                                radius: RADIUS,
+                                pad: pad_xy(SPACE_2, 0.0),
+                                ..ui.Style.plain()
+                            })
+                            // The name, then the branch it is on: the glyph belongs to the
+                            // branch, not to the repository.
+                            v.row("header-pill", ui.Box { w: .Hug, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_1, align: ui.Align.Center, style: pill }) { mut v =>
+                                v.label_styled(basename(app.status.repo_path), single_line_title_style(mut v, color_text()))
+                                v.label_styled("·", text_style(mut v, color_muted()))
+                                lucide_icon(mut v, "branch-ic", "git-branch", ICON_ROW, color_muted())
+                                button(mut v, "branch", "", branch_label(app.status.branch), .Ghost, .OpenBranches)
+                            }
+                            // Centred on the window rather than on the pane: the panel comes
+                            // off the left, so the pill does not drift with it.
+                            if app.sidebar_open {
+                                v.row("pill-shift", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Hug }) { _v => }
+                            }
+                        }
+                    }
+                    // With the panel closed its tab bar comes with the bar: the switch
+                    // stays at the top-left of the window either way, on the same line,
+                    // so nothing moves when the panel opens or shuts.
+                    if app.status.open && !app.sidebar_open { draw_pane_tabs(app, mut v) }
+                    // Drawn last, so the buttons sit above the pill's row.
+                    v.row("header-actions", ui.Box { w: .Fill, h: .Fill, gap: SPACE_1, justify: ui.Justify.End, align: ui.Align.Center }) { mut v =>
+                        button(mut v, "open", "folder-open", "Open", .Ghost, .OpenRepo)
+                        button(mut v, "clone", "git-fork", "Clone", .Ghost, .ClonePrompt)
+                        if app.status.open { button(mut v, "close-repo", "x", "Close", .Ghost, .CloseRepo) }
+                    }
                 }
-                if app.status.pull.allowed {
-                    nav_btn(mut v, "pull", "arrow-down", "Pull", .Ghost, .Pull)
-                } else {
-                    nav_off(mut v, "pull", "arrow-down", "Pull")
-                }
-                if app.status.push.allowed {
-                    nav_btn(mut v, "push", "arrow-up", "Push", .Ghost, .Push)
-                } else {
-                    nav_off(mut v, "push", "arrow-up", "Push")
-                }
-                nav_btn(mut v, "undo-commit", "rotate-ccw", "Undo", .Ghost, .UndoCommitAsk)
-                divider(mut v, "sep-repo")
-            }
-            button(mut v, "open", "folder-open", "Open", .Secondary, .OpenRepo)
-            button(mut v, "clone", "copy", "Clone", .Secondary, .ClonePrompt)
-            if app.status.open { button(mut v, "close-repo", "x", "Close", .Ghost, .CloseRepo) }
-        }
 
-        if app.status.error.len() > 0 {
-            notice(mut v, "error", app.status.error, color_bad(), color_del_tint())
-        }
-        if app.busy.len() > 0 {
-            notice(mut v, "busy", app.busy, color_warn(), color_warn_tint())
-        }
+                if app.status.error.len() > 0 {
+                    notice(mut v, "error", app.status.error, color_bad(), color_del_tint())
+                }
+                if app.busy.len() > 0 {
+                    notice(mut v, "busy", app.busy, color_warn(), color_warn_tint())
+                }
 
-        if app.status.open {
-            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-                draw_sidebar(app, mut v)
-                draw_diff_panel(app, mut v)
-            }
-        } else if app.status.error.len() == 0 {
-            v.col("welcome", ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, style: welcome_style(mut v) }) { mut v =>
-                v.label_styled("Open a repository to start.", title_style(mut v, color_text()))
-                if !app.status.git_available {
-                    v.label_styled("Git is not installed. Install it, then restart this app.", text_style(mut v, color_bad()))
-                } else {
-                    v.label_styled("Review changes, commit, and sync with your remote.", text_style(mut v, color_muted()))
+                if app.status.open {
+                    draw_diff_panel(app, mut v)
+                } else if app.status.error.len() == 0 {
+                    // Nothing open: one quiet block in the middle of the pane, not a
+                    // paragraph stuck to the top-left corner.
+                    v.col("welcome", ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, justify: ui.Justify.Center, align: ui.Align.Center, style: welcome_style(mut v) }) { mut v =>
+                        lucide_icon(mut v, "welcome-ic", "git-commit-horizontal", ICON_MARK, color_muted())
+                        v.label_styled("Git Client", hero_style(mut v, color_text()))
+                        if !app.status.git_available {
+                            v.label_styled("Git is not installed. Install it, then restart this app.", text_style(mut v, color_bad()))
+                        } else {
+                            v.label_styled("Open a repository, or clone one, to review changes and sync.", text_style(mut v, color_muted()))
+                        }
+                        // Hung by its own width, so the column's centring applies to it:
+                        // a filling row would start at the pane's left padding instead.
+                        v.row("welcome-actions", ui.Box { w: .Hug, h: .Hug, gap: GAP, justify: ui.Justify.Center }) { mut v =>
+                            button(mut v, "welcome-open", "folder-open", "Open repository", .Primary, .OpenRepo)
+                            button(mut v, "welcome-clone", "git-fork", "Clone repository", .Ghost, .ClonePrompt)
+                        }
+                        v.label_styled("Ctrl+O to open  ·  ? for shortcuts", text_style(mut v, color_muted()))
+                    }
                 }
-                v.row("welcome-actions", ui.Box { h: .Hug, gap: GAP }) { mut v =>
-                    button(mut v, "welcome-open", "folder-open", "Open repository", .Primary, .OpenRepo)
-                    button(mut v, "welcome-clone", "copy", "Clone repository", .Secondary, .ClonePrompt)
-                }
-                v.label_styled("Ctrl+O to open  ·  ? for shortcuts", text_style(mut v, color_muted()))
             }
         }
 
@@ -2329,7 +3191,9 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.label("Ctrl+Enter   Commit")
             v.label("Ctrl+S   Save the open file")
             v.label("Ctrl+F   Find in the open file, Enter for the next match")
+            v.label("Ctrl+Shift+F   Filter the file list, Esc to close it")
             v.label("Ctrl+B   Show or hide the sidebar")
+            v.label("Alt+wheel   Scroll the code faster")
             v.label("Ctrl+Z / Ctrl+Shift+Z   Undo / redo in the editor")
             v.label("Ctrl+W   Close the open file")
             v.label("Ctrl+Q   Quit")
@@ -2350,6 +3214,15 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.row("discard-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
                 button(mut v, "discard-no", "", "Cancel", .Secondary, .ConfirmNo)
                 button(mut v, "discard-yes", "trash-2", "Discard", .Danger, .ConfirmYes)
+            }
+        }
+    }
+    if app.dialog is .ConfirmDiscardAll {
+        ui.kit.dialog(mut v, "discard-all", true, "Discard unstaged changes", ui.tokens.Theme.Dark, .ConfirmNo) { mut v =>
+            v.label("Discard all ${app.status.unstaged_count} unstaged changes in the working tree? This cannot be undone. Staged changes and commits stay where they are.")
+            v.row("discard-all-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "discard-all-no", "", "Cancel", .Secondary, .ConfirmNo)
+                button(mut v, "discard-all-yes", "trash-2", "Discard unstaged", .Danger, .ConfirmYes)
             }
         }
     }
@@ -2376,7 +3249,7 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.row("clone-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
                 button(mut v, "clone-browse", "folder-open", "Browse destination", .Ghost, .CloneBrowse)
                 button(mut v, "clone-cancel", "", "Cancel", .Secondary, .CloseDialog)
-                button(mut v, "clone-ok", "copy", "Clone", .Primary, .DoClone)
+                button(mut v, "clone-ok", "git-fork", "Clone", .Primary, .DoClone)
             }
         }
     }
@@ -2416,6 +3289,7 @@ fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
             // says where the work is going, not what it is doing.
             let branch = v.style(ui.Style {
                 bg: .Some(color_elevated()),
+                hover_bg: .Some(color_hover()),
                 radius: RADIUS,
                 pad: pad_xy(SPACE_2, 0.0),
                 ..ui.Style.plain()
@@ -2426,6 +3300,10 @@ fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 if app.status.branch.has_ahead { v.label_styled("${app.status.branch.ahead}↑", text_style(mut v, color_ok())) }
                 if app.status.branch.has_behind { v.label_styled("${app.status.branch.behind}↓", text_style(mut v, color_warn())) }
             }
+            // The pill above names the branch; this badge is the second way in, beside the
+            // counts it already reports.
+            v.describe_label("Branch, click to switch")
+            v.on_click(.OpenBranches)
             v.label_styled("${app.status.staged_count} staged", text_style(mut v, color_muted()))
             v.label_styled("${app.status.unstaged_count} unstaged", text_style(mut v, color_muted()))
             // A blocked action explains itself here, in one clause, not in the toolbar.
@@ -2452,7 +3330,7 @@ fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
         if app.status.open {
             v.label_styled("Ctrl+B sidebar  ·  Ctrl+F find  ·  ? shortcuts", text_style(mut v, color_muted()))
         } else {
-            v.label_styled("Ctrl+O open  ·  ? for shortcuts", text_style(mut v, color_muted()))
+            v.label_styled("? for shortcuts", text_style(mut v, color_muted()))
         }
     }
 }
@@ -2464,13 +3342,18 @@ fn draw_editor_overlays(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.row("unsaved-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
                 button(mut v, "unsaved-cancel", "", "Cancel", .Secondary, .EditorCancelPending)
                 button(mut v, "unsaved-discard", "trash-2", "Discard", .Danger, .EditorDiscardAndContinue)
-                button(mut v, "unsaved-save", "arrow-down-to-line", "Save", .Primary, .EditorSaveAndContinue)
+                button(mut v, "unsaved-save", "save", "Save", .Primary, .EditorSaveAndContinue)
             }
         }
     }
 }
 
-pub fn start_gui() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
+/// Opens the one window and runs it until the user closes it. `bench_at` is zero on a normal
+/// start; a `--bench-startup` run passes the monotonic time it began at, and the window then
+/// prints its time to the first painted frames and exits — the number a bench compares
+/// between two builds of the same commit.
+pub fn start_gui(bench_at: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc, GitWatchSys, ui.WindowHost } {
     let app = new_gui()
+    app.bench_at = bench_at
     ui.app.run("Git Client", 1280.0, 800.0, app, gui_draw, gui_update)
 }

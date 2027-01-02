@@ -139,6 +139,128 @@ priv fn bytes_result(code: u8, move out: std.sys.BytesOutput) -> GitResult {
     }
 }
 
+/// The exit status a detached verb left in its `code` file, as a byte. Anything that
+/// is not one to three digits is a verb that did not end the way it was asked to, so
+/// it reads as 255 — the same number a shell gives a verb killed by a signal. The two
+/// are the same news here: the verb failed, and `stderr` is the only account of it.
+priv fn status_byte(text: str) -> u8 {
+    let trimmed = text.trim()
+    let digits: [u8] = trimmed
+    if digits.len() == 0u64 || digits.len() > 3u64 { return 255 }
+    let n: u32 = 0
+    for i in 0..digits.len() {
+        let d = digits[i]
+        if d < '0' || d > '9' { return 255 }
+        n = n * 10u32 + (d - '0').to_u32()
+    }
+    if n > 255u32 { 255 } else { n.to_u8() }
+}
+
+/// Starts `git ...` in a process that outlives this call, writing what it printed and
+/// how it ended into `dir`: `out`, `err` and `code`.
+///
+/// `setsid -f` puts the verb in a session of its own and returns at once, so a fetch or
+/// a push that waits on the network no longer stops the window drawing. The shell is
+/// handed a fully quoted line (`std.os.shell_quote`), so a path with a space in it is
+/// never split, and it is a shell that records `$?` because nothing else can.
+///
+/// The answer arrives through [[detached_result]] a moment later; the caller owns the
+/// folder and clears it before the next verb.
+pub fn run_git_detached(cwd: str, args: Vec<str>, dir: str) -> GitResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(bin) = git_bin() else {
+        return failed_result(true, false, "git not found")
+    }
+    if cwd.len() > 0 && !(std.sys.Fs.exists(cwd) ?? false) {
+        return failed_result(false, true, "The folder no longer exists.")
+    }
+    let out_path = std.path.join(dir, "out")
+    let err_path = std.path.join(dir, "err")
+    let code_path = std.path.join(dir, "code")
+    let line = std.os.shell_quote(bin)
+    line.push(" --literal-pathspecs")
+    for a in args {
+        line.push(" ")
+        line.push(std.os.shell_quote(a))
+    }
+    line.push(" > ")
+    line.push(std.os.shell_quote(out_path))
+    line.push(" 2> ")
+    line.push(std.os.shell_quote(err_path))
+    line.push("; printf %s $$? > ")
+    line.push(std.os.shell_quote(code_path))
+    let argv: Vec<str> = ["-f", "sh", "-c", line]
+    let cmd = std.sys.Command {
+        program: "setsid",
+        args: argv,
+        cwd: cwd.clone(),
+        env: .Some(env_entries(true)),
+        stdout: .Null,
+        stderr: .Null,
+        timeout_ns: 0,
+        raw_win_args: .None,
+    }
+    let started = try {
+        let _ = std.sys.run_batch([cmd], 1)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !started { return failed_result(false, false, "Could not start Git.") }
+    GitResult {
+        stdout: "",
+        stdout_bytes: [],
+        stderr: "",
+        ok: true,
+        code: 0,
+        truncated: false,
+        timed_out: false,
+        missing_git: false,
+        missing_folder: false,
+    }
+}
+
+/// The answer a detached verb left in `dir`, or none while it is still running.
+pub fn detached_result(dir: str) -> Option<GitResult> needs { std.sys.Fs } {
+    let code_path = std.path.join(dir, "code")
+    if !(std.sys.Fs.exists(code_path.clone()) ?? false) { return .None }
+    let code_text = std.sys.Fs.read_text(code_path) ?? ""
+    let out_text = std.sys.Fs.read_text(std.path.join(dir, "out")) ?? ""
+    let err_text = std.sys.Fs.read_text(std.path.join(dir, "err")) ?? ""
+    let code = status_byte(code_text)
+    .Some(GitResult {
+        stdout: out_text.clone(),
+        stdout_bytes: std.bytes.of_str(out_text),
+        stderr: err_text,
+        ok: code == 0,
+        code: code,
+        truncated: false,
+        timed_out: false,
+        missing_git: false,
+        missing_folder: false,
+    })
+}
+
+/// Empties a hand-off folder once its answer has been read, so a long session does not
+/// leave a pile of small files behind. Says whether it is empty now: the folder is
+/// thrown away either way — each verb gets one of its own — so a file that will not go
+/// is news, not a problem.
+pub fn clear_detached(dir: str) -> bool needs { std.sys.Fs } {
+    let names: Vec<str> = ["out", "err", "code"]
+    let clean = true
+    for name in names {
+        let path = std.path.join(dir, name)
+        if !(std.sys.Fs.exists(path.clone()) ?? false) { continue }
+        let removed = try {
+            std.sys.Fs.remove(path)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !removed { clean = false }
+    }
+    clean
+}
+
 /// Run Git with byte-exact arguments.
 ///
 /// Git filenames on POSIX are bytes, not UTF-8. `run_git` carries `str` words, so

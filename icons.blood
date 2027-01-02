@@ -629,6 +629,25 @@ priv fn icon_svg(name: str) -> str {
           <line x1="15" x2="21" y1="12" y2="12" />
         </svg>
         """,
+        "git-fork" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="12" cy="18" r="3" />
+          <circle cx="6" cy="6" r="3" />
+          <circle cx="18" cy="6" r="3" />
+          <path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9" />
+          <path d="M12 12v3" />
+        </svg>
+        """
         "git-pull-request" => """
         <svg
           xmlns="http://www.w3.org/2000/svg"
@@ -712,6 +731,23 @@ priv fn icon_svg(name: str) -> str {
           <path d="M8 16H3v5" />
         </svg>
         """,
+        "save" => """
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
+          <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
+          <path d="M7 3v4a1 1 0 0 0 1 1h7" />
+        </svg>
+        """
         "trash-2" => """
         <svg
           xmlns="http://www.w3.org/2000/svg"

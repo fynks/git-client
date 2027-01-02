@@ -9,8 +9,10 @@ namespace git_client
 /// 65,536 visual-line budget, leaving room for soft wrapping.
 pub const EDITOR_MAX_BYTES: u64 = 1048576
 pub const EDITOR_MAX_LINES: u64 = 16000
-/// Debounce window: one write 700 ms after the last committed edit.
-pub const AUTOSAVE_DELAY_MS: i64 = 700
+/// Debounce window: one write a second after the last committed edit. A second is
+/// long enough that typing a sentence commits one write instead of twenty, and short
+/// enough that the disk is never far behind the buffer.
+pub const AUTOSAVE_DELAY_MS: i64 = 1000
 /// Matches an in-file search keeps. Enough to navigate a file, bounded so a
 /// one-character query cannot walk a megabyte and hand back a hundred thousand rows.
 pub const FIND_LIMIT: u64 = 200
@@ -319,6 +321,25 @@ pub fn scroll_for_line(line: u64) -> f32 {
     if line > 2u64 { (line - 2u64).to_f32() * EDITOR_LINE_H } else { 0.0 }
 }
 
+/// How far down a document of `lines` lines may be scrolled: the bottom of its
+/// last line at the bottom of a view `view_h` high. A document shorter than its
+/// view does not scroll at all.
+pub fn editor_most(lines: u64, view_h: f32) -> f32 {
+    let content = lines.to_f32() * EDITOR_LINE_H
+    if content > view_h { content - view_h } else { 0.0 }
+}
+
+/// Puts the open pane at `top`, leaving the selection where the user left it, and
+/// says whether the write landed: a pane that has been replaced since refuses it,
+/// which is how a glide over a closed file stops instead of drifting.
+pub fn set_editor_top(mut ed: EditorState, top: f32) -> bool {
+    let selection = match ed.doc.session(ed.pane) {
+        .Some(session) => session.selection,
+        .None => return false,
+    }
+    ed.doc.position(ed.pane, ed.doc.rev(), selection, top)
+}
+
 /// One hit of an in-file search. Copy: rows read it out of a list every frame.
 @derive(Copy, Eq)
 pub struct SearchHit {
@@ -369,7 +390,9 @@ priv fn fold_byte(c: u8) -> u8 {
     if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
 }
 
-priv fn folded_at(t: [u8], p: [u8], at: u64) -> bool {
+/// Byte-wise, case-folded compare of `p` against `t` at `at`; shared with the file filter
+/// so Ctrl+F and Ctrl+Shift+F agree on what matches.
+pub fn folded_at(t: [u8], p: [u8], at: u64) -> bool {
     let i: u64 = 0
     while i < p.len {
         if fold_byte(t[at + i]) != fold_byte(p[i]) { return false }

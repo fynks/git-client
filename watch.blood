@@ -1,0 +1,186 @@
+/// A cheap answer to "did the working tree change?" straight from Linux `inotify`, so the
+/// window runs `git status` when something happens instead of every second.
+///
+/// Everything here is best-effort by design. A host with no `inotify`, a tree too large to
+/// watch, a queue that overflowed — each one leaves the caller with an inactive watcher and
+/// the one-second poll the app has always had. None of them is an error the user should see,
+/// and no path here may ever hold up a frame.
+namespace git_client
+
+/// The four Linux calls a watcher needs, declared the way `std.sys` declares its own and
+/// named in `package.blood` under `ffi: Ffi { symbols: … }`. `@target` keeps them out of
+/// every other host's binary.
+@target(os: "linux")
+priv shareable extern service GitWatchSys {
+    fn init1(flags: i32) -> i32 fails { std.os.Errno } = "inotify_init1";
+    fn add_watch(fd: i32, path: std.ffi.CStr, mask: u32) -> i32 fails { std.os.Errno } = "inotify_add_watch";
+    fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+}
+
+/// `IN_NONBLOCK` (a read never waits) and `IN_CLOEXEC` (no Git child inherits the queue).
+const WATCH_IN_FLAGS: i32 = 2048i32 | 524288i32
+
+/// Everything that means "the tree changed": a write, a chmod, a finished write, a rename
+/// in or out, a creation, a deletion, and the watched directory itself moving or vanishing.
+const WATCH_MASK: u32 = 2u32 | 4u32 | 8u32 | 64u32 | 128u32 | 256u32 | 512u32 | 1024u32 | 2048u32
+
+/// How many directories one watcher may hold. A repository bigger than this is watched
+/// partially, and the poll's backstop covers the rest — better than thousands of watches
+/// taken while the user waits for a frame.
+const WATCH_LIMIT: u64 = 512u64
+
+/// The directory names a walk never enters: Git's own bookkeeping (our commands write there,
+/// and those events would only echo our own work) and the folders builds and package managers
+/// fill with files Git ignores anyway.
+const WATCH_SKIP: [str; 9] = [".git", "node_modules", "target", "dist", "build", ".venv", "out", "__pycache__", ".next"]
+
+/// One open watcher over one repository, or an inactive one. `fd` is `-1` and `live` false
+/// whenever the host, the tree or the kernel said no.
+pub struct RepoWatch {
+    /// The `inotify` queue descriptor, or `-1`.
+    pub fd: i32
+    /// The repository root the watcher was built for, so a different repository rebuilds it.
+    pub root: str
+    /// How many directories are being watched.
+    pub dirs: u64
+    /// Whether reads on `fd` mean anything.
+    pub live: bool
+}
+
+/// An inactive watcher: the state of every host before one is opened, and what a failed open
+/// leaves behind.
+pub fn watch_none() -> RepoWatch {
+    RepoWatch { fd: -1i32, root: "", dirs: 0u64, live: false }
+}
+
+/// Opens a non-blocking watcher over `root` and every directory below it. The work is a
+/// directory walk, not a Git command, and it stops at `WATCH_LIMIT` directories.
+pub fn watch_open(root: str) -> RepoWatch needs { std.os.Libc, std.sys.Fs, GitWatchSys } {
+    // The root is remembered even when the open fails, so a host without `inotify` is
+    // not walked again on every tick.
+    let watch = RepoWatch { fd: -1i32, root: root.clone(), dirs: 0u64, live: false }
+    if root.len() == 0 { return watch }
+    if !(std.os.target() is .Linux) { return watch }
+    let fd = watch_init()
+    if fd < 0i32 { return watch }
+    watch.fd = fd
+    watch.live = true
+    watch_add_dir(mut watch, root)
+    watch
+}
+
+/// Closes the queue, if one was open. Safe to call on an inactive watcher, and safe to call
+/// twice: closing a stale descriptor would be worse than leaking one.
+pub fn watch_close(mut watch: RepoWatch) needs { std.os.Libc, GitWatchSys } {
+    let fd = watch.fd
+    watch.fd = -1i32
+    watch.root = ""
+    watch.dirs = 0u64
+    watch.live = false
+    if fd < 0i32 { return }
+    if std.os.target() is .Linux {
+        let _ = try { GitWatchSys.close(fd)? } catch { std.os.Errno { .. } => 0i32 }
+    }
+}
+
+/// Reads whatever the kernel has queued without waiting, and says whether any of it was a
+/// change to the working tree. An empty queue — the usual answer — costs one syscall.
+pub fn watch_drain(watch: RepoWatch) -> bool needs { std.os.Libc, GitWatchSys } {
+    if !watch.live || watch.fd < 0i32 { return false }
+    if !(std.os.target() is .Linux) { return false }
+    // 8 KiB holds hundreds of events, and one read per quarter second drains a burst of
+    // writes far faster than files can be written.
+    let buf: [u8; 8192] = [0u8; 8192]
+    let got: i64 = try { GitWatchSys.read(watch.fd, mut buf)? } catch { std.os.Errno { .. } => -1i64 }
+    if got <= 0i64 { return false }
+    watch_events_dirty(buf, got.to_u64())
+}
+
+/// Walks the kernel's records — `wd`, `mask`, `cookie`, `len`, then a NUL-padded name — and
+/// stops at the first one that names a real working-tree change. Pure, so the layout can be
+/// reasoned about without a kernel.
+priv fn watch_events_dirty(buf: [u8], got: u64) -> bool {
+    let at: u64 = 0u64
+    while at + 16u64 <= got {
+        let mask = watch_le32(buf, at + 4u64)
+        let len = watch_le32(buf, at + 12u64).to_u64()
+        if at + 16u64 + len > got { return (mask & WATCH_MASK) != 0u32 }
+        let name: [u8] = buf[at + 16u64 .. at + 16u64 + len]
+        at = at + 16u64 + len
+        if (mask & WATCH_MASK) == 0u32 { continue }
+        if watch_names_git(name) { continue }
+        return true
+    }
+    false
+}
+
+/// Opens the queue descriptor, or `-1` when the kernel says no (a container without
+/// `inotify`, an exhausted descriptor table).
+fn watch_init() -> i32 needs { std.os.Libc, GitWatchSys } {
+    if !(std.os.target() is .Linux) { return -1i32 }
+    try { GitWatchSys.init1(WATCH_IN_FLAGS)? } catch { std.os.Errno { .. } => -1i32 }
+}
+
+/// Watches `dir` and, below it, every directory the walk is allowed to enter.
+fn watch_add_dir(mut watch: RepoWatch, dir: str) needs { std.os.Libc, std.sys.Fs, GitWatchSys } {
+    if !watch.live || watch.dirs >= WATCH_LIMIT { return }
+    if !watch_add_one(watch.fd, dir) { return }
+    watch.dirs += 1u64
+    let entries = match try std.sys.Fs.list(dir) {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    for entry in entries {
+        if !(entry.kind is .Dir) { continue }
+        if watch_skip(entry.name) { continue }
+        watch_add_dir(mut watch, std.path.join(dir, entry.name))
+    }
+}
+
+/// One `inotify_add_watch`, through a C string this host can hand to the kernel.
+fn watch_add_one(fd: i32, dir: str) -> bool needs { std.os.Libc, GitWatchSys } {
+    if !(std.os.target() is .Linux) { return false }
+    let bytes: [u8] = dir
+    provide { std.mem.Arena } {
+        let cpath: std.ffi.CStr = try {
+            std.ffi.CStr.from_bytes(bytes)?
+        } catch {
+            std.Malformed { .. } => return false,
+        }
+        try {
+            let wd = GitWatchSys.add_watch(fd, cpath, WATCH_MASK)?
+            wd >= 0i32
+        } catch {
+            std.os.Errno { .. } => false,
+        }
+    }
+}
+
+/// The folders a walk does not enter, by name. A file called `build` is not a folder and is
+/// never offered to this check.
+fn watch_skip(name: str) -> bool {
+    let i: u64 = 0u64
+    while i < 9u64 {
+        if name == WATCH_SKIP[i] { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// A little-endian 32-bit field at `at`, or zero past the end — a torn record is not a
+/// reason to drop an event that was already parsed.
+fn watch_le32(buf: [u8], at: u64) -> u32 {
+    if at + 4u64 > buf.len { return 0u32 }
+    buf[at].to_u32()
+        | (buf[at + 1u64].to_u32() << 8u32)
+        | (buf[at + 2u64].to_u32() << 16u32)
+        | (buf[at + 3u64].to_u32() << 24u32)
+}
+
+/// Whether an event's name is `.git` itself. Events carry no name for the watched directory's
+/// own changes, and `.gitignore` starts with the same four bytes but is a real file.
+fn watch_names_git(name: [u8]) -> bool {
+    if name.len < 5 { return false }
+    name[0] == 46u8 && name[1] == 103u8 && name[2] == 105u8 && name[3] == 116u8 && name[4] == 0u8
+}

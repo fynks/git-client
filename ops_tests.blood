@@ -1,7 +1,7 @@
-/// The three operations that touch a repository for real and would cost a user
-/// work if they broke: stage, unstage, commit and diff; discard; and staging one
-/// hunk while the other stays in the tree. The parsers they exercise are covered by
-/// these, so they carry no tests of their own.
+/// The operations that touch a repository for real and would cost a user work if
+/// they broke: stage, unstage, commit and diff; discarding one file and discarding
+/// every change; and staging one hunk while the other stays in the tree. The parsers
+/// they exercise are covered by these, so they carry no tests of their own.
 namespace git_client
 
 fn git_ok(cwd: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -96,6 +96,33 @@ test "discard restores a tracked file and removes an untracked one" {
     }
 }
 
+test "discard all restores every tracked file and removes the untracked ones" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gc-discard-all-")?
+        defer std.r#test.TempDir.close_quiet(tmp)
+        let dir = tmp.path()
+        init_repo(dir)
+        std.sys.write_text(std.path.join(dir, "keep.txt"), "keep\n")?
+        std.sys.write_text(std.path.join(dir, "other.txt"), "other\n")?
+        git_ok(dir, ["add", "--all"])
+        git_ok(dir, ["commit", "--quiet", "--message", "Initial"])
+        std.sys.write_text(std.path.join(dir, "keep.txt"), "changed\n")?
+        std.sys.write_text(std.path.join(dir, "other.txt"), "changed too\n")?
+        std.sys.write_text(std.path.join(dir, "scratch.txt"), "tmp\n")?
+
+        let state = create_repo_state(dir)
+        let status = status_of(mut state)
+        assert status.unstaged_count == 3
+        discard_all(dir, status.files)?
+
+        let after = status_of(mut state)
+        assert after.files.len() == 0
+        assert std.sys.Fs.read_text(std.path.join(dir, "keep.txt"))? == "keep\n"
+        assert std.sys.Fs.read_text(std.path.join(dir, "other.txt"))? == "other\n"
+        assert !(std.sys.Fs.exists(std.path.join(dir, "scratch.txt")) ?? false)
+    }
+}
+
 test "staging one hunk leaves the other in the working tree" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("gc-hunk-")?
@@ -169,4 +196,57 @@ test "clone destination derives the repository name from the URL" {
     assert clone_repo_name("  git@gitlab.com:group/sub/project  ") == "project"
     assert clone_repo_name("") == ""
     assert clone_repo_name("..") == ""
+}
+
+/// A remote verb runs in a session of its own so the window keeps drawing, which means
+/// nobody is left holding its exit status: it has to survive in the hand-off folder,
+/// or a rejected push would read as one that worked.
+test "a detached verb hands its answer back through its folder" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gc-job-")?
+        defer std.r#test.TempDir.close_quiet(tmp)
+        let repo = std.path.join(tmp.path(), "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        let job = std.path.join(tmp.path(), "job")
+        std.sys.Fs.make_dir_all(job)?
+
+        // A branch that does not exist: Git prints to stderr and exits non-zero, so
+        // both halves of the answer are exercised.
+        let started = run_git_detached(repo, ["rev-parse", "--verify", "no-such-branch"], job)
+        assert started.ok
+
+        // The window polls once a frame and keeps drawing; a test is allowed to block,
+        // so it waits on the answer through a shell that cannot finish before the verb
+        // writes its status file.
+        let code_file = std.path.join(job, "code")
+        let gate_line = "while [ ! -f "
+        gate_line.push(std.os.shell_quote(code_file))
+        gate_line.push(" ]; do sleep 0.01; done")
+        let wait_argv: Vec<str> = ["-c", gate_line]
+        let wait_cmd = std.sys.Command {
+            program: "sh",
+            args: wait_argv,
+            cwd: repo.clone(),
+            env: .None,
+            stdout: .Null,
+            stderr: .Null,
+            timeout_ns: 10000000000,
+            raw_win_args: .None,
+        }
+        let waited = try { std.sys.run_batch([wait_cmd], 1)?; true } catch { std.sys.IoError { .. } => false }
+        assert waited
+        match detached_result(job) {
+            .Some(result) => {
+                assert !result.ok
+                assert result.code != 0
+                assert result.stderr.len() > 0
+            },
+            .None => assert false,
+        }
+
+        // A folder that still holds the last answer would make the next verb look
+        // finished before it started.
+        let _ = clear_detached(job)
+        assert detached_result(job) is .None
+    }
 }

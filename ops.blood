@@ -331,6 +331,41 @@ pub fn discard_file(repo: str, file: FileChange) -> () needs { std.sys.Env, std.
     ensure_ok("Discarding the file", ["restore"], run_git_bytes(repo, argv, .{ timeout_ms: 30000 }))?
 }
 
+/// Throw away every work-tree change in `files`, the list the panel showed.
+///
+/// One `git restore` for the tracked paths and one `git clean` for the untracked
+/// ones, each asked for exactly the paths on that list, so nothing the user could
+/// not see is touched. Both run over the byte-exact names Git reported, as every
+/// other command here does.
+pub fn discard_all(repo: str, files: Vec<FileChange>) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let tracked: Vec<std.bytes.Bytes> = []
+    let untracked: Vec<std.bytes.Bytes> = []
+    for file in files {
+        if file.section is .Staged { continue }
+        if file.kind is .Untracked {
+            untracked.push(file.path_bytes.clone())
+        } else {
+            for p in change_paths(file) { tracked.push(p.clone()) }
+        }
+    }
+    if tracked.len() > 0 {
+        let argv: Vec<std.bytes.Bytes> = []
+        argv.push(word("restore"))
+        argv.push(word("--worktree"))
+        argv.push(word("--"))
+        for p in tracked { argv.push(p.clone()) }
+        ensure_ok("Discarding the changes", ["restore"], run_git_bytes(repo, argv, .{ timeout_ms: 60000 }))?
+    }
+    if untracked.len() > 0 {
+        let argv: Vec<std.bytes.Bytes> = []
+        argv.push(word("clean"))
+        argv.push(word("-f"))
+        argv.push(word("--"))
+        for p in untracked { argv.push(p.clone()) }
+        ensure_ok("Discarding the changes", ["clean"], run_git_bytes(repo, argv, .{ timeout_ms: 60000 }))?
+    }
+}
+
 // Which way a patch moves a hunk: into the index, or back out of it.
 @derive(Copy, Eq)
 pub enum PatchDirection {
@@ -371,12 +406,20 @@ pub fn list_git_files(repo: str, limit: u64) -> Vec<str> needs { std.sys.Env, st
 
 pub fn commit_message(repo: str, message: str, amend: bool) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
     let text = message.trim()
-    if text.len() == 0 { fail Fail { message: "Commit message cannot be empty.", code: "empty_message" } }
+    let keep = amend && text.len() == 0
+    if text.len() == 0 && !keep { fail Fail { message: "Commit message cannot be empty.", code: "empty_message" } }
     let args: Vec<str> = ["commit"]
     if amend { args.push("--amend") }
-    args.push("-F")
-    args.push("-")
-    let result = run_git(repo, args, .{ timeout_ms: 30000, stdin: text, has_stdin: true })
+    // Amending with an empty box is not an empty commit message: it is the message the
+    // commit already has, kept as it is.
+    let result = if keep {
+        args.push("--no-edit")
+        run_git(repo, args, .{ timeout_ms: 30000 })
+    } else {
+        args.push("-F")
+        args.push("-")
+        run_git(repo, args, .{ timeout_ms: 30000, stdin: text, has_stdin: true })
+    }
     let both = result.stdout.clone()
     both.push("\n")
     both.push(result.stderr)
@@ -436,12 +479,71 @@ priv fn refresh_remote_head(repo: str, remote: str) needs { std.sys.Env, std.sys
     let _ = run_git(repo, ["symbolic-ref", dst, src], .{ timeout_ms: 5000 })
 }
 
-pub fn fetch_remote(mut state: RepoState) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+/// A verb that talks to the remote, and can therefore wait on the network.
+@derive(Copy, Eq)
+pub enum RemoteVerb {
+    Fetch
+    Pull
+    Push
+}
+
+/// The arguments a remote verb runs, decided in one place so the synchronous call and
+/// the detached one cannot disagree about what they run. Only the push needs the
+/// upstream question, which is a local `rev-parse` and returns at once.
+pub fn remote_argv(state: RepoState, current: RepoStatus, verb: RemoteVerb) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let args: Vec<str> = []
+    match verb {
+        .Fetch => {
+            args.push("fetch")
+            args.push("--prune")
+            args.push(state.default_remote.clone())
+        },
+        .Pull => {
+            args.push("pull")
+            args.push("--ff-only")
+        },
+        .Push => {
+            // The status already asked Git for the upstream, so the push does not spawn
+            // a `rev-parse` of its own before it starts.
+            let has_upstream = current.branch.upstream.len() > 0
+            args.push("push")
+            if !has_upstream { args.push("-u") }
+            args.push(current.default_remote.clone())
+            args.push(current.branch.head.clone())
+        },
+    }
+    args
+}
+
+/// What a remote verb's answer owes: the words a user sees when it failed, and the
+/// local bookkeeping when it did not. Both the blocking call and the detached one end
+/// here, so a push that was watched and a push that was waited for agree.
+pub fn remote_finish(mut state: RepoState, current: RepoStatus, verb: RemoteVerb, args: Vec<str>, result: GitResult) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    match verb {
+        .Fetch => {
+            ensure_ok("Fetching", ["fetch"], result)?
+            refresh_remote_head(state.toplevel, state.default_remote)
+            state.remotes_cached = false
+        },
+        .Pull => {
+            let low = std.text.ascii_lower_str(result.stderr)
+            if !result.ok && (low.contains("not possible to fast-forward") || low.contains("non-fast-forward") || low.contains("diverg") || low.contains("fetch first")) {
+                fail Fail { message: "Pull rejected: your branch has diverged from the remote.", code: "git_error" }
+            }
+            ensure_ok("Pulling changes", ["pull"], result)?
+            refresh_remote_head(state.toplevel, current.default_remote)
+            state.remotes_cached = false
+        },
+        .Push => {
+            ensure_ok("Pushing commits", args, result)?
+        },
+    }
+}
+
+pub fn fetch_remote(mut state: RepoState, current: RepoStatus) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
     if state.remotes.len() == 0 { fail Fail { message: "No remote repository is configured.", code: "no_remote" } }
-    let remote = state.default_remote.clone()
-    ensure_ok("Fetching", ["fetch"], run_git(state.toplevel, ["fetch", "--prune", remote.clone()], .{ timeout_ms: 180000 }))?
-    refresh_remote_head(state.toplevel, remote)
-    state.remotes_cached = false
+    let args = remote_argv(state, current, .Fetch)
+    remote_finish(mut state, current, .Fetch, args, run_git(state.toplevel, args, .{ timeout_ms: 180000 }))?
 }
 
 pub fn pull_remote(mut state: RepoState, current: RepoStatus) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
@@ -449,14 +551,8 @@ pub fn pull_remote(mut state: RepoState, current: RepoStatus) -> () needs { std.
         let reason = if current.pull.reason.len() == 0 { "Pull is not allowed right now." } else { current.pull.reason.clone() }
         fail Fail { message: reason, code: "pull_blocked" }
     }
-    let result = run_git(state.toplevel, ["pull", "--ff-only"], .{ timeout_ms: 180000 })
-    let low = std.text.ascii_lower_str(result.stderr)
-    if !result.ok && (low.contains("not possible to fast-forward") || low.contains("non-fast-forward") || low.contains("rejected") || low.contains("diverg") || low.contains("fetch first")) {
-        fail Fail { message: "Pull rejected: your branch has diverged from the remote.", code: "git_error" }
-    }
-    ensure_ok("Pulling changes", ["pull"], result)?
-    refresh_remote_head(state.toplevel, current.default_remote)
-    state.remotes_cached = false
+    let args = remote_argv(state, current, .Pull)
+    remote_finish(mut state, current, .Pull, args, run_git(state.toplevel, args, .{ timeout_ms: 180000 }))?
 }
 
 pub fn push_branch(mut state: RepoState, current: RepoStatus) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
@@ -465,19 +561,8 @@ pub fn push_branch(mut state: RepoState, current: RepoStatus) -> () needs { std.
         fail Fail { message: reason, code: "push_blocked" }
     }
     if current.branch.head.len() == 0 { fail Fail { message: "No branch is checked out.", code: "no_branch" } }
-    let upstream = run_git(state.toplevel, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], .{ read_only: true, timeout_ms: 5000, max_bytes: 4096 })
-    let args: Vec<str> = []
-    if upstream.ok && upstream.stdout.trim().len() > 0 {
-        args.push("push")
-        args.push(current.default_remote.clone())
-        args.push(current.branch.head.clone())
-    } else {
-        args.push("push")
-        args.push("-u")
-        args.push(current.default_remote.clone())
-        args.push(current.branch.head.clone())
-    }
-    ensure_ok("Pushing commits", args, run_git(state.toplevel, args, .{ timeout_ms: 180000 }))?
+    let args = remote_argv(state, current, .Push)
+    remote_finish(mut state, current, .Push, args, run_git(state.toplevel, args, .{ timeout_ms: 180000 }))?
 }
 
 priv fn url_ok(url: str) -> bool {
