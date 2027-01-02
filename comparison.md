@@ -20,7 +20,7 @@ measurements in sections 3 and 4 and updates their numbers.
 | Finding a file | filter over changed files | a foldable tree of every file Git knows, and folders that fold |
 | Finding text | — | `Ctrl+F` over the open file: a right-aligned query, `3 of 27`, arrows to walk the matches |
 | Sidebar | one column of lists, with a path filter above them | two tabs behind an activity bar: Explorer, Source Control |
-| Staging | whole file | whole file, or one hunk from its header row |
+| Staging | whole file | whole file, one hunk from its header row, or one changed line from its own pair of buttons |
 
 The editor is `pkg/ui`'s own editor (`ui.SharedDocument` + `v.editor`); no text buffer,
 caret, selection or clipboard code was added to this repository.
@@ -215,6 +215,7 @@ rather than something that only looks wrong:
 | `ops_tests` | stage, unstage, commit and diff against a temporary repository | the whole read-modify-write cycle, against real Git |
 | `ops_tests` | discard restores a tracked file and removes an untracked one | the one destructive button |
 | `ops_tests` | staging one hunk leaves the other in the working tree | hunk staging changes only its hunk |
+| `ops_tests` | one line of a hunk stages and reverts on its own | a line patch names one line; its neighbour stays in the index, and a revert leaves the index alone |
 
 On run `53157630479` the whole job took **1 m 11 s** against 1 m 54 s for the 43-test tip, and the
 Test step **7 s** against 17 s: two links instead of four. The artifact did not move a byte.
@@ -325,8 +326,17 @@ another file.
 
 The button is offered only when it is honest: a modified tracked file, with a complete diff (not
 truncated, not a binary preview). A new file has no index entry to patch piecewise, and a deleted
-or renamed path is a whole-file change; those keep the file-level button. Line-level staging is
-not implemented and is not claimed.
+or renamed path is a whole-file change; those keep the file-level button.
+
+**One line at a time.** Each changed line carries the same verbs the hunk header does, at the
+right edge of the row, and in the split view on the side that holds the line — the left cell's
+buttons name the removed line, the right cell's the added one, as VS Code's gutter does.
+`line_patch` rebuilds the hunk with every change that was not picked folded back so Git ignores
+it: a stage matches the index, so an unpicked deletion becomes context and an unpicked addition
+is dropped; an unstage or a revert matches the index or the working tree as the *new* side, so
+the rule flips. Folding the wrong way would make the line numbers and the content disagree and
+`git apply` would refuse the patch, which is exactly what the test asserts against real Git. A
+revert is the same patch run with `--reverse` over the working tree, so the index is untouched.
 
 Cost: `+8,194 B` of executable (4.015 MB in total, `+0.050 MB` over `main`), one `git ls-files`
 per refresh (~10 ms on this repository), and no new test-module link.
@@ -390,8 +400,10 @@ file's identity while auto-save, reload and the view switch sit in the meta row.
 * The sidebar's Files section shares the free height with the Changes list, so on a short window
   neither is tall. The row cap (400) and the filter are the way through a large repository; a
   drag handle between the two sections is not implemented.
-* Hunk staging handles modified tracked files only. A new file, a deletion, a rename and a binary
-  change are staged whole, and line-level staging does not exist.
+* Hunk and line staging handle modified tracked files only. A new file, a deletion, a rename and
+  a binary change are staged whole, and a truncated diff or a hunk that ends without a newline
+  keeps the hunk button instead of guessing. A line staged or reverted on its own cannot be
+  undone from the app.
 * Entering Edit mode does not move keyboard focus into the text; the first click does. `pkg/ui`
   builds widget ids from the tree path, so the app cannot name the editor's id for `Cmds.focus`
   without depending on an internal path.

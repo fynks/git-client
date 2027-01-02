@@ -26,6 +26,9 @@ pub enum GuiMsg {
     ToggleTreeDir { path: str }
     TreeFileOpen { path: str }
     HunkApply { index: u64 }
+    /// One changed line of the open diff: into the index, back out of it, or back to
+    /// what the index holds, one line at a time.
+    LineApply { row: u64, action: LineAction }
     Help
     CloseDialog
     CloseRepo
@@ -1240,12 +1243,51 @@ fn apply_hunk(mut app: GuiApp, index: u64) needs { std.sys.Env, std.sys.Fs, std.
     let path = app.diff.path.clone()
     let staged = app.diff.staged
     let direction = if staged { PatchDirection.Unstage } else { PatchDirection.Stage }
-    match try apply_index_patch(app.status.repo_path, patch, direction) {
+    match try apply_index_patch(app.status.repo_path, patch, direction, "hunk") {
         .Ok(_) => {
             reload_gui(mut app)
             let next = if staged { FileSection.Unstaged } else { FileSection.Staged }
             select_change_path(mut app, path, next)
             gui_note(mut app, false, if staged { "Unstaged that hunk." } else { "Staged that hunk." })
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+/// Moves one line of the open diff, then re-selects the same path in its new section so
+/// the panel does not jump to another file. The patch names that line alone — the lines
+/// beside it in the hunk stay where they are, in the index or on disk.
+fn apply_line(mut app: GuiApp, row: u64, action: LineAction) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !app.status.open { return }
+    if !hunk_actions_enabled(app) {
+        gui_note(mut app, true, "This view is a preview. Stage the whole file instead.")
+        return
+    }
+    let .Some(patch) = line_patch(app.diff.diff, row, action) else {
+        gui_note(mut app, true, "That line cannot move on its own. Use the hunk button.")
+        return
+    }
+    let path = app.diff.path.clone()
+    let staged = app.diff.staged
+    match try apply_line_patch(app.status.repo_path, patch, action) {
+        .Ok(_) => {
+            reload_gui(mut app)
+            // Only a stage moves the file into the other section: an unstage leaves the line
+            // unstaged and a revert edits the file on disk.
+            let moved = match action {
+                .Stage => !staged,
+                .Unstage => false,
+                .Revert => false,
+            }
+            let next = if moved { FileSection.Staged } else { FileSection.Unstaged }
+            select_change_path(mut app, path, next)
+            if action is .Revert {
+                gui_note(mut app, false, "Reverted that line in the file on disk.")
+            } else if action is .Unstage {
+                gui_note(mut app, false, "Unstaged that line.")
+            } else {
+                gui_note(mut app, false, "Staged that line.")
+            }
         },
         .Err(e) => gui_note(mut app, true, e.message),
     }
@@ -1663,6 +1705,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             focus_change_for(mut app, path)
         },
         .HunkApply { index } => apply_hunk(mut app, index),
+        .LineApply { row, action } => apply_line(mut app, row, action),
         // The tab already open closes the panel: the code gets the width back without
         // losing the way to reopen it, since the tab itself stays in the header.
         .ShowTab { tab } => {
@@ -2755,19 +2798,51 @@ fn hunk_line(app: GuiApp, mut v: ui.View<GuiMsg>, key: str, text: str, index: u6
     }
 }
 
-/// One full-width diff line on its band.
-fn diff_line(mut v: ui.View<GuiMsg>, key: str, text: str, kind: DiffRowKind) {
-    let band = tint_style(mut v, line_tint(kind))
-    v.row(key, ui.Box { w: .Fill, h: .Hug, style: band }) { mut v =>
-        v.text_box("${key}-t", text, .Fill, .Hug, mono_style(mut v, row_color(kind)))
+/// A glyph that fits on one line of text, with the whole square as its hit area.
+///
+/// `icon_btn`'s box is a control height, which inside a diff row would make every changed
+/// line taller than the context lines around it and break the rhythm of the file. This one
+/// hugs the glyph and keeps the style for the hover, and carries a name for the reader.
+fn line_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, ink: ui.Color, move msg: GuiMsg) {
+    let st = v.style(ui.Style { hover_bg: .Some(color_hover()), radius: RADIUS, pad: pad_xy(SPACE_1, 0.0), ..ui.Style.plain() })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: ui.Align.Center, style: st }) { mut v =>
+        lucide_icon(mut v, "${key}-ic", icon, ICON_ROW, ink)
+    }
+    v.describe_label(name)
+    v.on_click(move msg)
+}
+
+/// The verbs one changed line carries: the same two the hunk header and the file row carry,
+/// one line at a time. A staged diff can only go back; an unstaged one can be staged or
+/// reverted, and the revert is the quiet one because it is the one that loses work.
+fn line_actions(app: GuiApp, mut v: ui.View<GuiMsg>, key: str, row: u64) {
+    if !hunk_actions_enabled(app) { return }
+    if app.diff.staged {
+        line_btn(mut v, "${key}-un", "minus", "Unstage this line", color_muted(), .LineApply { row: row, action: .Unstage })
+    } else {
+        line_btn(mut v, "${key}-st", "plus", "Stage this line", color_muted(), .LineApply { row: row, action: .Stage })
+        line_btn(mut v, "${key}-rv", "trash-2", "Revert this line", color_muted(), .LineApply { row: row, action: .Revert })
     }
 }
 
-/// One side of a side-by-side row, on its own band.
-fn side_cell(mut v: ui.View<GuiMsg>, key: str, text: str, tint: ui.Color, ink: ui.Color) {
+/// One full-width diff line on its band. A changed line carries its own buttons at the right
+/// edge, so one line can move out of a hunk without the rest of it following.
+fn diff_line(app: GuiApp, mut v: ui.View<GuiMsg>, key: str, text: str, kind: DiffRowKind, row: u64) {
+    let band = tint_style(mut v, line_tint(kind))
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: SPACE_1, align: ui.Align.Center, style: band }) { mut v =>
+        v.text_box("${key}-t", text, .Fill, .Hug, mono_style(mut v, row_color(kind)))
+        if kind is .Add || kind is .Del { line_actions(app, mut v, key, row) }
+    }
+}
+
+/// One side of a side-by-side row, on its own band. `row` is the diff row this side shows,
+/// and it is the only place its buttons belong: in the split view the left cell's buttons
+/// name the removed line and the right cell's the added one.
+fn side_cell(app: GuiApp, mut v: ui.View<GuiMsg>, key: str, text: str, tint: ui.Color, ink: ui.Color, row: Option<u64>) {
     let band = tint_style(mut v, tint)
-    v.row(key, ui.Box { w: .Fill, h: .Hug, style: band }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: SPACE_1, align: ui.Align.Center, style: band }) { mut v =>
         v.text_box("${key}-t", text, .Fill, .Hug, mono_style(mut v, ink))
+        if row is .Some(at) { line_actions(app, mut v, key, at) }
     }
 }
 
@@ -2784,7 +2859,7 @@ fn draw_rows_inline(app: GuiApp, mut v: ui.View<GuiMsg>) -> u64 {
             hunk_line(app, mut v, "d-$shown", app.diff_rows[i].text, hunks)
             hunks += 1
         } else {
-            diff_line(mut v, "d-$shown", inline_text(app.diff_rows[i]), kind)
+            diff_line(app, mut v, "d-$shown", inline_text(app.diff_rows[i]), kind, i)
         }
         shown += 1
         i += 1
@@ -2809,7 +2884,7 @@ fn draw_rows_paired(app: GuiApp, mut v: ui.View<GuiMsg>) -> u64 {
             continue
         }
         if kind is .Header {
-            diff_line(mut v, "d-$shown", app.diff_rows[i].text, kind)
+            diff_line(app, mut v, "d-$shown", app.diff_rows[i].text, kind, i)
             shown += 1
             i += 1
             continue
@@ -2819,15 +2894,18 @@ fn draw_rows_paired(app: GuiApp, mut v: ui.View<GuiMsg>) -> u64 {
             if paired {
                 let left = inline_text(app.diff_rows[i])
                 let right = inline_text(app.diff_rows[i + 1])
-                side_cell(mut v, "L-$shown", left, color_del_tint(), color_bad())
-                side_cell(mut v, "R-$shown", right, color_add_tint(), color_ok())
+                side_cell(app, mut v, "L-$shown", left, color_del_tint(), color_bad(), .Some(i))
+                side_cell(app, mut v, "R-$shown", right, color_add_tint(), color_ok(), .Some(i + 1))
             } else {
                 let left = if kind is .Add { "" } else { inline_text(app.diff_rows[i]) }
                 let right = if kind is .Del { "" } else { inline_text(app.diff_rows[i]) }
                 let left_tint = if kind is .Add { color_canvas() } else { line_tint(kind) }
                 let right_tint = if kind is .Del { color_canvas() } else { line_tint(kind) }
-                side_cell(mut v, "L-$shown", left, left_tint, row_color(kind))
-                side_cell(mut v, "R-$shown", right, right_tint, row_color(kind))
+                // Only a changed row carries buttons; a context row's side is just text.
+                let left_row: Option<u64> = if kind is .Del { .Some(i) } else { .None }
+                let right_row: Option<u64> = if kind is .Add { .Some(i) } else { .None }
+                side_cell(app, mut v, "L-$shown", left, left_tint, row_color(kind), left_row)
+                side_cell(app, mut v, "R-$shown", right, right_tint, row_color(kind), right_row)
             }
         }
         shown += 1

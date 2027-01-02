@@ -1,7 +1,8 @@
 /// The operations that touch a repository for real and would cost a user work if
 /// they broke: stage, unstage, commit and diff; discarding one file and discarding
-/// every change; and staging one hunk while the other stays in the tree. The parsers
-/// they exercise are covered by these, so they carry no tests of their own.
+/// every change; staging one hunk while the other stays in the tree; and staging,
+/// unstaging or reverting a single line inside a hunk. The parsers they exercise are
+/// covered by these, so they carry no tests of their own.
 namespace git_client
 
 fn git_ok(cwd: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -28,6 +29,21 @@ fn change_of(path: str, kind: ChangeKind, section: FileSection) -> FileChange {
         section: section,
         similarity: 0,
     }
+}
+
+/// The `parse_diff` row whose text is `text` exactly, or one past the last row when the
+/// diff does not hold it: `line_patch` then refuses, which is what a wrong index deserves.
+fn row_of_change(rows: Vec<DiffRow>, text: str) -> u64 {
+    let found = rows.len()
+    let i: u64 = 0u64
+    while i < rows.len() {
+        if rows[i].text == text {
+            found = i
+            break
+        }
+        i += 1u64
+    }
+    found
 }
 
 test "stage, unstage, commit and diff against a temporary repository" {
@@ -166,7 +182,7 @@ test "staging one hunk leaves the other in the working tree" {
             .None => "",
         }
         assert work_patch.len() > 0
-        apply_index_patch(dir, work_patch, .Stage)?
+        apply_index_patch(dir, work_patch, .Stage, "hunk")?
 
         // Only the first hunk reached the index.
         let staged = diff_of(dir, "lines.txt", true, .Modified)?
@@ -182,7 +198,94 @@ test "staging one hunk leaves the other in the working tree" {
             .Some(text) => text,
             .None => "",
         }
-        apply_index_patch(dir, staged_patch, .Unstage)?
+        apply_index_patch(dir, staged_patch, .Unstage, "hunk")?
+        let clean = diff_of(dir, "lines.txt", true, .Modified)?
+        assert clean.added == 0
+        assert clean.removed == 0
+    }
+}
+
+/// One line moves without its neighbour: the point of the feature, and the part a wrong
+/// fold would break. Git is the judge here — a patch that says one thing and means another
+/// is refused by `git apply`, so this test is the only proof the patch is well formed.
+test "one line of a hunk stages and reverts on its own" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gc-line-")?
+        defer std.r#test.TempDir.close_quiet(tmp)
+        let dir = tmp.path()
+        init_repo(dir)
+        let base: str = ""
+        let n: u64 = 1
+        while n <= 10 {
+            base.push("line $n\n")
+            n += 1
+        }
+        std.sys.write_text(std.path.join(dir, "lines.txt"), base)?
+        git_ok(dir, ["add", "--all"])
+        git_ok(dir, ["commit", "--quiet", "--message", "Initial"])
+        // Two edits on neighbouring lines, closer together than the three lines of context,
+        // so one hunk holds both and there is a second change to leave behind.
+        let edited: str = ""
+        let k: u64 = 1
+        while k <= 10 {
+            if k == 3 {
+                edited.push("ALPHA3\n")
+            } else if k == 4 {
+                edited.push("OMEGA4\n")
+            } else {
+                edited.push("line $k\n")
+            }
+            k += 1
+        }
+        std.sys.write_text(std.path.join(dir, "lines.txt"), edited)?
+
+        let work = diff_of(dir, "lines.txt", false, .Modified)?
+        let rows = parse_diff(work.diff)
+        let hunks: u64 = 0
+        for row in rows {
+            if row.kind is .Hunk { hunks += 1 }
+        }
+        assert hunks == 1
+
+        // Stage the first changed line alone.
+        let first = row_of_change(parse_diff(work.diff), "+ALPHA3")
+        let patch = match line_patch(work.diff, first, .Stage) {
+            .Some(text) => text,
+            .None => "",
+        }
+        assert patch.len() > 0
+        apply_line_patch(dir, patch, .Stage)?
+
+        // The index took that line and only that line; the file on disk kept both edits.
+        let staged = diff_of(dir, "lines.txt", true, .Modified)?
+        assert staged.diff.contains("+ALPHA3")
+        assert !staged.diff.contains("+OMEGA4")
+        let remaining = diff_of(dir, "lines.txt", false, .Modified)?
+        assert remaining.diff.contains("+OMEGA4")
+        assert !remaining.diff.contains("+ALPHA3")
+
+        // Revert the other line: it leaves the file, and the staged line stays staged.
+        let second = row_of_change(parse_diff(remaining.diff), "+OMEGA4")
+        let revert = match line_patch(remaining.diff, second, .Revert) {
+            .Some(text) => text,
+            .None => "",
+        }
+        assert revert.len() > 0
+        apply_line_patch(dir, revert, .Revert)?
+        let after = std.sys.Fs.read_text(std.path.join(dir, "lines.txt"))?
+        assert !after.contains("OMEGA4")
+        assert after.contains("ALPHA3")
+        let still_staged = diff_of(dir, "lines.txt", true, .Modified)?
+        assert still_staged.diff.contains("+ALPHA3")
+
+        // And unstaging that one line empties the index again.
+        let third = row_of_change(parse_diff(still_staged.diff), "+ALPHA3")
+        let unstage = match line_patch(still_staged.diff, third, .Unstage) {
+            .Some(text) => text,
+            .None => "",
+        }
+        assert unstage.len() > 0
+        apply_line_patch(dir, unstage, .Unstage)?
         let clean = diff_of(dir, "lines.txt", true, .Modified)?
         assert clean.added == 0
         assert clean.removed == 0
