@@ -10,3 +10,7 @@ Terminal=false
 Categories=Development;RevisionControl;Utility;
 Keywords=git;vcs;repository;
 StartupNotify=true
+# Blood names the Wayland app id after the window title, so it is `git-client` for
+# `Git Client`; the X11 class follows the binary's name. This line is what a taskbar
+# matches to find `Icon=` above.
+StartupWMClass=git-client

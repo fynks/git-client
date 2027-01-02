@@ -26,6 +26,19 @@ Rules that bite here, in the order they bit:
 - `///` must touch the item it documents. Tests and `fn`s share one namespace, so keep the names
   distinct.
 
+## Icons
+A glyph is two files: the vendored Lucide SVG in `icons/`, and the arm of the same name in
+`icons.blood`, which carries the markup again because the canvas strokes it
+(`<path>`, `<circle>`, `<line>`, `<polyline>`, `<rect>`). Draw through `lucide_icon`, at
+`ICON_ROW` beside text, `ICON_BTN` in a square button, or `ICON_MARK` for the welcome mark.
+One concept, one glyph: `x` closes, `plus`/`minus` stage, `save` writes, `refresh-cw` refreshes.
+
+## Packaging
+`packaging/git-client.desktop` is the only desktop entry: both the Arch builder and
+`packaging/install-local.sh` rewrite its `Exec=` line and install it with the icons, because a
+taskbar finds the window's icon through it. `CI` runs `bash -n` over every script in
+`packaging/`, since `blood lint` cannot see them.
+
 ## Build and test — locally first
 Blood installs with `curl -fsSL https://blood-lang.org/install.sh | sh`; `blood update` moves it.
 Linux needs Clang **19+** (that is what `pkg/ui` requires), a Vulkan driver, **wgpu-native v29 in

@@ -167,6 +167,10 @@ jobs:
         run: |
           set -o pipefail
           blood lint --dead --entry git_client.main 2>&1 | tee /tmp/lint.log
+          # The installers are shell, which `blood lint` never looks at.
+          for script in packaging/install-local.sh packaging/arch/*.sh; do
+            bash -n "$script"
+          done
 
       - name: Bandage
         env:
