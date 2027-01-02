@@ -319,6 +319,25 @@ pub fn scroll_for_line(line: u64) -> f32 {
     if line > 2u64 { (line - 2u64).to_f32() * EDITOR_LINE_H } else { 0.0 }
 }
 
+/// How far down a document of `lines` lines may be scrolled: the bottom of its
+/// last line at the bottom of a view `view_h` high. A document shorter than its
+/// view does not scroll at all.
+pub fn editor_most(lines: u64, view_h: f32) -> f32 {
+    let content = lines.to_f32() * EDITOR_LINE_H
+    if content > view_h { content - view_h } else { 0.0 }
+}
+
+/// Puts the open pane at `top`, leaving the selection where the user left it, and
+/// says whether the write landed: a pane that has been replaced since refuses it,
+/// which is how a glide over a closed file stops instead of drifting.
+pub fn set_editor_top(mut ed: EditorState, top: f32) -> bool {
+    let selection = match ed.doc.session(ed.pane) {
+        .Some(session) => session.selection,
+        .None => return false,
+    }
+    ed.doc.position(ed.pane, ed.doc.rev(), selection, top)
+}
+
 /// One hit of an in-file search. Copy: rows read it out of a list every frame.
 @derive(Copy, Eq)
 pub struct SearchHit {

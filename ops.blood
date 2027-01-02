@@ -331,6 +331,41 @@ pub fn discard_file(repo: str, file: FileChange) -> () needs { std.sys.Env, std.
     ensure_ok("Discarding the file", ["restore"], run_git_bytes(repo, argv, .{ timeout_ms: 30000 }))?
 }
 
+/// Throw away every work-tree change in `files`, the list the panel showed.
+///
+/// One `git restore` for the tracked paths and one `git clean` for the untracked
+/// ones, each asked for exactly the paths on that list, so nothing the user could
+/// not see is touched. Both run over the byte-exact names Git reported, as every
+/// other command here does.
+pub fn discard_all(repo: str, files: Vec<FileChange>) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let tracked: Vec<std.bytes.Bytes> = []
+    let untracked: Vec<std.bytes.Bytes> = []
+    for file in files {
+        if file.section is .Staged { continue }
+        if file.kind is .Untracked {
+            untracked.push(file.path_bytes.clone())
+        } else {
+            for p in change_paths(file) { tracked.push(p.clone()) }
+        }
+    }
+    if tracked.len() > 0 {
+        let argv: Vec<std.bytes.Bytes> = []
+        argv.push(word("restore"))
+        argv.push(word("--worktree"))
+        argv.push(word("--"))
+        for p in tracked { argv.push(p.clone()) }
+        ensure_ok("Discarding the changes", ["restore"], run_git_bytes(repo, argv, .{ timeout_ms: 60000 }))?
+    }
+    if untracked.len() > 0 {
+        let argv: Vec<std.bytes.Bytes> = []
+        argv.push(word("clean"))
+        argv.push(word("-f"))
+        argv.push(word("--"))
+        for p in untracked { argv.push(p.clone()) }
+        ensure_ok("Discarding the changes", ["clean"], run_git_bytes(repo, argv, .{ timeout_ms: 60000 }))?
+    }
+}
+
 // Which way a patch moves a hunk: into the index, or back out of it.
 @derive(Copy, Eq)
 pub enum PatchDirection {

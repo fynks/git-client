@@ -11,8 +11,6 @@ pub enum GuiMsg {
     Push
     StageAll
     UnstageAll
-    Commit
-    ToggleAmend
     UndoCommitAsk
     UndoCommitYes
     SetDiffMode { side: bool }
@@ -58,10 +56,13 @@ pub enum GuiMsg {
     FindClose
     FindQueryEdited { text: str }
     FindStep { forward: bool }
-    /// A wheel or touchpad scroll over the file's text: `dy` points down, `precise`
-    /// marks a trackpad's fine delta rather than a mouse notch, and `view_h` is the
-    /// editor's own height, which the scroll is clamped to.
-    EditorScroll { dy: f32, precise: bool, view_h: f32 }
+    /// A wheel or trackpad scroll over the file's text: `dy` points down, `precise`
+    /// marks a trackpad's fine delta rather than a mouse notch, `fast` marks Alt,
+    /// and `view_h` is the editor's own height, which the scroll is clamped to.
+    EditorScroll { dy: f32, precise: bool, fast: bool, view_h: f32 }
+    /// One frame of a glide: `ticket` names the glide it belongs to, so a tick that
+    /// a newer notch outran cannot move the view.
+    EditorScrollTick { ticket: u64 }
     /// The pointer went down in the text, so the pane holds the keyboard.
     EditorEngaged
     /// The pointer went down in the query field, so the pane does not.
@@ -71,7 +72,41 @@ pub enum GuiMsg {
     EditorSaveAndContinue
     EditorDiscardAndContinue
     EditorCancelPending
+    /// The one Commit button, which says what it will do and does it.
+    CommitPrimary
+    /// Commit and then follow it with what the caret was asked for, remembering
+    /// that choice so the button keeps saying it.
+    CommitAs { post: PostCommit }
+    /// Amend the last commit, from the caret's list.
+    CommitAmend
+    /// Stage everything, then commit it.
+    StageAllCommit
+    /// The caret beside Commit: open or shut the list of what else it can do.
+    ToggleCommitMenu
+    /// Throw away every change in the Changes list, after asking.
+    DiscardAllAsk
     Quit
+}
+
+/// What follows a commit, once it lands: nothing, a push, or a pull and then a
+/// push. The caret beside Commit picks it and the app remembers it, so the one
+/// button keeps saying what it will do.
+@derive(Copy, Eq)
+pub enum PostCommit {
+    Nothing
+    Push
+    Sync
+}
+
+/// What the one Commit button stands for right now. It walks the same ladder
+/// Source Control walks elsewhere: commit what is staged, else sync what the branch
+/// owes its remote, else publish a branch that has no remote yet.
+@derive(Copy, Eq)
+pub enum CommitVerb {
+    Commit
+    Sync
+    Publish
+    None
 }
 
 /// The sidebar's two views, one per activity-bar tab: the file tree, and Source
@@ -89,6 +124,7 @@ pub enum GuiDialog {
     Clone
     Branches
     ConfirmDiscard
+    ConfirmDiscardAll
     Help
     UndoCommit
     EditorUnsaved
@@ -165,6 +201,15 @@ pub struct GuiApp {
     /// Expanded directory paths.
     pub tree_open: Vec<str>
     pub tree_truncated: bool
+    /// The code pane gliding to where a wheel notch sent it, or none at rest.
+    pub glide: Option<ScrollGlide>
+    /// The glide handed out last: a tick for an older one is dropped, so two
+    /// glides cannot write the same pane by turns.
+    pub glide_ticket: u64
+    /// What follows the next commit, picked in the commit button's caret.
+    pub post_commit: PostCommit
+    /// Whether the caret's list of commit variants is open.
+    pub commit_menu: bool
 }
 
 pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -211,6 +256,10 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         tree_rows: [],
         tree_open: [],
         tree_truncated: false,
+        glide: .None,
+        glide_ticket: 0,
+        post_commit: .Nothing,
+        commit_menu: false,
     }
     if app.status.open { load_gui_diff_boot(app) } else { app }
 }
@@ -308,6 +357,7 @@ fn ask_editor_guard(mut app: GuiApp, pending: EditorPending) {
 /// this: `ui.SharedDocument` owns the text, so nothing else keeps a copy.
 fn close_editor(mut app: GuiApp) {
     app.editor = .None
+    app.glide = .None
     app.editor_mode = false
     reset_find(mut app)
 }
@@ -694,8 +744,12 @@ fn apply_editor_change(mut app: GuiApp, move change: ui.EditorChange, mut cmds: 
     }
 }
 
-/// Esc: the in-file search row, then a dialog.
+/// Esc: the in-file search row, the caret's list, then a dialog.
 fn dismiss_overlays(mut app: GuiApp) {
+    if app.commit_menu {
+        app.commit_menu = false
+        return
+    }
     if app.find_open {
         app.find_open = false
         return
@@ -791,7 +845,7 @@ fn refresh_find(mut app: GuiApp) {
 fn editor_input(ev: ui.InputEvent) -> ui.Reply<GuiMsg> {
     let h = ev.rect.h
     match ev.kind {
-        .Wheel { dy, precise, .. } => ui.Reply.Send(GuiMsg.EditorScroll { dy: dy, precise: precise, view_h: h }),
+        .Wheel { dy, precise, .. } => ui.Reply.Send(GuiMsg.EditorScroll { dy: dy, precise: precise, fast: ev.mods.opt, view_h: h }),
         _ => ui.Reply.Pass,
     }
 }
@@ -802,6 +856,9 @@ fn editor_input(ev: ui.InputEvent) -> ui.Reply<GuiMsg> {
 fn jump_to_hit(mut app: GuiApp, index: u64, grab: bool, mut cmds: ui.Cmds<GuiMsg>) {
     if index >= app.find_hits.len() { return }
     app.find_index = index
+    // A jump is a scroll of its own: a glide still running would drag the view
+    // back off the hit it was sent to.
+    app.glide = .None
     let hit = app.find_hits[index]
     // `position` writes the pane's selection and scroll together, and the scroll is
     // what moves the view: a caret alone leaves the line where the view already was.
@@ -822,32 +879,54 @@ fn jump_to_hit(mut app: GuiApp, index: u64, grab: bool, mut cmds: ui.Cmds<GuiMsg
     }
 }
 
-/// One wheel or touchpad step over the text. The editor takes its scroll from the
-/// pane, but only while it is not focused, so the focus is dropped first and the
-/// value is clamped to the document the way the editor would clamp it. A mouse
-/// notch arrives as a 120-point step in this toolkit; half of that is three lines,
-/// the usual desktop pace. Trackpad deltas are already point-precise and pass
-/// through unscaled.
-fn scroll_editor(mut app: GuiApp, dy: f32, precise: bool, view_h: f32, mut cmds: ui.Cmds<GuiMsg>) {
+/// Milliseconds from a fixed point, which is what a glide is timed in. The
+/// monotonic clock rather than the wall clock: a glide of 125 ms must not be
+/// stretched or cut short by the system setting its own time.
+fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.now().to_i64() / NS_PER_MS
+}
+
+/// One wheel or trackpad step over the text, which the view glides to rather than
+/// jumping to.
+///
+/// A mouse notch is animated over VS Code's 125 ms ease so the eye can follow it,
+/// and notches that land while it is running are taken on from where the view is
+/// drawn, so they add up instead of restarting. A trackpad's own point deltas are
+/// already smooth and are written straight through. The editor takes its scroll
+/// from the pane only while it is not focused, so the focus is dropped first.
+fn scroll_editor(mut app: GuiApp, dy: f32, precise: bool, fast: bool, view_h: f32, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Clock } {
     if !(std.f32.is_finite(dy)) || !(std.f32.is_finite(view_h)) { return }
-    let step = if precise { dy } else { dy * 0.5 }
+    let step = wheel_step(dy, precise, fast, EDITOR_LINE_H)
+    if step == 0.0 { return }
     match app.editor.take() {
         .Some(ed) => {
-            let lines = ed.doc.line_count()
-            let content = lines.to_f32() * EDITOR_LINE_H
-            let most = if content > view_h { content - view_h } else { 0.0 }
-            let from = match ed.doc.session(ed.pane) {
-                .Some(sess) => sess.scroll_y,
-                .None => 0.0,
+            let most = editor_most(ed.doc.line_count(), view_h)
+            let now = now_ms()
+            let gliding = app.glide
+            // Where the view is drawn right now: a glide already under way is
+            // somewhere between its ends, and a notch takes it on from there.
+            let from = match gliding {
+                .Some(glide) => glide_now(glide, now),
+                .None => match ed.doc.session(ed.pane) {
+                    .Some(session) => session.scroll_y,
+                    .None => 0.0,
+                },
             }
-            let top = from + step
-            if top < 0.0 { top = 0.0 }
-            if top > most { top = most }
-            let sel = match ed.doc.session(ed.pane) {
-                .Some(sess) => sess.selection,
-                .None => ui.doc.Selection { anchor: 0u64, caret: 0u64 },
+            let to = clamp_top(from + step, most)
+            if precise {
+                // A trackpad is fine-grained already: no animation, no ticket.
+                app.glide = .None
+                let _moved = set_editor_top(mut ed, to)
+            } else if glide_moves(from, to) {
+                app.glide_ticket += 1
+                let ticket = app.glide_ticket
+                let glide = glide_start(from, to, view_h, most, now, ticket)
+                app.glide = .Some(glide)
+                // The glide's own first frame lands with the notch, so the view answers
+                // the wheel at once and the ticks only carry it the rest of the way.
+                let _drawn = set_editor_top(mut ed, glide_now(glide, now))
+                cmds.after(std.time.millis(GLIDE_TICK_MS), .EditorScrollTick { ticket: ticket })
             }
-            let _moved = ed.doc.position(ed.pane, ed.doc.rev(), sel, top)
             app.editor = .Some(ed)
         },
         .None => {},
@@ -857,6 +936,30 @@ fn scroll_editor(mut app: GuiApp, dy: f32, precise: bool, view_h: f32, mut cmds:
         app.editor_focused = false
         cmds.focus(ui.Id.none())
     }
+}
+
+/// One frame of a glide: writes the pane where the ease has got to and asks for the
+/// next frame until the glide sits on its destination. A tick for a glide that a
+/// newer notch replaced, or for a pane that has since been closed, stops here.
+fn scroll_tick(mut app: GuiApp, ticket: u64, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Clock } {
+    let .Some(glide) = app.glide else { return }
+    if glide.ticket != ticket { return }
+    let now = now_ms()
+    let top = glide_now(glide, now)
+    let landed = glide_arrived(glide, now)
+    let moved = match app.editor.take() {
+        .Some(ed) => {
+            let written = set_editor_top(mut ed, top)
+            app.editor = .Some(ed)
+            written
+        },
+        .None => false,
+    }
+    if landed || !moved {
+        app.glide = .None
+        return
+    }
+    cmds.after(std.time.millis(GLIDE_TICK_MS), .EditorScrollTick { ticket: ticket })
 }
 
 /// Next or previous hit, wrapping at either end.
@@ -942,7 +1045,170 @@ fn select_change_path(mut app: GuiApp, path: str, section: FileSection) needs { 
     load_gui_diff(mut app)
 }
 
-pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// What the one Commit button stands for right now: the same ladder Source Control
+/// walks, in this app's words. Commit what is staged; else sync what the branch owes
+/// its remote; else publish a branch that has no remote yet.
+fn commit_verb(app: GuiApp) -> CommitVerb {
+    if !app.status.open { return .None }
+    if app.amend || app.status.staged_count > 0 { return .Commit }
+    let branch = app.status.branch.clone()
+    if branch.upstream.len() > 0 && (branch.has_ahead || branch.has_behind) { return .Sync }
+    if branch.upstream.len() == 0 && !branch.unborn && branch.head.len() > 0 && app.status.remotes.len() > 0 { return .Publish }
+    .None
+}
+
+/// The glyph on the Commit button, which changes with the verb.
+fn commit_icon(app: GuiApp) -> str {
+    let verb = commit_verb(app)
+    if verb is .Commit && app.amend { return "pencil" }
+    match verb {
+        .Commit => "check",
+        .Sync => "refresh-cw",
+        .Publish => "arrow-up",
+        .None => "check",
+    }
+}
+
+/// What the Commit button says it will do. The words are the promise: the caret
+/// beside it changes them, so the button never does something the label did not name.
+fn commit_label(app: GuiApp) -> str {
+    let verb = commit_verb(app)
+    if verb is .Commit {
+        if app.amend { return "Amend commit" }
+        if app.post_commit is .Push { return "Commit & push" }
+        if app.post_commit is .Sync { return "Commit & sync" }
+        return "Commit"
+    }
+    if verb is .Sync {
+        let branch = app.status.branch.clone()
+        let behind = if branch.has_behind { " ${branch.behind}↓" } else { "" }
+        let ahead = if branch.has_ahead { " ${branch.ahead}↑" } else { "" }
+        return "Sync$behind$ahead"
+    }
+    if verb is .Publish { return "Publish branch" }
+    "Commit"
+}
+
+/// Whether the Commit button may run. Staged work is what gives a commit something
+/// to say; a branch that owes its remote work of its own is work too.
+fn commit_ready(app: GuiApp) -> bool {
+    let verb = commit_verb(app)
+    if verb is .None { return false }
+    if verb is .Commit { return app.amend || app.status.staged_count > 0 }
+    true
+}
+
+/// The one Commit button, whatever it currently stands for.
+fn commit_primary(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let verb = commit_verb(app)
+    let post = app.post_commit
+    match verb {
+        .Commit => commit_and(mut app, post),
+        .Sync => sync_now(mut app),
+        .Publish => publish_now(mut app),
+        .None => {},
+    }
+}
+
+/// Commit, then what was asked to follow it. The choice is remembered, so the
+/// button goes on saying it: pick Commit & push once and it stays Commit & push.
+fn commit_and(mut app: GuiApp, post: PostCommit) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match try commit_message(app.status.repo_path, app.commit, app.amend) {
+        .Ok(_) => {
+            app.commit = ""
+            app.amend = false
+            app.post_commit = post
+            reload_gui(mut app)
+            match post {
+                .Nothing => gui_note(mut app, false, "Committed."),
+                .Push => commit_then_push(mut app),
+                .Sync => commit_then_sync(mut app),
+            }
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+/// The commit landed, so a failed push says the commit is safe before it says what
+/// went wrong.
+fn commit_then_push(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match try push_branch(mut app.state, app.status) {
+        .Ok(_) => {
+            reload_gui(mut app)
+            gui_note(mut app, false, "Committed and pushed.")
+        },
+        .Err(e) => gui_note(mut app, true, "Committed. ${e.message}"),
+    }
+}
+
+/// Commit & sync: pull, then push.
+fn commit_then_sync(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match try pull_remote(mut app.state, app.status) {
+        .Ok(_) => reload_gui(mut app),
+        .Err(e) => {
+            gui_note(mut app, true, "Committed. ${e.message}")
+            return
+        },
+    }
+    match try push_branch(mut app.state, app.status) {
+        .Ok(_) => {
+            reload_gui(mut app)
+            gui_note(mut app, false, "Committed, pulled and pushed.")
+        },
+        .Err(e) => gui_note(mut app, true, "Committed and pulled. ${e.message}"),
+    }
+}
+
+/// Sync with nothing left to commit: pull, then push, which is what the button
+/// offers when the branch is ahead of its upstream, behind it, or both.
+fn sync_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match try pull_remote(mut app.state, app.status) {
+        .Ok(_) => reload_gui(mut app),
+        .Err(e) => {
+            gui_note(mut app, true, e.message)
+            return
+        },
+    }
+    match try push_branch(mut app.state, app.status) {
+        .Ok(_) => {
+            reload_gui(mut app)
+            gui_note(mut app, false, "Synced.")
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+/// A branch with no upstream: push it and set the upstream. `push_branch` adds `-u`
+/// when Git says there is none yet, so this is the start of the branch's remote.
+fn publish_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match try push_branch(mut app.state, app.status) {
+        .Ok(_) => {
+            reload_gui(mut app)
+            gui_note(mut app, false, "Branch published.")
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+/// Throws away every change the Changes list shows, once the dialog has said yes.
+/// The list is copied first, because the reload that follows replaces it.
+fn discard_all_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let files: Vec<FileChange> = []
+    let i: u64 = 0
+    while i < app.status.files.len() {
+        files.push(app.status.files[i].clone())
+        i += 1
+    }
+    match try discard_all(app.status.repo_path, files) {
+        .Ok(_) => {
+            reload_gui(mut app)
+            gui_note(mut app, false, "Discarded every change.")
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     // Any new action clears the last notice, so a message never stays on screen.
     app.toast = ""
     match move msg {
@@ -988,8 +1254,12 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             }
         },
         .ToggleSidebar => app.sidebar_open = !app.sidebar_open,
-        .EditorScroll { dy, precise, view_h } => scroll_editor(mut app, dy, precise, view_h, mut cmds),
-        .EditorEngaged => app.editor_focused = true,
+        .EditorScroll { dy, precise, fast, view_h } => scroll_editor(mut app, dy, precise, fast, view_h, mut cmds),
+        .EditorScrollTick { ticket } => scroll_tick(mut app, ticket, mut cmds),
+        .EditorEngaged => {
+            app.editor_focused = true
+            app.glide = .None
+        },
         .FindEngaged => app.editor_focused = false,
         .FindOpen => {
             // The bar lives inside the editor panel, so it only opens over one.
@@ -1012,7 +1282,6 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .FindStep { forward } => step_find(mut app, forward, mut cmds),
         .ToggleStaged => app.staged_open = !app.staged_open,
         .ToggleChanges => app.changes_open = !app.changes_open,
-        .ToggleAmend => app.amend = !app.amend,
         .Help => app.dialog = .Help,
         .OpenBranches => {
             app.dialog = .Branches
@@ -1123,22 +1392,53 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
                 .Err(e) => gui_note(mut app, true, e.message),
             }
         },
-        .Commit => {
-            match try commit_message(app.status.repo_path, app.commit, app.amend) {
+        .CommitPrimary => commit_primary(mut app),
+        .CommitAs { post } => {
+            app.commit_menu = false
+            // The list may be pressed with nothing staged; say so rather than
+            // letting Git refuse the commit with a sentence about the index.
+            if commit_ready(app) {
+                commit_and(mut app, post)
+            } else {
+                gui_note(mut app, true, "Stage a change first: there is nothing to commit.")
+            }
+        },
+        .CommitAmend => {
+            app.commit_menu = false
+            app.amend = true
+            // `git commit --amend` needs the message it is to carry: with an empty
+            // box the amend stays armed and the button offers to run it, so nothing
+            // is committed by a press that had nothing to say.
+            if app.commit.trim().len() == 0 {
+                gui_note(mut app, true, "Write the message the amended commit should carry, then press Amend commit.")
+            } else {
+                let post = app.post_commit
+                commit_and(mut app, post)
+            }
+        },
+        .StageAllCommit => {
+            app.commit_menu = false
+            match try stage_all(app.status.repo_path) {
                 .Ok(_) => {
-                    app.commit = ""
-                    app.amend = false
                     reload_gui(mut app)
-                    gui_note(mut app, false, "Committed.")
+                    let post = app.post_commit
+                    commit_and(mut app, post)
                 },
                 .Err(e) => gui_note(mut app, true, e.message),
             }
         },
+        .ToggleCommitMenu => app.commit_menu = !app.commit_menu,
+        .DiscardAllAsk => app.dialog = .ConfirmDiscardAll,
         .DiscardAsk { index } => {
             app.discard_index = index
             app.dialog = .ConfirmDiscard
         },
         .ConfirmYes => {
+            if app.dialog is .ConfirmDiscardAll {
+                app.dialog = .None
+                discard_all_now(mut app)
+                return
+            }
             if app.discard_index < app.status.files.len() {
                 let file = app.status.files[app.discard_index].clone()
                 match try discard_file(app.status.repo_path, file) {
@@ -1815,8 +2115,51 @@ fn draw_explorer(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
-/// Source Control: the commit box, then the change lists. The lists scroll together
-/// under it, so a long change list scrolls instead of pushing the box away.
+/// The caret beside Commit: one square control at the primary button's height, so
+/// the pair reads as one split button. Its glyph turns while the list is open.
+fn caret_btn(mut v: ui.View<GuiMsg>, key: str, name: str, open: bool, move msg: GuiMsg) {
+    draw_button(mut v, key, if open { "chevron-up" } else { "chevron-down" }, "", .Secondary, .Control, .Hug, .Center)
+    v.describe_label(name)
+    v.on_click(move msg)
+}
+
+/// One row of the caret's list: a glyph, the words, and a tick when it is the
+/// variant the button already promises. It acts on the press, as a commit variant
+/// should, and the tick then moves to it.
+fn commit_menu_row(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, chosen: bool, tone: Tone, move msg: GuiMsg) {
+    let mark = if chosen { "check" } else { icon.clone() }
+    draw_button(mut v, key, mark, label, tone, .Control, .Fill, .Start)
+    v.describe_label(label)
+    v.on_click(move msg)
+}
+
+/// The Commit button's caret, drawn in place under it: every way to commit, then
+/// the two housekeeping actions the flow needs. In place rather than floating, so
+/// it cannot cover the change lists it belongs to, and one that is already open is
+/// shut by the same caret or by Esc.
+fn draw_commit_menu(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let menu = v.style(ui.Style {
+        bg: .Some(color_elevated()),
+        radius: RADIUS,
+        pad: pad_all(SPACE_1),
+        ..ui.Style.plain()
+    })
+    v.col("commit-menu", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1, style: menu }) { mut v =>
+        commit_menu_row(mut v, "cm-now", "check", "Commit", app.post_commit is .Nothing, .Ghost, .CommitAs { post: .Nothing })
+        commit_menu_row(mut v, "cm-push", "arrow-up", "Commit & push", app.post_commit is .Push, .Ghost, .CommitAs { post: .Push })
+        commit_menu_row(mut v, "cm-sync", "refresh-cw", "Commit & sync", app.post_commit is .Sync, .Ghost, .CommitAs { post: .Sync })
+        commit_menu_row(mut v, "cm-amend", "pencil", "Amend the last commit", app.amend, .Ghost, .CommitAmend)
+        commit_menu_row(mut v, "cm-stage", "plus", "Stage all & commit", false, .Ghost, .StageAllCommit)
+        if app.status.unstaged_count > 0 {
+            commit_menu_row(mut v, "cm-discard", "trash-2", "Discard all changes", false, .Danger, .DiscardAllAsk)
+        }
+        commit_menu_row(mut v, "cm-undo", "rotate-ccw", "Undo the last commit", false, .Ghost, .UndoCommitAsk)
+    }
+}
+
+/// Source Control: the commit box, one button for the whole commit flow, then the
+/// change lists. The lists scroll together under it, so a long change list scrolls
+/// instead of pushing the box away.
 fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let panel = fill(mut v, color_surface(), color_text())
     let staged_n: u64 = 0
@@ -1831,20 +2174,20 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
         // tab is for, and VS Code puts the box there too.
         v.field("commit", "Message (Ctrl+Enter to commit)", app.commit, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: COMMIT_H }, style: message_style }, { move text => GuiMsg.CommitEdited { text: text } })
         v.describe_label("Commit message, Ctrl+Enter to commit")
+        // One button for the commit flow, and a caret for the ways it can go. The
+        // label names what it will do this press — Commit, Commit & push, Sync or
+        // Publish branch — so the panel never needs a second row of verbs.
         v.row("commit-row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
-            let label = if app.amend { "Amend commit" } else { "Commit" }
-            // Commit needs staged changes, or an amend to rewrite.
-            if app.amend || app.status.staged_count > 0 {
-                button_wide(mut v, "commit-btn", "check", label, .Primary, .Commit)
+            let icon = commit_icon(app)
+            let label = commit_label(app)
+            if commit_ready(app) {
+                button_wide(mut v, "commit-btn", icon, label, .Primary, .CommitPrimary)
             } else {
-                disabled_btn(mut v, "commit-btn", "check", label, .Fill)
+                disabled_btn(mut v, "commit-btn", icon, label, .Fill)
             }
-            if app.amend {
-                button(mut v, "amend", "pencil", "Amend", .Warn, .ToggleAmend)
-            } else {
-                button(mut v, "amend", "pencil", "Amend", .Secondary, .ToggleAmend)
-            }
+            caret_btn(mut v, "commit-more", if app.commit_menu { "Hide the commit choices" } else { "More commit choices" }, app.commit_menu, .ToggleCommitMenu)
         }
+        if app.commit_menu { draw_commit_menu(app, mut v) }
         v.scroll("scm-sections", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.row("staged-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
                 fold_head(mut v, "staged", "Staged", "${app.status.staged_count}", app.staged_open, .ToggleStaged)
@@ -1858,7 +2201,10 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
             }
             v.row("changes-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
                 fold_head(mut v, "changes", "Changes", "${app.status.unstaged_count}", app.changes_open, .ToggleChanges)
-                if app.status.unstaged_count > 0 { action_btn(mut v, "stage-all", "plus", "Stage all", .Ghost, .StageAll) }
+                if app.status.unstaged_count > 0 {
+                    icon_btn(mut v, "discard-all", "trash-2", "Discard all changes", .Danger, .DiscardAllAsk)
+                    action_btn(mut v, "stage-all", "plus", "Stage all", .Ghost, .StageAll)
+                }
             }
             if app.changes_open {
                 if changes_n == 0 { empty_row(mut v, "changes-empty", "No changes") }
@@ -2235,7 +2581,7 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
     v.col("workbench", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         // On Linux, Blood maps Ctrl to `cmd` and the Super key to `ctrl`.
         v.key(.Char { ch: 'r' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Refresh)
-        v.key(.Enter, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Commit)
+        v.key(.Enter, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .CommitPrimary)
         v.key(.Char { ch: 's' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorSave)
         v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .FindOpen)
         v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .OpenRepo)
@@ -2330,6 +2676,7 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.label("Ctrl+S   Save the open file")
             v.label("Ctrl+F   Find in the open file, Enter for the next match")
             v.label("Ctrl+B   Show or hide the sidebar")
+            v.label("Alt+wheel   Scroll the code faster")
             v.label("Ctrl+Z / Ctrl+Shift+Z   Undo / redo in the editor")
             v.label("Ctrl+W   Close the open file")
             v.label("Ctrl+Q   Quit")
@@ -2350,6 +2697,15 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.row("discard-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
                 button(mut v, "discard-no", "", "Cancel", .Secondary, .ConfirmNo)
                 button(mut v, "discard-yes", "trash-2", "Discard", .Danger, .ConfirmYes)
+            }
+        }
+    }
+    if app.dialog is .ConfirmDiscardAll {
+        ui.kit.dialog(mut v, "discard-all", true, "Discard every change", ui.tokens.Theme.Dark, .ConfirmNo) { mut v =>
+            v.label("Discard all ${app.status.unstaged_count} changes in the working tree? This cannot be undone. Staged changes and commits stay where they are.")
+            v.row("discard-all-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "discard-all-no", "", "Cancel", .Secondary, .ConfirmNo)
+                button(mut v, "discard-all-yes", "trash-2", "Discard all", .Danger, .ConfirmYes)
             }
         }
     }
@@ -2470,7 +2826,7 @@ fn draw_editor_overlays(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
-pub fn start_gui() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
+pub fn start_gui() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, ui.WindowHost } {
     let app = new_gui()
     ui.app.run("Git Client", 1280.0, 800.0, app, gui_draw, gui_update)
 }

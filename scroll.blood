@@ -1,0 +1,128 @@
+/// Smooth scrolling for the code pane: the glide one wheel notch, one page step or
+/// one jump shares, so the view arrives where it was sent instead of teleporting.
+///
+/// The shape is VS Code's `SMOOTH_SCROLLING_TIME`, which is what CodeRed copies:
+/// 125 ms of cubic ease-out, and a way longer than two and a half screens is cut
+/// short in the middle — the eye cannot follow a blur, so the glide skips the
+/// middle and eases into the destination instead. A notch arriving mid-glide takes
+/// the view on from where it is drawn, so notches add up and a reversal turns
+/// around at once instead of replaying from the start.
+///
+/// Nothing here draws or knows about `pkg/ui`: a glide is two offsets, the
+/// viewport it crosses, the document's end, and a clock reading.
+namespace git_client
+
+/// How long one glide takes, in milliseconds, and the head start it gives itself:
+/// upstream pretends the animation started 10 ms ago, so the first frame already
+/// shows movement and a notch answers at once.
+pub const GLIDE_MS: i64 = 125
+pub const GLIDE_AHEAD_MS: i64 = 10
+/// The tick that carries a glide on: one frame at 60 Hz.
+pub const GLIDE_TICK_MS: i64 = 16
+/// Nanoseconds in a millisecond: the clock reads nanoseconds, a glide is timed in
+/// milliseconds.
+pub const NS_PER_MS: i64 = 1_000_000
+/// What this toolkit's wheel reports. A mouse notch is 120 points, which the code
+/// pane walks three lines for, the usual desktop pace; Alt takes a notch five
+/// times as far, as VS Code's fast scroll does.
+pub const NOTCH_POINTS: f32 = 120.0
+pub const NOTCH_LINES: f32 = 3.0
+pub const FAST_SCROLL: f32 = 5.0
+/// How far along a composed glide its first phase ends, and how many viewports a
+/// way has to be before the glide is composed at all.
+const GLIDE_CUT: f32 = 0.33
+const GLIDE_SPAN: f32 = 2.5
+
+/// A view on its way to where it was sent: where it set off, where it is going,
+/// the viewport it crosses, how far down the document may be scrolled, when it set
+/// off, and which glide this is — a tick a newer glide outran is recognised and
+/// dropped rather than teleporting the view back.
+@derive(Copy)
+pub struct ScrollGlide {
+    pub from: f32
+    pub to: f32
+    pub view: f32
+    pub most: f32
+    pub since: i64
+    pub ticket: u64
+}
+
+/// One wheel or trackpad step, in points.
+///
+/// A mouse notch is scaled from the toolkit's 120-point notch to three lines, so a
+/// notch moves the same distance whatever the font's pitch; a trackpad's own point
+/// delta passes through untouched, because it is already as fine as the screen.
+/// Alt multiplies either, which is fast scroll.
+pub fn wheel_step(dy: f32, precise: bool, fast: bool, line_h: f32) -> f32 {
+    if !(std.f32.is_finite(dy)) || !(std.f32.is_finite(line_h)) { return 0.0 }
+    let step = if precise { dy } else { dy / NOTCH_POINTS * NOTCH_LINES * line_h }
+    if fast { step * FAST_SCROLL } else { step }
+}
+
+/// A scroll that stays inside the document: never above the first line, never past
+/// the last one's bottom. `most` is how far down the document goes.
+pub fn clamp_top(y: f32, most: f32) -> f32 {
+    if !(std.f32.is_finite(y)) { return 0.0 }
+    let end = if std.f32.is_finite(most) && most > 0.0 { most } else { 0.0 }
+    if y < 0.0 { 0.0 } else if y > end { end } else { y }
+}
+
+/// VS Code's ease, `outCubic`: quick away, slow into the destination.
+fn out_cubic(t: f32) -> f32 {
+    let rest = 1.0 - t
+    1.0 - rest * rest * rest
+}
+
+/// Where a glide from `from` to `to` is once `done` of it is over: `0.0` at the
+/// start, `1.0` at the destination.
+///
+/// A way longer than two and a half viewports is composed of two eases: the first
+/// third runs three quarters of a viewport, the rest runs from three quarters of a
+/// viewport before the destination to the destination. The middle is skipped on
+/// purpose — a long blur is not readable, and upstream does the same.
+pub fn glide_at(from: f32, to: f32, view: f32, done: f32) -> f32 {
+    if !(std.f32.is_finite(from)) || !(std.f32.is_finite(to)) { return 0.0 }
+    let t = if done < 0.0 { 0.0 } else if done > 1.0 { 1.0 } else { done }
+    let way = if to > from { to - from } else { from - to }
+    if view > 0.0 && way > GLIDE_SPAN * view {
+        let sign: f32 = if from < to { 1.0 } else { -1.0 }
+        let near = from + sign * 0.75 * view
+        let far = to - sign * 0.75 * view
+        if t < GLIDE_CUT {
+            from + (near - from) * out_cubic(t / GLIDE_CUT)
+        } else {
+            far + (to - far) * out_cubic((t - GLIDE_CUT) / (1.0 - GLIDE_CUT))
+        }
+    } else {
+        from + (to - from) * out_cubic(t)
+    }
+}
+
+/// A glide from `from` to `to` that set off at `now`, in milliseconds. The caller
+/// clamps both ends; `glide_now` clamps everything it hands back as well.
+pub fn glide_start(from: f32, to: f32, view: f32, most: f32, now: i64, ticket: u64) -> ScrollGlide {
+    ScrollGlide { from: from, to: to, view: view, most: most, since: now, ticket: ticket }
+}
+
+/// Where the glide is drawn by `now`: the whole point of it, since the pane is
+/// written from this every tick.
+pub fn glide_now(glide: ScrollGlide, now: i64) -> f32 {
+    let since_start: i64 = if now > glide.since { now - glide.since } else { 0 }
+    let passed = since_start + GLIDE_AHEAD_MS
+    let takes = GLIDE_MS + GLIDE_AHEAD_MS
+    if passed >= takes { return clamp_top(glide.to, glide.most) }
+    let done = passed.to_f32() / takes.to_f32()
+    clamp_top(glide_at(glide.from, glide.to, glide.view, done), glide.most)
+}
+
+/// Whether the glide has run out of time and is sitting on its destination, so the
+/// tick that carries it on can stop.
+pub fn glide_arrived(glide: ScrollGlide, now: i64) -> bool {
+    now >= glide.since + GLIDE_MS + GLIDE_AHEAD_MS
+}
+
+/// Whether a glide would move the view at all: a step that the document's end
+/// swallowed needs no animation.
+pub fn glide_moves(from: f32, to: f32) -> bool {
+    std.f32.is_finite(from) && std.f32.is_finite(to) && from != to
+}
