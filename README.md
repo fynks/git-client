@@ -102,6 +102,7 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 | `tree.blood` | The sidebar's file tree: Git's file list folded into rows |
 | `icons.blood`, `icons/` | Lucide icons, embedded as SVG |
 | `prefs.blood` | Stored preferences |
+| `watch.blood` | The Linux `inotify` watcher over the working tree |
 | `*_tests.blood` | Tests, run by `blood test` |
 | `package.blood`, `package.lock` | Package manifest and locked dependencies |
 | `packaging/` | Desktop entry, icons, and the release-time Arch package builder |
@@ -116,6 +117,8 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 3. Builds the release executable and runs `--version`, `--healthcheck`, and `--help`.
 4. Starts the real window under Xvfb for 12 seconds.
 5. Uploads `git-client-linux-x86_64`: the self-contained executable and `SHA256SUMS`.
+
+A manual run can pass `bench: true`. That builds the same commit a second time at `--opt=3` instead of `--opt=z`, then times both from process start to the window's first painted frames — five runs each, same runner, same Xvfb, same software rasterizer — and reports the two means and the two sizes as run notices. `--bench-startup` is the flag that makes a binary do that: it opens the window, waits for its first painted frames, prints `startup_ms=<n>` on stderr and exits. The point is the ratio between the two builds of one commit, not the absolute number: a shared, virtualised runner says very little about how a window feels on a desk.
 
 [`Release`](.github/workflows/release.yml) runs on demand. It calls CI, then publishes the tested build as a tag named `YYYY-MM-DD-vN`, with `git-client-linux-x86_64.tar.gz`, a ready-to-install `git-client-<pkgver>-<pkgrel>-x86_64.pkg.tar.zst`, and `SHA256SUMS`. The package builder takes `pkgver` from the executable and derives `pkgrel` from the newest prior release package, even if newer releases contain only the portable archive.
 

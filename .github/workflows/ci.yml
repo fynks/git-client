@@ -26,7 +26,16 @@ on:
       - '**.md'
       - 'LICENSE'
       - '.gitignore'
+  # `bench: true` adds two steps that are useless on every other run: the same commit is
+  # built a second time at `--opt=3` and both binaries are timed from process start to the
+  # first painted frame. They print notices instead of failing the run, so a noisy runner
+  # cannot make a pull request red.
   workflow_dispatch:
+    inputs:
+      bench:
+        description: 'Also build --opt=3 and compare it with --opt=z'
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
@@ -219,6 +228,32 @@ jobs:
             exit 1
           fi
           echo "GUI smoke test passed (status $code)"
+
+      # Manual only. `--bench-startup` prints the milliseconds from process start to the
+      # window's first painted frames on stderr, so this is a like-for-like comparison of
+      # the two builds: same commit, same runner, same Xvfb, same llvmpipe. The sizes are
+      # the other half of the answer, because `-O3` normally costs bytes.
+      - name: Compare -Oz with -O3
+        if: ${{ inputs.bench }}
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          blood build --release --opt=3 --lto=full --strip-blame -o bin/git-client-opt3 2>&1 | tail -3
+          size_z=$(stat -c%s bin/git-client)
+          size_3=$(stat -c%s bin/git-client-opt3)
+          echo "::notice title=Size::--opt=z ${size_z} bytes, --opt=3 ${size_3} bytes, $(( (size_3 - size_z) * 100 / size_z ))% larger"
+          mkdir -p /tmp/bench-home
+          for pair in "z:bin/git-client" "3:bin/git-client-opt3"; do
+            level=${pair%%:*}
+            binary=${pair#*:}
+            total=0
+            runs=5
+            for run in $(seq 1 $runs); do
+              ms=$(timeout --signal=TERM 30 xvfb-run -a env HOME=/tmp/bench-home XDG_CONFIG_HOME=/tmp/bench-home/.config "$binary" --bench-startup 2>&1 >/dev/null | grep -o 'startup_ms=[0-9]*' | cut -d= -f2 || true)
+              total=$(( total + ${ms:-0} ))
+            done
+            echo "::notice title=Startup --opt=$level::mean $(( total / runs )) ms to first painted frames over $runs runs"
+          done
 
       # Downloadable from the run's Artifacts section for local testing. Unpack it,
       # check SHA256SUMS, and run ./git-client. wgpu-native is linked statically.
