@@ -26,6 +26,9 @@ pub enum GuiMsg {
     ToggleTreeDir { path: str }
     TreeFileOpen { path: str }
     HunkApply { index: u64 }
+    /// Undo one whole hunk of the open diff in the file on disk, after asking: the
+    /// index is not touched, so what was staged stays staged.
+    HunkRevertAsk { index: u64 }
     /// One changed line of the open diff: into the index, back out of it, or back to
     /// what the index holds, one line at a time.
     LineApply { row: u64, action: LineAction }
@@ -154,6 +157,7 @@ pub enum GuiDialog {
     Branches
     ConfirmDiscard
     ConfirmDiscardAll
+    ConfirmHunk
     Help
     UndoCommit
     EditorUnsaved
@@ -190,6 +194,9 @@ pub struct GuiApp {
     pub selected: u64
     pub diff: DiffResult
     pub diff_rows: Vec<DiffRow>
+    /// Every row's drawn text, built when the diff loads rather than laid out again on
+    /// every frame: a scroll is many frames of the same two thousand lines.
+    pub diff_text: Vec<str>
     pub busy: str
     pub toast: str
     pub toast_error: bool
@@ -217,6 +224,8 @@ pub struct GuiApp {
     pub clone_dest_edited: bool
     pub open_path: str
     pub discard_index: u64
+    /// The hunk a confirmation is asking about, by its index in the open diff.
+    pub hunk_index: u64
     /// The file open in the editor, if any. Its `ui.SharedDocument` is the only
     /// editing buffer; nothing else copies the text.
     pub editor: Option<EditorState>
@@ -291,6 +300,7 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         selected: 0,
         diff: blank_diff(),
         diff_rows: [],
+        diff_text: [],
         busy: "",
         toast: "",
         toast_error: false,
@@ -312,6 +322,7 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         clone_dest_edited: false,
         open_path: "",
         discard_index: 0,
+        hunk_index: 0,
         editor: .None,
         editor_mode: false,
         editor_gen: 0,
@@ -405,6 +416,7 @@ fn load_gui_diff(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     let loaded = load_selected_diff(app.status, app.selected)
     app.diff = loaded.diff
     app.diff_rows = loaded.rows
+    app.diff_text = row_texts(app.diff_rows)
     let stamp = selected_stamp(app)
     app.diff_stamp = stamp
     if loaded.error.len() > 0 { gui_note(mut app, true, loaded.error) }
@@ -430,6 +442,7 @@ fn reload_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process 
         app.tree_rows = []
         app.diff = blank_diff()
         app.diff_rows.clear()
+        app.diff_text.clear()
     }
 }
 
@@ -465,6 +478,7 @@ fn close_repo_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     app.selected = 0
     app.diff = blank_diff()
     app.diff_rows.clear()
+    app.diff_text.clear()
     close_editor(mut app)
     gui_note(mut app, false, "Repository closed.")
 }
@@ -1026,7 +1040,7 @@ fn leave_edit_mode(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
 /// Points the keyboard at the search field, so typing straight after `Ctrl+F`
 /// lands in the query and not in the open file.
 fn focus_editor(mut cmds: ui.Cmds<GuiMsg>) {
-    let key = ui.key("root").child("workbench").child("shell").child("pane").child("diff").child("editor-panel").child("ed-text")
+    let key = ui.key("root").child("workbench").child("shell").child("pane").child("diff").child("editor-panel").child("ed-viewport").child("ed-text")
     cmds.focus(key)
 }
 
@@ -1142,6 +1156,12 @@ fn scroll_editor(mut app: GuiApp, dy: f32, precise: bool, fast: bool, view_h: f3
     if !(std.f32.is_finite(dy)) || !(std.f32.is_finite(view_h)) { return }
     let step = wheel_step(dy, precise, fast, EDITOR_LINE_H)
     if step == 0.0 { return }
+    // A pane that holds the keyboard keeps its own scroll, and the editor's own wheel is
+    // not wired: the wheel takes the keyboard off it here, so the write below — or the
+    // glide's next tick, once that command has been applied — is what the frame draws. A
+    // press in the text gives the keyboard back.
+    app.editor_focused = false
+    cmds.focus(ui.Id.none())
     match app.editor.take() {
         .Some(ed) => {
             let most = editor_most(ed.doc.line_count(), view_h)
@@ -1175,11 +1195,6 @@ fn scroll_editor(mut app: GuiApp, dy: f32, precise: bool, fast: bool, view_h: f3
         },
         .None => {},
     }
-    // A focused editor keeps its own scroll and would ignore the write above.
-    if app.editor_focused {
-        app.editor_focused = false
-        cmds.focus(ui.Id.none())
-    }
 }
 
 /// One frame of a glide: writes the pane where the ease has got to and asks for the
@@ -1199,7 +1214,15 @@ fn scroll_tick(mut app: GuiApp, ticket: u64, mut cmds: ui.Cmds<GuiMsg>) needs { 
         },
         .None => false,
     }
-    if landed || !moved {
+    if !moved {
+        // The pane still holds the keyboard, so its own scroll wins and this write was
+        // dropped. Taking the keyboard off it lands within a frame or two; past the
+        // glide's own window there is nothing left to wait for.
+        if landed && now - glide.since > GLIDE_MS { app.glide = .None }
+        else { cmds.after(std.time.millis(GLIDE_TICK_MS), .EditorScrollTick { ticket: ticket }) }
+        return
+    }
+    if landed {
         app.glide = .None
         return
     }
@@ -1249,6 +1272,34 @@ fn apply_hunk(mut app: GuiApp, index: u64) needs { std.sys.Env, std.sys.Fs, std.
             let next = if staged { FileSection.Unstaged } else { FileSection.Staged }
             select_change_path(mut app, path, next)
             gui_note(mut app, false, if staged { "Unstaged that hunk." } else { "Staged that hunk." })
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+/// Undo one hunk where it lives in the file on disk. The patch is the hunk's own, run
+/// backwards, so the index is left exactly as it was — a staged hunk stays staged and
+/// the file on disk loses only the lines that hunk added.
+fn revert_hunk(mut app: GuiApp, index: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !app.status.open { return }
+    if app.diff.staged {
+        gui_note(mut app, true, "That hunk is staged. Unstage it first, or open the file.")
+        return
+    }
+    if !hunk_actions_enabled(app) {
+        gui_note(mut app, true, "This view is a preview. Discard the whole file instead.")
+        return
+    }
+    let .Some(patch) = hunk_patch(app.diff.diff, index) else {
+        gui_note(mut app, true, "That hunk is no longer in the diff. Refresh and try again.")
+        return
+    }
+    let path = app.diff.path.clone()
+    match try apply_worktree_reverse(app.status.repo_path, patch, "hunk") {
+        .Ok(_) => {
+            reload_gui(mut app)
+            select_change_path(mut app, path, FileSection.Unstaged)
+            gui_note(mut app, false, "Reverted that hunk in the file on disk.")
         },
         .Err(e) => gui_note(mut app, true, e.message),
     }
@@ -1705,6 +1756,10 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             focus_change_for(mut app, path)
         },
         .HunkApply { index } => apply_hunk(mut app, index),
+        .HunkRevertAsk { index } => {
+            app.hunk_index = index
+            app.dialog = .ConfirmHunk
+        },
         .LineApply { row, action } => apply_line(mut app, row, action),
         // The tab already open closes the panel: the code gets the width back without
         // losing the way to reopen it, since the tab itself stays in the header.
@@ -1905,6 +1960,12 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             app.dialog = .ConfirmDiscard
         },
         .ConfirmYes => {
+            if app.dialog is .ConfirmHunk {
+                app.dialog = .None
+                let index = app.hunk_index
+                revert_hunk(mut app, index)
+                return
+            }
             if app.dialog is .ConfirmDiscardAll {
                 app.dialog = .None
                 discard_all_now(mut app)
@@ -2734,12 +2795,6 @@ fn line_tint(kind: DiffRowKind) -> ui.Color {
     }
 }
 
-fn inline_text(row: DiffRow) -> str {
-    if row.kind is .Hunk || row.kind is .Header { return row.text.clone() }
-    let gutter = diff_gutter(row)
-    "$gutter  ${row.text}"
-}
-
 /// Rows drawn in the diff pane. This matches the diff loader's line cap, so a
 /// loaded diff is never cut short here; anything beyond it is reported, not hidden.
 pub const DIFF_ROW_LIMIT: u64 = 2000
@@ -2793,6 +2848,7 @@ fn hunk_line(app: GuiApp, mut v: ui.View<GuiMsg>, key: str, text: str, index: u6
                 action_btn(mut v, "${key}-hunk", "minus", "Unstage hunk", .Ghost, .HunkApply { index: index })
             } else {
                 action_btn(mut v, "${key}-hunk", "plus", "Stage hunk", .Ghost, .HunkApply { index: index })
+                action_btn(mut v, "${key}-revert", "trash-2", "Revert hunk", .Ghost, .HunkRevertAsk { index: index })
             }
         }
     }
@@ -2859,7 +2915,7 @@ fn draw_rows_inline(app: GuiApp, mut v: ui.View<GuiMsg>) -> u64 {
             hunk_line(app, mut v, "d-$shown", app.diff_rows[i].text, hunks)
             hunks += 1
         } else {
-            diff_line(app, mut v, "d-$shown", inline_text(app.diff_rows[i]), kind, i)
+            diff_line(app, mut v, "d-$shown", app.diff_text[i], kind, i)
         }
         shown += 1
         i += 1
@@ -2892,13 +2948,13 @@ fn draw_rows_paired(app: GuiApp, mut v: ui.View<GuiMsg>) -> u64 {
         let paired = kind is .Del && i + 1 < total && app.diff_rows[i + 1].kind is .Add
         v.row_ix(shown, ui.Box { w: .Fill, gap: GAP }) { mut v =>
             if paired {
-                let left = inline_text(app.diff_rows[i])
-                let right = inline_text(app.diff_rows[i + 1])
+                let left = app.diff_text[i]
+                let right = app.diff_text[i + 1]
                 side_cell(app, mut v, "L-$shown", left, color_del_tint(), color_bad(), .Some(i))
                 side_cell(app, mut v, "R-$shown", right, color_add_tint(), color_ok(), .Some(i + 1))
             } else {
-                let left = if kind is .Add { "" } else { inline_text(app.diff_rows[i]) }
-                let right = if kind is .Del { "" } else { inline_text(app.diff_rows[i]) }
+                let left = if kind is .Add { "" } else { app.diff_text[i] }
+                let right = if kind is .Del { "" } else { app.diff_text[i] }
                 let left_tint = if kind is .Add { color_canvas() } else { line_tint(kind) }
                 let right_tint = if kind is .Del { color_canvas() } else { line_tint(kind) }
                 // Only a changed row carries buttons; a context row's side is just text.
@@ -3107,11 +3163,12 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 // The editor is exactly the panel's height and scrolls itself to
                 // keep the caret in view, so typing never walks off screen.
                 let spec = ui.EditorSpec { w: .Fill, h: .Fill, font: .None, style: st }
-                v.editor("ed-text", basename(ed.path), ed.doc, ed.pane, spec) { move change => GuiMsg.EditorChanged { change: move change } }
-                // The editor does not route the wheel in, so the app does: a notch or
-                // a trackpad step moves the pane's scroll by its own point delta, and
-                // the node's rect is the viewport the clamp needs. The click is a
-                // separate handler, so the field keeps its own press and caret.
+                // The field sits in a wrap of its own: the editor's node hands the wheel to
+                // nobody, and a plain node over it is both a hit target the wheel can land on
+                // and exactly the height the scroll clamps to.
+                v.col("ed-viewport", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.editor("ed-text", basename(ed.path), ed.doc, ed.pane, spec) { move change => GuiMsg.EditorChanged { change: move change } }
+                }
                 v.on_input_masked(ui.InputMask.of(.Wheel), { move ev => editor_input(ev) })
                 v.on_click(.EditorEngaged)
             },
@@ -3292,6 +3349,15 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.row("discard-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
                 button(mut v, "discard-no", "", "Cancel", .Secondary, .ConfirmNo)
                 button(mut v, "discard-yes", "trash-2", "Discard", .Danger, .ConfirmYes)
+            }
+        }
+    }
+    if app.dialog is .ConfirmHunk {
+        ui.kit.dialog(mut v, "revert-hunk", true, "Revert this hunk", ui.tokens.Theme.Dark, .ConfirmNo) { mut v =>
+            v.label("Revert one hunk of ${app.diff.path} in the file on disk? The rest of the file, and everything staged, stays as it is. This cannot be undone.")
+            v.row("revert-hunk-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
+                button(mut v, "revert-hunk-no", "", "Cancel", .Secondary, .ConfirmNo)
+                button(mut v, "revert-hunk-yes", "trash-2", "Revert hunk", .Danger, .ConfirmYes)
             }
         }
     }

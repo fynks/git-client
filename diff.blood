@@ -169,6 +169,11 @@ priv fn push_raw(mut out: str, text: str) {
     out.push("\n")
 }
 
+/// Git's own words for "the file ends on the line above, without a newline".
+priv fn push_ends_file(mut out: str) {
+    out.push("\\ No newline at end of file\n")
+}
+
 /// The same line, folded into context: the side being matched already holds it, so the
 /// patch says nothing about it and Git leaves it alone.
 priv fn push_folded(mut out: str, text: str) {
@@ -191,9 +196,7 @@ priv fn push_folded(mut out: str, text: str) {
 ///
 /// `row` counts `parse_diff` rows — the row the button was drawn on, so a line stays
 /// addressable from the view that showed it. `None` when that row is not a single changed
-/// line, when the diff has no hunk for it, or when the hunk ends without a newline: that
-/// marker belongs to the line before it, and folding one without the other would claim the
-/// file ended somewhere it does not.
+/// line, or when the hunk has no header to rebuild from.
 pub fn line_patch(diff: str, row: u64, action: LineAction) -> Option<str> {
     let rows = parse_diff(diff)
     if row >= rows.len() { return .None }
@@ -216,45 +219,10 @@ pub fn line_patch(diff: str, row: u64, action: LineAction) -> Option<str> {
     let starts = parse_hunk_starts(rows[start].text.clone())
     let old_start = starts.0
     let new_start = starts.1
-    let body: str = ""
-    let old_count: u64 = 0u64
-    let new_count: u64 = 0u64
-    let j = start + 1u64
-    while j < rows.len() {
-        let here = rows[j].kind
-        if here is .Hunk { break }
-        let text = rows[j].text.clone()
-        // A marker for "no newline at end of file" is not a line of its own.
-        if here is .Header && text.starts_with("\\") { return .None }
-        let picked = j == row
-        if here is .Del {
-            if picked {
-                push_raw(mut body, text)
-                old_count += 1u64
-            } else if action is .Stage {
-                push_folded(mut body, text)
-                old_count += 1u64
-                new_count += 1u64
-            }
-        } else if here is .Add {
-            if picked {
-                push_raw(mut body, text)
-                new_count += 1u64
-            } else if action is .Unstage || action is .Revert {
-                push_folded(mut body, text)
-                old_count += 1u64
-                new_count += 1u64
-            }
-            // A stage drops an unpicked addition: the index does not hold that line, and
-            // this patch is not the one that adds it.
-        } else if here is .Context {
-            push_raw(mut body, text)
-            old_count += 1u64
-            new_count += 1u64
-        }
-        j += 1u64
-    }
-    if body.len() == 0 { return .None }
+    let .Some(built) = line_body(rows, start + 1u64, row, action) else { return .None }
+    let body = built.0
+    let old_count = built.1
+    let new_count = built.2
     // The old side keeps its own position: that is where Git looks for the text. The result
     // side starts at the same place after a stage, because nothing before it moved.
     let new_out = if action is .Stage { old_start } else { new_start }
@@ -262,6 +230,68 @@ pub fn line_patch(diff: str, row: u64, action: LineAction) -> Option<str> {
     out.push("@@ -$old_start,$old_count +$new_out,$new_count @@\n")
     out.push(body)
     .Some(out)
+}
+
+/// One hunk's body with the counts its header must carry, for one picked line. `None` when
+/// the hunk cannot be described that way: a *folded* line that ends the file would have to
+/// claim the file ends in the middle, and Git would refuse the patch it produced.
+priv fn line_body(rows: Vec<DiffRow>, from: u64, row: u64, action: LineAction) -> Option<(str, u64, u64)> {
+    let body: str = ""
+    let old_count: u64 = 0u64
+    let new_count: u64 = 0u64
+    let j = from
+    while j < rows.len() {
+        let here = rows[j].kind
+        if here is .Hunk { break }
+        let text = rows[j].text.clone()
+        // A marker for "no newline at end of file" belongs to the line before it, and that
+        // line carried it above; on its own it is nothing to emit.
+        if here is .Header {
+            if !text.starts_with("\\") { return .None }
+            j += 1u64
+            continue
+        }
+        // The line a file ends on without a newline. It travels with its line: a folded
+        // line would have to say the file ends there on both sides, which is a lie, so
+        // that one hunk keeps the hunk button instead.
+        let ends_file = j + 1u64 < rows.len() && rows[j + 1u64].kind is .Header
+        let picked = j == row
+        if here is .Del {
+            if picked {
+                push_raw(mut body, text)
+                if ends_file { push_ends_file(mut body) }
+                old_count += 1u64
+            } else if action is .Stage {
+                if ends_file { return .None }
+                push_folded(mut body, text)
+                old_count += 1u64
+                new_count += 1u64
+            }
+        } else if here is .Add {
+            if picked {
+                push_raw(mut body, text)
+                if ends_file { push_ends_file(mut body) }
+                new_count += 1u64
+            } else if action is .Unstage || action is .Revert {
+                if ends_file { return .None }
+                push_folded(mut body, text)
+                old_count += 1u64
+                new_count += 1u64
+            }
+            // A stage drops an unpicked addition: the index does not hold that line, and
+            // this patch is not the one that adds it. Its end-of-file marker goes with it.
+        } else if here is .Context {
+            // A context line that ends the file: Git wrote the marker because both sides
+            // end there without a newline, so carrying it says exactly that.
+            push_raw(mut body, text)
+            if ends_file { push_ends_file(mut body) }
+            old_count += 1u64
+            new_count += 1u64
+        }
+        j += 1u64
+    }
+    if body.len() == 0 { return .None }
+    .Some((body, old_count, new_count))
 }
 
 priv fn sample_untracked(repo_path: str, file_path: str) -> (bool, u64) needs { std.sys.Fs } {
@@ -315,6 +345,23 @@ pub fn selected_file_at(status: RepoStatus, selected: u64) -> Option<FileChange>
 /// An empty diff, used before a file is selected.
 pub fn blank_diff() -> DiffResult {
     empty_diff("", false, .Modified)
+}
+
+/// One row as the pane draws it: the gutter's two line numbers, then the line itself. A
+/// hunk header or a "no newline" marker has no numbers, so it is shown as Git wrote it.
+pub fn row_text(row: DiffRow) -> str {
+    if row.kind is .Hunk || row.kind is .Header { return row.text.clone() }
+    let gutter = diff_gutter(row)
+    "$gutter  ${row.text}"
+}
+
+/// The same for every row, built once when the diff loads. Drawing used to lay out a
+/// gutter per row per frame, and every frame of a scroll is one of those: two thousand
+/// rows meant six thousand strings a frame for text that had not changed.
+pub fn row_texts(rows: Vec<DiffRow>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..rows.len() { out.push(row_text(rows[i])) }
+    out
 }
 
 /// Old and new line numbers for a diff row, padded for a gutter.

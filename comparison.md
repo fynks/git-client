@@ -289,6 +289,14 @@ free of subprocesses.
 **Idle.** Editing does not pay for the diff view at all: `draw_editor_panel` returns before the
 2,000-row diff rebuild, so scrolling and typing never touch the patch parser.
 
+**A frame of the diff pane.** Row text is laid out once when the diff loads and read per frame
+after that. `row_texts` builds every row's gutter and line in one pass next to the parse
+(`diff.blood`, so the cache is pure and tested); the pane used to call `diff_gutter` per row per
+frame, and each call was two `pad_no` string builds plus the interpolated line — three
+allocations per row, six thousand per frame at the 2,000-row cap, for text that had not changed.
+A scroll is a hundred such frames. The row widgets themselves stay a node per row, which is why
+the row cap is what it is; what is gone is the formatting, not the widgets.
+
 ## 5a. The workbench pass: every file, and hunks
 
 The editor could only be reached from a change. The sidebar now carries the
@@ -327,6 +335,24 @@ another file.
 The button is offered only when it is honest: a modified tracked file, with a complete diff (not
 truncated, not a binary preview). A new file has no index entry to patch piecewise, and a deleted
 or renamed path is a whole-file change; those keep the file-level button.
+
+**Reverting a hunk.** The header's second verb is the one that undoes it: *Revert hunk* takes the
+hunk's own patch — the same `hunk_patch` staging uses — and runs it backwards over the working
+tree with `git apply --reverse --whitespace=nowarn`, so the hunk leaves the file on disk and the
+index keeps exactly what it staged. `apply_index_patch` and `apply_worktree_reverse` now share
+that command line's shape; the difference is `--cached` or not. It asks first through the same
+dialog machinery as Discard, because a hunk is as large as the change that made it; a line revert
+does not, because a line is one line and the toast names it. The test stages one hunk of a
+two-hunk file, reverts the other through `apply_worktree_reverse`, and asserts the file lost that
+hunk while the staged one is still staged.
+
+The end of a file used to be a hole in both verbs. Git writes `\ No newline at end of file` as a
+row of its own, and `line_patch` refused any hunk that held one — which is the last line of a
+great many files, so the most-edited line of them could not be staged or reverted one line at a
+time. The marker now travels with the line it belongs to: it is emitted after that line, dropped
+with a line a stage discards, and the patch still refuses the one case it cannot describe — a
+*folded* neighbour of an end-of-file line, where context would have to claim the file ends in the
+middle.
 
 **One line at a time.** Each changed line carries the same verbs the hunk header does, at the
 right edge of the row, and in the split view on the side that holds the line — the left cell's
@@ -382,9 +408,15 @@ file's identity while auto-save, reload and the view switch sit in the meta row.
 ## 8. What is still not done
 
 * No syntax highlighting, and `pkg/ui` does not route wheel or Page Up/Page Down into the
-  editor. The editor is therefore sized to the panel and follows the caret, so every line is
-  reachable by click and keyboard but not by wheel. Documented in `README.md` under
-  *Known limitations*.
+  editor: the app reads the wheel itself, from a wrap node drawn around the field (a `Fill`
+  column of exactly the viewport's height, so the clamp has the right number), because a mask on
+  the editor's own node never saw the event. Page Up and Page Down are still unwired upstream;
+  every line is reachable by click, the arrow keys and `Ctrl+Home`/`Ctrl+End`, and by wheel.
+* A notch clears the keyboard before it writes: `pkg/ui` lets a focused field keep its own
+  scroll, and the app cannot read which control holds the focus (`pkg/ui` exposes no focus
+  query), so the wheel always asks for `Id.none()` and the glide's tick retries the write until
+  it lands. The cost is that the caret stops painting while the code scrolls, until the next
+  press in the text — the same trade the field's own scroll rule forces.
 * Closing the window with the title-bar button exits without the unsaved-changes guard: the
   window runner exposes no close hook (`run` has draw and update only). `Ctrl+Q` is guarded, and
   auto-save bounds the exposure to the last 700 ms.
@@ -401,9 +433,11 @@ file's identity while auto-save, reload and the view switch sit in the meta row.
   neither is tall. The row cap (400) and the filter are the way through a large repository; a
   drag handle between the two sections is not implemented.
 * Hunk and line staging handle modified tracked files only. A new file, a deletion, a rename and
-  a binary change are staged whole, and a truncated diff or a hunk that ends without a newline
-  keeps the hunk button instead of guessing. A line staged or reverted on its own cannot be
-  undone from the app.
+  a binary change are staged whole, and a truncated diff keeps the hunk button. A line that ends
+  a file without a newline now carries its marker, so it stages and reverts like any other; the
+  one case that still defers to the hunk button is the *unpicked* neighbour of such a line. A
+  line staged or reverted on its own cannot be undone from the app, and a reverted hunk is only
+  asked about, not journalled.
 * Entering Edit mode does not move keyboard focus into the text; the first click does. `pkg/ui`
   builds widget ids from the tree path, so the app cannot name the editor's id for `Cmds.focus`
   without depending on an internal path.

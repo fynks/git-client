@@ -388,13 +388,22 @@ pub fn apply_index_patch(repo: str, patch: str, direction: PatchDirection, unit:
     ensure_ok(label, ["apply"], run_git(repo, args, .{ timeout_ms: 30000, stdin: patch.clone(), has_stdin: true }))?
 }
 
+/// Run a patch backwards over the file on disk, leaving the index alone: what the index
+/// holds comes back into the working tree, for the lines the patch names and no others.
+/// This is how a revert undoes a change without restaging or unstaging anything.
+pub fn apply_worktree_reverse(repo: str, patch: str, unit: str) -> ()
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let label = "Reverting the $unit"
+    ensure_ok(label, ["apply"], run_git(repo, ["apply", "--reverse", "--whitespace=nowarn", "-"], .{ timeout_ms: 30000, stdin: patch.clone(), has_stdin: true }))?
+}
+
 /// Carry a one-line patch to where the action wants it. A stage and an unstage move the
 /// line through the index; a revert is the same patch run backwards over the file on disk,
 /// so the line comes back and everything else in the file stays exactly as it was.
 pub fn apply_line_patch(repo: str, patch: str, action: LineAction) -> ()
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
     if action is .Revert {
-        ensure_ok("Reverting the line", ["apply"], run_git(repo, ["apply", "--reverse", "--whitespace=nowarn", "-"], .{ timeout_ms: 30000, stdin: patch.clone(), has_stdin: true }))?
+        apply_worktree_reverse(repo, patch, "line")?
         return
     }
     let direction = if action is .Unstage { PatchDirection.Unstage } else { PatchDirection.Stage }
