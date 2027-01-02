@@ -2487,24 +2487,27 @@ fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
 /// The tabs hug their words rather than splitting the column in half, so the change count
 /// fits beside the longer name.
 fn draw_pane_tabs(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    let changes = app.status.staged_count + app.status.unstaged_count
+    // Two equal halves over the panes, so the switch uses the whole column; hugging their
+    // labels in the code pane's bar, where the row is as wide as the window.
+    let width = if app.sidebar_open { ui.Sizing.Fill } else { ui.Sizing.Hug }
     v.row("pane-tabs", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, gap: SPACE_1, pad: pad_xy(SPACE_2, 0.0), align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
-        pane_tab(mut v, "tab-explorer", "folder", "Explorer", 0u64, app.sidebar_open && app.sidebar_tab is .Explorer, .ShowTab { tab: .Explorer })
-        pane_tab(mut v, "tab-scm", "git-branch", "Source Control", changes, app.sidebar_open && app.sidebar_tab is .SourceControl, .ShowTab { tab: .SourceControl })
+        pane_tab(mut v, "tab-explorer", "folder", "Explorer", app.sidebar_open && app.sidebar_tab is .Explorer, width, .ShowTab { tab: .Explorer })
+        pane_tab(mut v, "tab-scm", "git-branch", "Source Control", app.sidebar_open && app.sidebar_tab is .SourceControl, width, .ShowTab { tab: .SourceControl })
     }
 }
 
 /// One pane tab in the header. The two of them split the bar between them, so choosing a
 /// pane costs no column of its own: the window's left edge is the panel's own.
-fn pane_tab(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, count: u64, active: bool, move msg: GuiMsg) {
+/// One pane switch. `width` is what the two tabs share: `.Fill` over the panes, where they
+/// split the sidebar, and `.Hug` in the code pane's bar, where they share the line with the
+/// repository pill and the window's actions.
+fn pane_tab(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, active: bool, width: ui.Sizing, move msg: GuiMsg) {
     let bg = if active { color_elevated() } else { ui.Color.clear() }
     let ink = if active { color_text() } else { color_muted() }
     let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(color_hover()), radius: RADIUS, pad: pad_xy(SPACE_2, 0.0), ..ui.Style.plain() })
-    v.row(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: GAP_ICON, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
+    v.row(key, ui.Box { w: width, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: GAP_ICON, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
         lucide_icon(mut v, "${key}-ic", icon, ICON_ROW, ink)
         v.label_styled(label, text_style(mut v, ink))
-        // The count belongs to the changes, so only Source Control carries one.
-        if count > 0u64 { count_pill(mut v, "${key}-n", "$count") }
     }
     v.describe_label(label)
     v.describe(if active { ui.SELECTED } else { 0u8 }, "")
