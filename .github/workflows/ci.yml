@@ -228,6 +228,11 @@ jobs:
             exit 1
           fi
           echo "GUI smoke test passed (status $code)"
+          # `--bench-startup` is what the manual bench step times, so every run proves it
+          # exits and prints a number: a broken benchmark must not look like a slow build.
+          timeout --signal=TERM 30 xvfb-run -a env HOME=/tmp/gui-home XDG_CONFIG_HOME=/tmp/gui-home/.config ./bin/git-client --bench-startup > /tmp/bench.log 2>&1
+          grep -q 'startup_ms=[0-9]' /tmp/bench.log
+          echo "Startup to first painted frames: $(grep -o 'startup_ms=[0-9]*' /tmp/bench.log)"
 
       # Manual only. `--bench-startup` prints the milliseconds from process start to the
       # window's first painted frames on stderr, so this is a like-for-like comparison of
