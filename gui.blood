@@ -957,7 +957,7 @@ fn read_tree(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process }
 /// settle window, and the refresh when it closes is the one the timer used to run every
 /// second. The watcher follows the open repository — opening, cloning or closing one
 /// rebuilds it — so nothing else has to remember to close or reopen a descriptor.
-fn watch_tick(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } {
+fn watch_tick(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, GitWatchSys } {
     let want = if app.status.open { app.status.repo_path.clone() } else { "" }
     if want != app.watch.root {
         watch_close(mut app.watch)
@@ -1562,7 +1562,7 @@ fn discard_all_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     }
 }
 
-pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
+pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, GitWatchSys } {
     // Any new action clears the last notice, so a message never stays on screen.
     app.toast = ""
     // The working-tree timer arms itself: the first message of any kind starts it, and
@@ -3237,7 +3237,7 @@ fn draw_editor_overlays(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
-pub fn start_gui() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, ui.WindowHost } {
+pub fn start_gui() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, GitWatchSys, ui.WindowHost } {
     let app = new_gui()
     ui.app.run("Git Client", 1280.0, 800.0, app, gui_draw, gui_update)
 }

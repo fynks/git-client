@@ -60,7 +60,7 @@ pub fn watch_none() -> RepoWatch {
 
 /// Opens a non-blocking watcher over `root` and every directory below it. The work is a
 /// directory walk, not a Git command, and it stops at `WATCH_LIMIT` directories.
-pub fn watch_open(root: str) -> RepoWatch needs { std.os.Libc, std.sys.Fs } {
+pub fn watch_open(root: str) -> RepoWatch needs { std.os.Libc, std.sys.Fs, GitWatchSys } {
     // The root is remembered even when the open fails, so a host without `inotify` is
     // not walked again on every tick.
     let watch = RepoWatch { fd: -1i32, root: root.clone(), dirs: 0u64, live: false }
@@ -76,7 +76,7 @@ pub fn watch_open(root: str) -> RepoWatch needs { std.os.Libc, std.sys.Fs } {
 
 /// Closes the queue, if one was open. Safe to call on an inactive watcher, and safe to call
 /// twice: closing a stale descriptor would be worse than leaking one.
-pub fn watch_close(mut watch: RepoWatch) needs { std.os.Libc } {
+pub fn watch_close(mut watch: RepoWatch) needs { std.os.Libc, GitWatchSys } {
     let fd = watch.fd
     watch.fd = -1i32
     watch.root = ""
@@ -84,21 +84,17 @@ pub fn watch_close(mut watch: RepoWatch) needs { std.os.Libc } {
     watch.live = false
     if fd < 0i32 { return }
     if std.os.target() is .Linux {
-        provide { GitWatchSys } {
-            let _ = try { GitWatchSys.close(fd)? } catch { std.os.Errno { .. } => 0i32 }
-        }
+        let _ = try { GitWatchSys.close(fd)? } catch { std.os.Errno { .. } => 0i32 }
     }
 }
 
 /// Reads whatever the kernel has queued without waiting, and says whether any of it was a
 /// change to the working tree. An empty queue — the usual answer — costs one syscall.
-pub fn watch_drain(watch: RepoWatch) -> bool needs { std.os.Libc } {
+pub fn watch_drain(watch: RepoWatch) -> bool needs { std.os.Libc, GitWatchSys } {
     if !watch.live || watch.fd < 0i32 { return false }
     if !(std.os.target() is .Linux) { return false }
     let buf: [u8; 8192] = [0u8; 8192]
-    let got: i64 = provide { GitWatchSys } {
-        try { GitWatchSys.read(watch.fd, mut buf)? } catch { std.os.Errno { .. } => -1i64 }
-    }
+    let got: i64 = try { GitWatchSys.read(watch.fd, mut buf)? } catch { std.os.Errno { .. } => -1i64 }
     if got <= 0i64 { return false }
     watch_events_dirty(buf, got.to_u64())
 }
@@ -123,15 +119,13 @@ priv fn watch_events_dirty(buf: [u8], got: u64) -> bool {
 
 /// Opens the queue descriptor, or `-1` when the kernel says no (a container without
 /// `inotify`, an exhausted descriptor table).
-fn watch_init() -> i32 needs { std.os.Libc } {
+fn watch_init() -> i32 needs { std.os.Libc, GitWatchSys } {
     if !(std.os.target() is .Linux) { return -1i32 }
-    provide { GitWatchSys } {
-        try { GitWatchSys.init1(WATCH_IN_FLAGS)? } catch { std.os.Errno { .. } => -1i32 }
-    }
+    try { GitWatchSys.init1(WATCH_IN_FLAGS)? } catch { std.os.Errno { .. } => -1i32 }
 }
 
 /// Watches `dir` and, below it, every directory the walk is allowed to enter.
-fn watch_add_dir(mut watch: RepoWatch, dir: str) needs { std.os.Libc, std.sys.Fs } {
+fn watch_add_dir(mut watch: RepoWatch, dir: str) needs { std.os.Libc, std.sys.Fs, GitWatchSys } {
     if !watch.live || watch.dirs >= WATCH_LIMIT { return }
     if !watch_add_one(watch.fd, dir.clone()) { return }
     watch.dirs += 1u64
@@ -147,10 +141,10 @@ fn watch_add_dir(mut watch: RepoWatch, dir: str) needs { std.os.Libc, std.sys.Fs
 }
 
 /// One `inotify_add_watch`, through a C string this host can hand to the kernel.
-fn watch_add_one(fd: i32, dir: str) -> bool needs { std.os.Libc } {
+fn watch_add_one(fd: i32, dir: str) -> bool needs { std.os.Libc, GitWatchSys } {
     if !(std.os.target() is .Linux) { return false }
     let bytes: [u8] = dir
-    provide { std.mem.Arena, GitWatchSys } {
+    provide { std.mem.Arena } {
         let cpath: std.ffi.CStr = try {
             std.ffi.CStr.from_bytes(bytes)?
         } catch {
