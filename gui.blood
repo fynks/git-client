@@ -833,6 +833,8 @@ fn same_status(a: RepoStatus, b: RepoStatus) -> bool {
     if a.branch.ahead != b.branch.ahead || a.branch.behind != b.branch.behind { return false }
     if a.branch.unborn != b.branch.unborn || a.branch.detached != b.branch.detached { return false }
     if a.staged_count != b.staged_count || a.unstaged_count != b.unstaged_count { return false }
+    if a.remotes.len() != b.remotes.len() { return false }
+    if a.pull.allowed != b.pull.allowed || a.push.allowed != b.push.allowed { return false }
     if a.files.len() != b.files.len() { return false }
     let i: u64 = 0
     while i < a.files.len() {
@@ -1252,7 +1254,7 @@ fn fetch_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process }
 /// on the network to learn what `git status` already knows.
 fn pull_now(mut app: GuiApp, after_commit: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if !app.status.pull.allowed {
-        let why = if app.status.pull.reason.len() > 0 { app.status.pull.reason.clone() } else { "There is nothing to pull.".clone() }
+        let why = if app.status.pull.reason.len() > 0 { app.status.pull.reason.clone() } else { "There is nothing to pull." }
         gui_note(mut app, true, why)
         return
     }
@@ -1269,7 +1271,7 @@ fn pull_now(mut app: GuiApp, after_commit: bool) needs { std.sys.Env, std.sys.Fs
 
 fn push_now(mut app: GuiApp, after_commit: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if !app.status.push.allowed {
-        let why = if app.status.push.reason.len() > 0 { app.status.push.reason.clone() } else { "There is nothing to push.".clone() }
+        let why = if app.status.push.reason.len() > 0 { app.status.push.reason.clone() } else { "There is nothing to push." }
         gui_note(mut app, true, why)
         return
     }
@@ -1293,7 +1295,7 @@ fn sync_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } 
     let behind = app.status.branch.has_behind
     let ahead = app.status.branch.has_ahead
     if behind && !app.status.pull.allowed {
-        let why = if app.status.pull.reason.len() > 0 { app.status.pull.reason.clone() } else { "The branch cannot be pulled right now.".clone() }
+        let why = if app.status.pull.reason.len() > 0 { app.status.pull.reason.clone() } else { "The branch cannot be pulled right now." }
         gui_note(mut app, true, why)
         return
     }
@@ -1721,7 +1723,7 @@ const ACTIVITY_TAB: f32 = 38.0
 // Matches the find row lists before it scrolls.
 // Width of a find match's line-number column, so the snippets line up.
 // The commit message box: a summary and a couple of detail lines, then it scrolls.
-const COMMIT_H: f32 = 56.0
+const COMMIT_H: f32 = 72.0
 // Icon sizes by context: 14 in list rows, 16 in buttons, 18 for the app mark and empty states.
 const ICON_ROW: f32 = 14.0
 const ICON_BTN: f32 = 16.0
