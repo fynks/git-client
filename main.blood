@@ -50,7 +50,8 @@ pub fn main() -> u8 {
         if repo.len() > 0 { save_last_repository(repo) }
         // The clock starts before the window does, so the number covers everything a user
         // waits for: the process, the fonts, the GPU and the first paint.
-        let started = if bench { std.perf.now_ns() } else { 0u64 }
+        let started = if bench { std.sys.Clock.now() } else { 0u64 }
+        if bench { std.sys.Stdio.eprintln("bench start at=${started}") }
         let code = start_gui(started)
         if code == 2 {
             std.sys.Stdio.eprintln("Could not open a window. Check that a display is available (DISPLAY or WAYLAND_DISPLAY).")

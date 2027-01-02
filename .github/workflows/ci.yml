@@ -231,7 +231,10 @@ jobs:
           # `--bench-startup` is what the manual bench step times, so every run proves it
           # exits and prints a number: a broken benchmark must not look like a slow build.
           timeout --signal=TERM 30 xvfb-run -a env HOME=/tmp/gui-home XDG_CONFIG_HOME=/tmp/gui-home/.config ./bin/git-client --bench-startup > /tmp/bench.log 2>&1
-          grep -q 'startup_ms=[0-9]' /tmp/bench.log
+          if ! grep -q 'startup_ms=[0-9]' /tmp/bench.log; then
+            echo "::error title=bench log::$(tr '\n' '|' < /tmp/bench.log)"
+            exit 1
+          fi
           echo "Startup to first painted frames: $(grep -o 'startup_ms=[0-9]*' /tmp/bench.log)"
 
       # Manual only. `--bench-startup` prints the milliseconds from process start to the
