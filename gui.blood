@@ -1289,13 +1289,23 @@ fn start_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb
         return
     }
     let dir = job_dir()
-    let _ = std.sys.Fs.make_dir_all(dir.clone()) catch { std.sys.IoError { .. } => () }
-    clear_detached(dir.clone())
+    // The folder is how the answer comes back: without it, or without a `setsid` to
+    // detach the verb, there is nothing to poll, so wait for it the old way. The
+    // feature degrades to a still window rather than to a broken button.
+    let made = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !made {
+        wait_verb(mut app, mut cmds, task, verb)
+        return
+    }
+    let _ = clear_detached(dir)
     let args = remote_argv(app.state, app.status, verb)
-    let started = run_git_detached(app.state.toplevel, args.clone(), dir.clone())
+    let started = run_git_detached(app.state.toplevel, args, dir)
     if !started.ok {
-        // A system without `setsid` cannot detach the verb, so wait for it the old
-        // way: the feature degrades to a still window rather than to no button.
         wait_verb(mut app, mut cmds, task, verb)
         return
     }
@@ -1329,14 +1339,14 @@ fn wait_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb:
 fn poll_remote(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     match app.remote.take() {
         .None => {},
-        .Some(job) => match detached_result(job.dir.clone()) {
+        .Some(job) => match detached_result(job.dir) {
             .None => {
                 app.remote = .Some(job)
                 cmds.after(std.time.millis(REMOTE_POLL_MS), .RemotePoll)
             },
             .Some(result) => {
-                clear_detached(job.dir.clone())
-                let trouble: Option<str> = match try remote_finish(mut app.state, app.status, job.verb, job.args.clone(), result) {
+                let _ = clear_detached(job.dir)
+                let trouble: Option<str> = match try remote_finish(mut app.state, app.status, job.verb, job.args, result) {
                     .Ok(_) => .None,
                     .Err(e) => .Some(e.message),
                 }

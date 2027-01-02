@@ -239,12 +239,40 @@ pub fn detached_result(dir: str) -> Option<GitResult> needs { std.sys.Fs } {
 }
 
 /// Empties the hand-off folder, so the next verb cannot read the last one's answer.
-pub fn clear_detached(dir: str) needs { std.sys.Fs } {
+/// Says whether it is empty now; a file that would not go only costs a poll, so the
+/// caller is told rather than interrupted.
+pub fn clear_detached(dir: str) -> bool needs { std.sys.Fs } {
     let names: Vec<str> = ["out", "err", "code"]
+    let clean = true
     for name in names {
         let path = std.path.join(dir, name)
-        let _ = std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => () }
+        if !(std.sys.Fs.exists(path.clone()) ?? false) { continue }
+        let removed = try {
+            std.sys.Fs.remove(path)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !removed { clean = false }
     }
+    clean
+}
+
+/// Waits for a detached verb's answer, up to `budget_ms`, then gives up and looks once
+/// more. The window never calls this — it asks [[detached_result]] once per frame and
+/// keeps drawing — but a caller that cannot draw while it waits can ask for the answer
+/// in one call.
+pub fn detached_wait(dir: str, budget_ms: u64) -> Option<GitResult> needs { std.sys.Fs, std.sys.Clock } {
+    let waited: u64 = 0
+    while waited < budget_ms {
+        match detached_result(dir) {
+            .Some(result) => return .Some(result),
+            .None => {},
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+        waited += 5
+    }
+    detached_result(dir)
 }
 
 /// Run Git with byte-exact arguments.

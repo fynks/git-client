@@ -206,27 +206,17 @@ test "a detached verb hands its answer back through its folder" {
         let tmp = std.r#test.TempDir.with_prefix("gc-job-")?
         defer std.r#test.TempDir.close_quiet(tmp)
         let repo = std.path.join(tmp.path(), "repo")
-        std.sys.Fs.make_dir_all(repo.clone())?
+        std.sys.Fs.make_dir_all(repo)?
         let job = std.path.join(tmp.path(), "job")
-        std.sys.Fs.make_dir_all(job.clone())?
+        std.sys.Fs.make_dir_all(job)?
 
         // A branch that does not exist: Git prints to stderr and exits non-zero, so
         // both halves of the answer are exercised.
-        let started = run_git_detached(repo, ["rev-parse", "--verify", "no-such-branch"], job.clone())
+        let started = run_git_detached(repo, ["rev-parse", "--verify", "no-such-branch"], job)
         assert started.ok
 
-        let answer: Option<GitResult> = .None
-        let waited: u64 = 0
-        while waited < 400u64 && (answer is .None) {
-            match detached_result(job.clone()) {
-                .Some(r) => answer = .Some(r),
-                .None => {
-                    std.sys.Clock.sleep(std.time.millis(5))
-                    waited += 1
-                },
-            }
-        }
-        match answer {
+        // The window polls once a frame; here one call waits for the answer instead.
+        match detached_wait(job, 4000u64) {
             .Some(result) => {
                 assert !result.ok
                 assert result.code != 0
@@ -237,7 +227,7 @@ test "a detached verb hands its answer back through its folder" {
 
         // A folder that still holds the last answer would make the next verb look
         // finished before it started.
-        clear_detached(job.clone())
+        let _ = clear_detached(job)
         assert detached_result(job) is .None
     }
 }
