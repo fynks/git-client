@@ -89,8 +89,11 @@ pub enum GuiMsg {
     /// there is none.
     RemotePoll
     /// The once-a-second look at the working tree, so a change made outside the app
-    /// shows up on its own.
+    /// shows up on its own. With a watcher open this is only the backstop.
     AutoPoll
+    /// The watch's own look: drains the kernel queue and, once a burst of writes has
+    /// settled, asks Git what the tree looks like now.
+    WatchTick
     Quit
 }
 
@@ -254,6 +257,14 @@ pub struct GuiApp {
     /// The selected file as it was when its diff was last read. A file that is already
     /// dirty changes without `git status` moving, so the diff follows this, not the list.
     pub diff_stamp: Option<FileStamp>
+    /// The watcher over the open repository, rebuilt when the repository changes.
+    pub watch: RepoWatch
+    /// Ticks left before a burst of file events counts as settled; zero means nothing is
+    /// pending and no Git will run because of the watcher.
+    pub watch_pending: u64
+    /// Beats since the last full reading of the tree, so the backstop keeps running even
+    /// when the watcher is quiet.
+    pub watch_quiet: u64
 }
 
 pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -308,6 +319,9 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         remote: .None,
         job_gen: 0,
         diff_stamp: .None,
+        watch: watch_none(),
+        watch_pending: 0,
+        watch_quiet: 0,
     }
     if app.status.open { load_gui_diff_boot(app) } else { app }
 }
@@ -887,30 +901,24 @@ fn same_status(a: RepoStatus, b: RepoStatus) -> bool {
     true
 }
 
-/// The once-a-second look at the working tree: `git status` is asked, and the panel
-/// is rebuilt only when the answer changed. That is what makes a file written by
-/// another program, or a commit made in a terminal, appear on its own — a second
-/// after it happened rather than when the user remembers to press Refresh.
-///
-/// It stands aside while a dialog is open or a remote verb is running, because
-/// neither wants the lists replaced under it. Being a timer rather than a watcher, it
-/// also costs nothing while the window is closed.
+/// The once-a-second look at the working tree. The cheap questions are asked every beat —
+/// is the open file still what it was, has the selected file moved under us — while `git
+/// status` runs when the tree says it changed. With a watcher open, which is the usual case
+/// on Linux, that happens half a second after a write; the beat then only stands backstop,
+/// so a missed event still becomes a refresh, and on a host with no watcher it is the only
+/// thing that notices a change at all.
 fn auto_poll(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     // A dirty buffer means someone is typing: `git status` on a large repository is
     // hundreds of milliseconds of work, and a second of them is a hitch in the text.
     // Saving refreshes the panel anyway, so nothing is missed.
-    let typing = editor_dirty(app.editor)
-    if app.status.open && app.dialog is .None && app.busy.len() == 0 && !typing {
-        let next = status_of(mut app.state)
-        // One reading that could not be taken — a lock left by another Git process, say
-        // — is not worth replacing a good panel with: the next look will tell.
-        let usable = next.error.len() == 0 || app.status.error.len() > 0
-        if usable && !same_status(app.status, next) {
-            app.status = next
-            app.selected = clamp_selected(app.selected, app.status.files.len())
-            if app.status.open {
-                load_tree(mut app)
-            }
+    let live = app.status.open && app.dialog is .None && app.busy.len() == 0 && !editor_dirty(app.editor)
+    if live {
+        app.watch_quiet += 1u64
+        // Without a watcher this beat is the only thing that notices a change, so it reads
+        // the tree every time; with one, every eighth beat is enough for a backstop.
+        if !app.watch.live || app.watch_quiet >= WATCH_SAFETY_BEATS {
+            app.watch_quiet = 0u64
+            read_tree(mut app)
         }
         // The open file may have been written by something else since the last look,
         // whatever `git status` says about the tree, and its own words about that are
@@ -918,7 +926,7 @@ fn auto_poll(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, st
         check_editor_external(mut app)
         // A second edit to a file that is already dirty leaves the status untouched, so
         // the diff is reloaded from the file's own stamp.
-        if app.status.open && !app.editor_mode && selected_stamp(app) != app.diff_stamp {
+        if !app.editor_mode && selected_stamp(app) != app.diff_stamp {
             load_gui_diff(mut app)
         }
     }
@@ -926,6 +934,53 @@ fn auto_poll(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, st
     // no Git runs either way, and the window is not woken every second for nothing.
     let beat = if app.status.open { AUTO_POLL_MS } else { AUTO_POLL_IDLE_MS }
     cmds.after(std.time.millis(beat), .AutoPoll)
+}
+
+/// Asks Git what the tree looks like now, and rebuilds the panel only when the answer
+/// changed. The beat and the watcher both refresh through here, so there is one place that
+/// knows what a fresh reading costs and when one is worth taking.
+fn read_tree(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let next = status_of(mut app.state)
+    // One reading that could not be taken — a lock left by another Git process, say — is
+    // not worth replacing a good panel with: the next look will tell.
+    let usable = next.error.len() == 0 || app.status.error.len() > 0
+    if usable && !same_status(app.status, next) {
+        app.status = next
+        app.selected = clamp_selected(app.selected, app.status.files.len())
+        if app.status.open {
+            load_tree(mut app)
+        }
+    }
+}
+
+/// One look at the kernel's queue. Nothing here runs Git: an event only starts a short
+/// settle window, and the refresh when it closes is the one the timer used to run every
+/// second. The watcher follows the open repository — opening, cloning or closing one
+/// rebuilds it — so nothing else has to remember to close or reopen a descriptor.
+fn watch_tick(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let want = if app.status.open { app.status.repo_path.clone() } else { "" }
+    if want != app.watch.root {
+        watch_close(mut app.watch)
+        app.watch = watch_open(want.clone())
+        app.watch_pending = 0u64
+        app.watch_quiet = 0u64
+    }
+    let live = app.status.open && app.dialog is .None && app.busy.len() == 0 && !editor_dirty(app.editor)
+    if live && app.watch.live {
+        // A burst restarts the window, so a checkout of ten thousand files costs one
+        // refresh after the last write rather than one for every write.
+        if watch_drain(app.watch) {
+            app.watch_pending = WATCH_SETTLE_TICKS
+        }
+        if app.watch_pending > 0u64 {
+            app.watch_pending -= 1u64
+            if app.watch_pending == 0u64 {
+                app.watch_quiet = 0u64
+                read_tree(mut app)
+            }
+        }
+    }
+    cmds.after(std.time.millis(WATCH_TICK_MS), .WatchTick)
 }
 
 /// Back to the patch view: the editor stays open and keeps its text. This is
@@ -1507,7 +1562,7 @@ fn discard_all_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     }
 }
 
-pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
     // Any new action clears the last notice, so a message never stays on screen.
     app.toast = ""
     // The working-tree timer arms itself: the first message of any kind starts it, and
@@ -1515,6 +1570,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
     if !app.poll_armed {
         app.poll_armed = true
         cmds.after(std.time.millis(AUTO_POLL_MS), .AutoPoll)
+        cmds.after(std.time.millis(WATCH_TICK_MS), .WatchTick)
     }
     match move msg {
         .EditorChanged { change } => apply_editor_change(mut app, move change, mut cmds),
@@ -1773,6 +1829,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .Pull => remote_go(mut app, mut cmds, .Pull),
         .RemotePoll => poll_remote(mut app, mut cmds),
         .AutoPoll => auto_poll(mut app, mut cmds),
+        .WatchTick => watch_tick(mut app, mut cmds),
         .Push => remote_go(mut app, mut cmds, .Push),
         .BranchPick { index } => {
             if index < app.branches.len() {
@@ -2565,6 +2622,16 @@ pub const DIFF_ROW_LIMIT: u64 = 2000
 const AUTO_POLL_MS: i64 = 1000
 /// The same look with no repository open: no Git, just a slower wake-up.
 const AUTO_POLL_IDLE_MS: i64 = 2000
+/// How often an open watcher's kernel queue is drained. A read of a queue that is almost
+/// always empty is a syscall, not a Git command, so it can be this cheap.
+const WATCH_TICK_MS: i64 = 250
+/// How many of those ticks a burst of writes must be quiet for before Git is asked. An
+/// editor writes a file in pieces and a checkout writes thousands at once; one refresh
+/// after the noise stops is worth a hundred during it.
+const WATCH_SETTLE_TICKS: u64 = 2
+/// The backstop, in timer beats: with a watcher open the poll re-reads the tree every
+/// eighth beat anyway, so a missed event or a tree too large to watch still refreshes.
+const WATCH_SAFETY_BEATS: u64 = 8
 /// How long the words of a remote verb are left on screen before the call that waits
 /// on the network runs, so the window says "Pushing…" instead of appearing hung.
 /// How often a detached remote verb is asked whether it has finished. A read of one
@@ -3170,7 +3237,7 @@ fn draw_editor_overlays(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
-pub fn start_gui() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, ui.WindowHost } {
+pub fn start_gui() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, ui.WindowHost } {
     let app = new_gui()
     ui.app.run("Git Client", 1280.0, 800.0, app, gui_draw, gui_update)
 }
