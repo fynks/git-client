@@ -2929,20 +2929,22 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
         // gets a bar, and that bar carries one thing: the repository, in the middle of
         // the window, with the branch beside it and the actions at the right.
         v.row("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-            // With nothing open the strip has nothing to switch between, so the welcome
-            // gets the window instead of a column of empty tabs.
+            // The strip is always there: it is how a pane is chosen, and it says how much
+            // work is waiting even when no repository is open.
+            draw_activity(app, mut v)
+            // The panel only belongs to a repository. With none open the strip is the
+            // only column and the welcome gets the rest of the window, in the middle.
             if app.status.open {
-                draw_activity(app, mut v)
-            }
-            if app.sidebar_open {
-                draw_sidebar(app, mut v)
-            } else {
-                // Closed, the strip is canvas like the code pane beside it, so the two
-                // need a seam; open, the panel's own surface is the seam.
-                vrule(mut v, "panes-rule")
+                if app.sidebar_open {
+                    draw_sidebar(app, mut v)
+                } else {
+                    // Closed, the strip is canvas like the code pane beside it, so the two
+                    // need a seam; open, the panel's own surface is the seam.
+                    vrule(mut v, "panes-rule")
+                }
             }
             v.col("pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                v.stack("header", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, style: bar(mut v, color_canvas()) }) { mut v =>
+                v.stack("header", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, style: bar(mut v, color_surface()) }) { mut v =>
                     v.row("header-pill-row", ui.Box { w: .Fill, h: .Fill, justify: ui.Justify.Center, align: ui.Align.Center }) { mut v =>
                         if app.status.open {
                             let pill = v.style(ui.Style {
