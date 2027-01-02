@@ -1059,7 +1059,7 @@ fn close_filter(mut app: GuiApp) {
 /// Puts the caret in the filter's field, so a keystroke lands there without a click. The key
 /// is the node's own path: the shell, the panel, the explorer, the bar, the field.
 fn focus_filter(mut cmds: ui.Cmds<GuiMsg>) {
-    let key = ui.key("root").child("workbench").child("shell").child("panes").child("explorer").child("filter").child("filter-query")
+    let key = ui.key("root").child("workbench").child("shell").child("panes").child("pane-body").child("explorer").child("filter").child("filter-query")
     cmds.focus(key)
 }
 
@@ -2456,11 +2456,29 @@ fn fold_head(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: boo
 /// The panel of the tab the strip selected. The strip itself is drawn by the shell, so
 /// it can run the window's whole height; this is only the column beside it.
 fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    v.row("panes", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: 0.0 }) { mut v =>
-        match app.sidebar_tab {
-            .Explorer => draw_explorer(app, mut v),
-            .SourceControl => draw_source_control(app, mut v),
+    v.col("panes", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: 0.0 }) { mut v =>
+        // The two panes, chosen at the top of the column they switch, on the same line as
+        // the code pane's bar so the window keeps one band across its top edge.
+        draw_pane_tabs(app, mut v)
+        v.row("pane-body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            match app.sidebar_tab {
+                .Explorer => draw_explorer(app, mut v),
+                .SourceControl => draw_source_control(app, mut v),
+            }
         }
+    }
+}
+
+/// The pane tab bar: Explorer and Source Control beside each other, above the lists they
+/// name. It is drawn at the top of the panel's column, and — when the panel is shut — at
+/// the top-left of the code pane's bar, on the same line, so the switch is always there.
+/// The tabs hug their words rather than splitting the column in half, so the change count
+/// fits beside the longer name.
+fn draw_pane_tabs(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let changes = app.status.staged_count + app.status.unstaged_count
+    v.row("pane-tabs", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, gap: SPACE_1, pad: pad_xy(SPACE_2, 0.0), align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
+        pane_tab(mut v, "tab-explorer", "folder", "Explorer", 0u64, app.sidebar_open && app.sidebar_tab is .Explorer, .ShowTab { tab: .Explorer })
+        pane_tab(mut v, "tab-scm", "git-branch", "Source Control", changes, app.sidebar_open && app.sidebar_tab is .SourceControl, .ShowTab { tab: .SourceControl })
     }
 }
 
@@ -2469,10 +2487,8 @@ fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
 fn pane_tab(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, count: u64, active: bool, move msg: GuiMsg) {
     let bg = if active { color_elevated() } else { ui.Color.clear() }
     let ink = if active { color_text() } else { color_muted() }
-    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(color_hover()), radius: RADIUS, pad: pad_xy(SPACE_3, 0.0), ..ui.Style.plain() })
-    // Each tab fills its half, and its words sit at the start of it: a bar-wide button with
-    // a centred word would read as a dialog's action, not as a place to go.
-    v.row(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: GAP_ICON, align: ui.Align.Center, justify: ui.Justify.Start, style: st }) { mut v =>
+    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(color_hover()), radius: RADIUS, pad: pad_xy(SPACE_2, 0.0), ..ui.Style.plain() })
+    v.row(key, ui.Box { w: .Hug, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: GAP_ICON, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
         lucide_icon(mut v, "${key}-ic", icon, ICON_ROW, ink)
         v.label_styled(label, text_style(mut v, ink))
         // The count belongs to the changes, so only Source Control carries one.
@@ -2563,11 +2579,15 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
     let message_style = field_style(mut v)
     v.col("scm", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, style: panel }) { mut v =>
-        // The repository's verbs first, in the panel they change rather than across the
-        // top of the window. Refresh keeps a button of its own: it is what a user
-        // reaches for when the panel looks wrong, so it cannot be behind a menu.
-        // One verb at a time: while a remote one runs, the row is greyed rather than
-        // queueing a second wait behind the first.
+        // The message and the buttons, then the lists: committing is what the tab is
+        // for, and VS Code puts the box there too.
+        v.field("commit", "Message (Ctrl+Enter to commit)", app.commit, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: COMMIT_H }, style: message_style }, { move text => GuiMsg.CommitEdited { text: text } })
+        v.describe_label("Commit message, Ctrl+Enter to commit")
+        // The verbs sit between the message and the button that commits it: what the
+        // repository knows, then what that press will do with it. Refresh keeps a button
+        // of its own — it is what a user reaches for when the panel looks wrong, so it
+        // cannot be behind a menu. One verb at a time: while a remote one runs, the row
+        // is greyed rather than queueing a second wait behind the first.
         let locked = app.busy.len() > 0
         v.row("scm-tools", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1, align: ui.Align.Center }) { mut v =>
             if locked {
@@ -2595,10 +2615,6 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 tool_off(mut v, "pull", "arrow-down", "Pull")
             }
         }
-        // The message and the buttons, then the lists: committing is what the tab is
-        // for, and VS Code puts the box there too.
-        v.field("commit", "Message (Ctrl+Enter to commit)", app.commit, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: COMMIT_H }, style: message_style }, { move text => GuiMsg.CommitEdited { text: text } })
-        v.describe_label("Commit message, Ctrl+Enter to commit")
         // One button for the commit flow, and a caret for the ways it can go. The
         // label names what it will do this press — Commit, Commit & push, Sync or
         // Publish branch — so the panel never needs a second row of verbs.
@@ -3079,22 +3095,39 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 }
             }
             v.col("pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                v.row("header", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, gap: SPACE_2, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
-                    // The two panes, side by side, sharing the room the repository's name
-                    // used to hold. The name and the branch are in the status bar, where
-                    // the counts and the verbs' state already are.
-                    if app.status.open {
-                        v.row("header-tabs", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_1, align: ui.Align.Center }) { mut v =>
-                            let changes = app.status.staged_count + app.status.unstaged_count
-                            pane_tab(mut v, "tab-explorer", "folder", "Explorer", 0u64, app.sidebar_open && app.sidebar_tab is .Explorer, .ShowTab { tab: .Explorer })
-                            pane_tab(mut v, "tab-scm", "git-branch", "Source Control", changes, app.sidebar_open && app.sidebar_tab is .SourceControl, .ShowTab { tab: .SourceControl })
+                v.stack("header", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, style: bar(mut v, color_surface()) }) { mut v =>
+                    // The repository, in the middle of the window: name, dot, branch glyph,
+                    // branch. The panes are chosen at the top of their own column now, so
+                    // this bar holds what is open and where, not what it is showing.
+                    v.row("header-pill-row", ui.Box { w: .Fill, h: .Fill, justify: ui.Justify.Center, align: ui.Align.Center }) { mut v =>
+                        if app.status.open {
+                            let pill = v.style(ui.Style {
+                                bg: .Some(color_elevated()),
+                                radius: RADIUS,
+                                pad: pad_xy(SPACE_2, 0.0),
+                                ..ui.Style.plain()
+                            })
+                            // The name, then the branch it is on: the glyph belongs to the
+                            // branch, not to the repository.
+                            v.row("header-pill", ui.Box { w: .Hug, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_1, align: ui.Align.Center, style: pill }) { mut v =>
+                                v.label_styled(basename(app.status.repo_path), single_line_title_style(mut v, color_text()))
+                                v.label_styled("·", text_style(mut v, color_muted()))
+                                lucide_icon(mut v, "branch-ic", "git-branch", ICON_ROW, color_muted())
+                                button(mut v, "branch", "", branch_label(app.status.branch), .Ghost, .OpenBranches)
+                            }
+                            // Centred on the window rather than on the pane: the panel comes
+                            // off the left, so the pill does not drift with it.
+                            if app.sidebar_open {
+                                v.row("pill-shift", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Hug }) { _v => }
+                            }
                         }
-                    } else {
-                        // Nothing to switch to: the bar holds the way into a repository, at
-                        // the right, and the welcome screen keeps the rest of the window.
-                        spacer(mut v, "header-gap")
                     }
-                    v.row("header-actions", ui.Box { w: .Hug, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_1, align: ui.Align.Center }) { mut v =>
+                    // With the panel closed its tab bar comes with the bar: the switch
+                    // stays at the top-left of the window either way, on the same line,
+                    // so nothing moves when the panel opens or shuts.
+                    if app.status.open && !app.sidebar_open { draw_pane_tabs(app, mut v) }
+                    // Drawn last, so the buttons sit above the pill's row.
+                    v.row("header-actions", ui.Box { w: .Fill, h: .Fill, gap: SPACE_1, justify: ui.Justify.End, align: ui.Align.Center }) { mut v =>
                         button(mut v, "open", "folder-open", "Open", .Ghost, .OpenRepo)
                         button(mut v, "clone", "copy", "Clone", .Ghost, .ClonePrompt)
                         if app.status.open { button(mut v, "close-repo", "x", "Close", .Ghost, .CloseRepo) }
@@ -3240,11 +3273,6 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
 fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
     v.row("status", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: STATUS_H }, gap: SPACE_3, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
         if app.status.open {
-            // The repository's name, since the header belongs to the two panes now. Capped:
-            // a deep path must not push the counts and the verbs' state off the bar.
-            v.row("status-repo", ui.Box { w: .Hug, h: ui.Sizing.Fixed { pt: BADGE_H }, max_w: 220.0, align: ui.Align.Center }) { mut v =>
-                v.label_styled(basename(app.status.repo_path), single_line_style(mut v, color_muted()))
-            }
             // The branch is the one piece of state that belongs in the status bar: it
             // says where the work is going, not what it is doing.
             let branch = v.style(ui.Style {
@@ -3260,8 +3288,8 @@ fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 if app.status.branch.has_ahead { v.label_styled("${app.status.branch.ahead}↑", text_style(mut v, color_ok())) }
                 if app.status.branch.has_behind { v.label_styled("${app.status.branch.behind}↓", text_style(mut v, color_warn())) }
             }
-            // The branch moved into this bar when the header gave its room to the two
-            // panes, so the way to another branch moves with it.
+            // The pill above names the branch; this badge is the second way in, beside the
+            // counts it already reports.
             v.describe_label("Branch, click to switch")
             v.on_click(.OpenBranches)
             v.label_styled("${app.status.staged_count} staged", text_style(mut v, color_muted()))
