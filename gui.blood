@@ -2421,7 +2421,9 @@ fn draw_file_tree(app: GuiApp, mut v: ui.View<GuiMsg>) {
     if !app.files_open { return }
     v.scroll("tree-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if app.tree_rows.len() == 0 {
-            if filtering {
+            // Read here rather than captured: a closure keeps the values it is given, and
+            // the count above is a local of the caller.
+            if app.filter_open && app.filter_query.len() > 0 {
                 empty_row(mut v, "tree-empty", "No file holds that")
             } else {
                 empty_row(mut v, "tree-empty", "No files")
