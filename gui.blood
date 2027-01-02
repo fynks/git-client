@@ -2344,19 +2344,26 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
         // The repository's verbs first, in the panel they change rather than across the
         // top of the window. Refresh keeps a button of its own: it is what a user
         // reaches for when the panel looks wrong, so it cannot be behind a menu.
+        // One verb at a time: while a remote one runs, the row is greyed rather than
+        // queueing a second wait behind the first.
+        let locked = app.busy.len() > 0
         v.row("scm-tools", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1, align: ui.Align.Center }) { mut v =>
-            nav_btn(mut v, "refresh", "refresh-cw", "Refresh", .Ghost, .Refresh)
-            if app.status.remotes.len() > 0 {
+            if locked {
+                nav_off(mut v, "refresh", "refresh-cw", "Refresh")
+            } else {
+                nav_btn(mut v, "refresh", "refresh-cw", "Refresh", .Ghost, .Refresh)
+            }
+            if app.status.remotes.len() > 0 && !locked {
                 nav_btn(mut v, "fetch", "download", "Fetch", .Ghost, .Fetch)
             } else {
                 nav_off(mut v, "fetch", "download", "Fetch")
             }
-            if app.status.pull.allowed {
+            if app.status.pull.allowed && !locked {
                 nav_btn(mut v, "pull", "arrow-down", "Pull", .Ghost, .Pull)
             } else {
                 nav_off(mut v, "pull", "arrow-down", "Pull")
             }
-            if app.status.push.allowed {
+            if app.status.push.allowed && !locked {
                 nav_btn(mut v, "push", "arrow-up", "Push", .Ghost, .Push)
             } else {
                 nav_off(mut v, "push", "arrow-up", "Push")
@@ -2364,7 +2371,11 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
             spacer(mut v, "scm-tools-gap")
             // Undo is not a remote verb: it is separated from the ones that wait.
             divider(mut v, "scm-tools-sep")
-            nav_btn(mut v, "undo-commit", "rotate-ccw", "Undo", .Ghost, .UndoCommitAsk)
+            if locked {
+                nav_off(mut v, "undo-commit", "rotate-ccw", "Undo")
+            } else {
+                nav_btn(mut v, "undo-commit", "rotate-ccw", "Undo", .Ghost, .UndoCommitAsk)
+            }
         }
         // The message and the buttons, then the lists: committing is what the tab is
         // for, and VS Code puts the box there too.
@@ -2376,7 +2387,7 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.row("commit-row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1 }) { mut v =>
             let icon = commit_icon(app)
             let label = commit_label(app)
-            if commit_ready(app) {
+            if commit_ready(app) && app.busy.len() == 0 {
                 button_wide(mut v, "commit-btn", icon, label, .Primary, .CommitPrimary)
             } else {
                 disabled_btn(mut v, "commit-btn", icon, label, .Fill)
