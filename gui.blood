@@ -1872,6 +1872,11 @@ fn tint_style(mut v: ui.View<GuiMsg>, bg: ui.Color) -> ui.StyleId {
 }
 
 /// The welcome card: a generous inset so it reads as a page, not a panel.
+/// The welcome screen's title: the one place the app speaks at display size.
+fn hero_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(fg), font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), ..ui.Style.plain() })
+}
+
 fn welcome_style(mut v: ui.View<GuiMsg>) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), pad: pad_all(SPACE_6), ..ui.Style.plain() })
 }
@@ -2089,7 +2094,7 @@ priv struct EmptyState {
 /// failed to load.
 fn empty_state(mut v: ui.View<GuiMsg>, key: str, state: EmptyState) {
     let st = v.style(ui.Style { ..ui.Style.plain() })
-    v.col(key, ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
+    v.col(key, ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
         lucide_icon(mut v, "$key-ic", state.icon, 28.0, color_muted())
         v.label_styled(state.title, title_style(mut v, color_text()))
         if state.hint.len() > 0 {
@@ -2946,7 +2951,7 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
                     // paragraph stuck to the top-left corner.
                     v.col("welcome", ui.Box { w: .Fill, h: .Fill, gap: SPACE_3, justify: ui.Justify.Center, align: ui.Align.Center, style: welcome_style(mut v) }) { mut v =>
                         lucide_icon(mut v, "welcome-ic", "git-commit-horizontal", ICON_MARK, color_muted())
-                        v.label_styled("Git Client", title_style(mut v, color_text()))
+                        v.label_styled("Git Client", hero_style(mut v, color_text()))
                         if !app.status.git_available {
                             v.label_styled("Git is not installed. Install it, then restart this app.", text_style(mut v, color_bad()))
                         } else {
