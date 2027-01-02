@@ -1305,7 +1305,7 @@ fn commit_icon(app: GuiApp) -> str {
     match verb {
         .Commit => "check",
         .Sync => "refresh-cw",
-        .Publish => "arrow-up",
+        .Publish => "upload",
         .None => "check",
     }
 }
@@ -2416,7 +2416,14 @@ fn draw_file_tree(app: GuiApp, mut v: ui.View<GuiMsg>) {
         // Filtered, the count is what the query found, not what the repository holds.
         let filtering = app.filter_open && app.filter_query.len() > 0
         let count = if filtering { "${app.tree_rows.len()}" } else { "${app.tree_files.len()}" }
-        fold_head(mut v, "files", "Files", count, app.files_open, .ToggleFiles)
+        fold_head_face(mut v, "files", "Files", count, app.files_open)
+        v.on_click(.ToggleFiles)
+        // The shortcut has a button, like the finder's: the filter bar itself is the other way in.
+        if app.filter_open {
+            icon_btn(mut v, "files-filter", "search", "Close the filter", .Muted, .FilterClose)
+        } else {
+            icon_btn(mut v, "files-filter", "search", "Filter files (Ctrl+Shift+F)", .Ghost, .FilterOpen)
+        }
     }
     if !app.files_open { return }
     v.scroll("tree-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -2438,9 +2445,9 @@ fn draw_file_tree(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
-/// A section title that folds its list. Clicking the title toggles the list.
-/// The caller puts any section action after it, on the same row.
-fn fold_head(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: bool, move msg: GuiMsg) {
+/// The face of a section head: fold chevron, title, count. On its own it is not clickable, so
+/// a caller can put an action beside it on the same line before saying what a click means.
+fn fold_head_face(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: bool) {
     let chevron = if open { "chevron-down" } else { "chevron-right" }
     v.row("${key}-toggle", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
         lucide_icon(mut v, "${key}-chev", chevron, ICON_ROW, color_muted())
@@ -2450,6 +2457,11 @@ fn fold_head(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: boo
     // The count is in the pill; a screen reader hears the section, not a bare number.
     v.describe_label("$title, $count files")
     v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+}
+
+/// A section title that folds its list. Clicking the title toggles the list.
+fn fold_head(mut v: ui.View<GuiMsg>, key: str, title: str, count: str, open: bool, move msg: GuiMsg) {
+    fold_head_face(mut v, key, title, count, open)
     v.on_click(move msg)
 }
 
@@ -2488,7 +2500,7 @@ fn pane_tab(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, count: u64,
     let bg = if active { color_elevated() } else { ui.Color.clear() }
     let ink = if active { color_text() } else { color_muted() }
     let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(color_hover()), radius: RADIUS, pad: pad_xy(SPACE_2, 0.0), ..ui.Style.plain() })
-    v.row(key, ui.Box { w: .Hug, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: GAP_ICON, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
+    v.row(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: GAP_ICON, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
         lucide_icon(mut v, "${key}-ic", icon, ICON_ROW, ink)
         v.label_styled(label, text_style(mut v, ink))
         // The count belongs to the changes, so only Source Control carries one.
@@ -2517,9 +2529,6 @@ fn draw_filter_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
         lucide_icon(mut v, "filter-ic", "search", ICON_ROW, color_muted())
         v.field("filter-query", "Filter files", app.filter_query, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, style: st }, { move text => GuiMsg.FilterEdited { text: text } })
         v.describe_label("Filter the repository's files by name, Esc closes it")
-        if app.filter_query.len() > 0 {
-            v.label_styled("${app.tree_rows.len()}", text_style(mut v, color_muted()))
-        }
         icon_btn(mut v, "filter-close", "x", "Close the filter", .Ghost, .FilterClose)
     }
 }
@@ -2938,7 +2947,7 @@ fn draw_editor_header(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
         if ed.autosave {
             action_btn(mut v, "ed-auto", "check", "Auto-save", .Ghost, .EditorToggleAutosave)
         } else {
-            action_btn(mut v, "ed-auto", "x", "Auto-save", .Muted, .EditorToggleAutosave)
+            action_btn(mut v, "ed-auto", "", "Auto-save", .Muted, .EditorToggleAutosave)
         }
         // Text, not glyphs: "reload", "find" and "diff" are not guessable from an icon,
         // and this row has the width for the words.
@@ -2950,9 +2959,9 @@ fn draw_editor_header(app: GuiApp, ed: EditorState, mut v: ui.View<GuiMsg>) {
         }
         action_btn(mut v, "ed-diff", "columns-2", "Diff", .Ghost, .EditorModeDiff)
         if ed.dirty {
-            action_btn(mut v, "ed-save", "arrow-down-to-line", "Save", .Primary, .EditorSave)
+            action_btn(mut v, "ed-save", "save", "Save", .Primary, .EditorSave)
         } else {
-            draw_button(mut v, "ed-save", "arrow-down-to-line", "Save", .Disabled, .Compact, .Hug, .Center)
+            draw_button(mut v, "ed-save", "save", "Save", .Disabled, .Compact, .Hug, .Center)
         }
         icon_btn(mut v, "ed-close", "x", "Close ${basename(ed.path)}", .Ghost, .EditorClose)
     }
@@ -3007,7 +3016,7 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
                     notice(mut v, "ed-conflict", ed.error, color_warn(), color_warn_tint())
                     v.row("ed-conflict-actions", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
                         action_btn(mut v, "ed-conflict-reload", "refresh-cw", "Reload from disk", .Secondary, .EditorReload)
-                        action_btn(mut v, "ed-conflict-write", "arrow-up-from-line", "Overwrite", .Warn, .EditorOverwrite)
+                        action_btn(mut v, "ed-conflict-write", "save", "Overwrite", .Warn, .EditorOverwrite)
                         action_btn(mut v, "ed-conflict-cancel", "", "Cancel", .Ghost, .EditorCancelConflict)
                     }
                 } else if ed.error.len() > 0 {
@@ -3129,7 +3138,7 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
                     // Drawn last, so the buttons sit above the pill's row.
                     v.row("header-actions", ui.Box { w: .Fill, h: .Fill, gap: SPACE_1, justify: ui.Justify.End, align: ui.Align.Center }) { mut v =>
                         button(mut v, "open", "folder-open", "Open", .Ghost, .OpenRepo)
-                        button(mut v, "clone", "copy", "Clone", .Ghost, .ClonePrompt)
+                        button(mut v, "clone", "git-fork", "Clone", .Ghost, .ClonePrompt)
                         if app.status.open { button(mut v, "close-repo", "x", "Close", .Ghost, .CloseRepo) }
                     }
                 }
@@ -3158,7 +3167,7 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
                         // a filling row would start at the pane's left padding instead.
                         v.row("welcome-actions", ui.Box { w: .Hug, h: .Hug, gap: GAP, justify: ui.Justify.Center }) { mut v =>
                             button(mut v, "welcome-open", "folder-open", "Open repository", .Primary, .OpenRepo)
-                            button(mut v, "welcome-clone", "copy", "Clone repository", .Ghost, .ClonePrompt)
+                            button(mut v, "welcome-clone", "git-fork", "Clone repository", .Ghost, .ClonePrompt)
                         }
                         v.label_styled("Ctrl+O to open  ·  ? for shortcuts", text_style(mut v, color_muted()))
                     }
@@ -3237,7 +3246,7 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.row("clone-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
                 button(mut v, "clone-browse", "folder-open", "Browse destination", .Ghost, .CloneBrowse)
                 button(mut v, "clone-cancel", "", "Cancel", .Secondary, .CloseDialog)
-                button(mut v, "clone-ok", "copy", "Clone", .Primary, .DoClone)
+                button(mut v, "clone-ok", "git-fork", "Clone", .Primary, .DoClone)
             }
         }
     }
@@ -3318,7 +3327,7 @@ fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
         if app.status.open {
             v.label_styled("Ctrl+B sidebar  ·  Ctrl+F find  ·  ? shortcuts", text_style(mut v, color_muted()))
         } else {
-            v.label_styled("Ctrl+O open  ·  ? for shortcuts", text_style(mut v, color_muted()))
+            v.label_styled("? for shortcuts", text_style(mut v, color_muted()))
         }
     }
 }
@@ -3330,7 +3339,7 @@ fn draw_editor_overlays(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.row("unsaved-actions", ui.Box { w: .Fill, h: .Hug, gap: GAP, justify: ui.Justify.End }) { mut v =>
                 button(mut v, "unsaved-cancel", "", "Cancel", .Secondary, .EditorCancelPending)
                 button(mut v, "unsaved-discard", "trash-2", "Discard", .Danger, .EditorDiscardAndContinue)
-                button(mut v, "unsaved-save", "arrow-down-to-line", "Save", .Primary, .EditorSaveAndContinue)
+                button(mut v, "unsaved-save", "save", "Save", .Primary, .EditorSaveAndContinue)
             }
         }
     }

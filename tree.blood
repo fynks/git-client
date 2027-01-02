@@ -220,6 +220,22 @@ pub fn build_tree(files: Vec<str>, expanded: Vec<str>, changes: Vec<FileChange>,
 /// that answer must not depend on a folder being unfolded. Case is folded both ways, so a
 /// name remembered in lower case finds it however it is spelled. An empty query is the
 /// caller's cue to draw the tree instead: it means nothing here.
+/// Case-insensitive substring search that allocates nothing. The filter walks every path in
+/// the repository on every keystroke, so lowercasing each path first cost one allocation and
+/// one copy per file per key. The fold is the finder's, so the two searches agree.
+priv fn contains_ci(hay: str, needle: str) -> bool {
+    let h: [u8] = hay
+    let n: [u8] = needle
+    if n.len == 0u64 { return true }
+    if h.len < n.len { return false }
+    let at: u64 = 0u64
+    while at + n.len <= h.len {
+        if folded_at(h, n, at) { return true }
+        at += 1u64
+    }
+    false
+}
+
 pub fn filter_tree(files: Vec<str>, query: str, changes: Vec<FileChange>, limit: u64) -> TreeView {
     let rows: Vec<TreeRow> = []
     let truncated = false
@@ -231,7 +247,7 @@ pub fn filter_tree(files: Vec<str>, query: str, changes: Vec<FileChange>, limit:
             break
         }
         if path.len() == 0 { continue }
-        if !std.text.ascii_lower_str(path).contains(needle) { continue }
+        if !contains_ci(path, needle) { continue }
         let reported = change_of_path(changes, path.clone())
         rows.push(TreeRow {
             // The whole path, not the leaf: two `mod.blood`s in two folders are two
