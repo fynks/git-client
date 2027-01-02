@@ -9,8 +9,10 @@ namespace git_client
 /// 65,536 visual-line budget, leaving room for soft wrapping.
 pub const EDITOR_MAX_BYTES: u64 = 1048576
 pub const EDITOR_MAX_LINES: u64 = 16000
-/// Debounce window: one write 700 ms after the last committed edit.
-pub const AUTOSAVE_DELAY_MS: i64 = 700
+/// Debounce window: one write a second after the last committed edit. A second is
+/// long enough that typing a sentence commits one write instead of twenty, and short
+/// enough that the disk is never far behind the buffer.
+pub const AUTOSAVE_DELAY_MS: i64 = 1000
 /// Matches an in-file search keeps. Enough to navigate a file, bounded so a
 /// one-character query cannot walk a megabyte and hand back a hundred thousand rows.
 pub const FIND_LIMIT: u64 = 200

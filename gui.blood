@@ -85,7 +85,26 @@ pub enum GuiMsg {
     ToggleCommitMenu
     /// Throw away every change in the Changes list, after asking.
     DiscardAllAsk
+    /// A remote verb about to run: the words are on screen for one frame first, so a
+    /// push that takes seconds says what it is doing instead of looking like a hang.
+    Remote { task: RemoteTask }
+    /// The once-a-second look at the working tree, so a change made outside the app
+    /// shows up on its own.
+    AutoPoll
     Quit
+}
+
+/// The verbs that talk to a remote, and therefore take long enough to need a frame
+/// that says so. The two `Latest` ones follow a commit that has already landed.
+@derive(Copy, Eq)
+pub enum RemoteTask {
+    Fetch
+    Pull
+    Push
+    Sync
+    Publish
+    CommitPush
+    CommitSync
 }
 
 /// What follows a commit, once it lands: nothing, a push, or a pull and then a
@@ -210,6 +229,9 @@ pub struct GuiApp {
     pub post_commit: PostCommit
     /// Whether the caret's list of commit variants is open.
     pub commit_menu: bool
+    /// Whether the once-a-second working-tree look has been armed. It arms itself
+    /// again after every look, so nothing else has to remember it.
+    pub poll_armed: bool
 }
 
 pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -260,6 +282,7 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         glide_ticket: 0,
         post_commit: .Nothing,
         commit_menu: false,
+        poll_armed: false,
     }
     if app.status.open { load_gui_diff_boot(app) } else { app }
 }
@@ -801,6 +824,51 @@ fn refresh_gui(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process
     check_editor_external(mut app)
 }
 
+/// Whether a second reading of the repository would draw the same panel as the one
+/// on screen. The once-a-second look reloads the lists, the tree and the diff only
+/// when this says they differ, so a quiet tree costs one `git status` and no work.
+fn same_status(a: RepoStatus, b: RepoStatus) -> bool {
+    if a.open != b.open || a.git_available != b.git_available || a.error != b.error { return false }
+    if a.branch.head != b.branch.head || a.branch.upstream != b.branch.upstream { return false }
+    if a.branch.ahead != b.branch.ahead || a.branch.behind != b.branch.behind { return false }
+    if a.branch.unborn != b.branch.unborn || a.branch.detached != b.branch.detached { return false }
+    if a.staged_count != b.staged_count || a.unstaged_count != b.unstaged_count { return false }
+    if a.files.len() != b.files.len() { return false }
+    let i: u64 = 0
+    while i < a.files.len() {
+        if a.files[i].id != b.files[i].id { return false }
+        if a.files[i].kind != b.files[i].kind { return false }
+        i += 1
+    }
+    true
+}
+
+/// The once-a-second look at the working tree: `git status` is asked, and the panel
+/// is rebuilt only when the answer changed. That is what makes a file written by
+/// another program, or a commit made in a terminal, appear on its own — a second
+/// after it happened rather than when the user remembers to press Refresh.
+///
+/// It stands aside while a dialog is open or a remote verb is running, because
+/// neither wants the lists replaced under it. Being a timer rather than a watcher, it
+/// also costs nothing while the window is closed.
+fn auto_poll(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if app.status.open && app.dialog is .None && app.busy.len() == 0 {
+        let next = status_of(mut app.state)
+        if !same_status(app.status, next) {
+            app.status = next
+            app.selected = clamp_selected(app.selected, app.status.files.len())
+            if app.status.open {
+                load_tree(mut app)
+                if !app.editor_mode { load_gui_diff(mut app) }
+            }
+            // The open file may have been written by something else since the last
+            // look; its own words about that are better than a silent reload.
+            check_editor_external(mut app)
+        }
+    }
+    cmds.after(std.time.millis(AUTO_POLL_MS), .AutoPoll)
+}
+
 /// Back to the patch view: the editor stays open and keeps its text. This is
 /// where the tree catches up with any auto-saves made while editing, so the
 /// patch and the sidebar are fresh when they come back on screen.
@@ -1099,20 +1167,22 @@ fn commit_ready(app: GuiApp) -> bool {
 }
 
 /// The one Commit button, whatever it currently stands for.
-fn commit_primary(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn commit_primary(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let verb = commit_verb(app)
     let post = app.post_commit
     match verb {
-        .Commit => commit_and(mut app, post),
-        .Sync => sync_now(mut app),
-        .Publish => publish_now(mut app),
+        .Commit => commit_and(mut app, mut cmds, post),
+        .Sync => remote_go(mut app, mut cmds, .Sync),
+        .Publish => remote_go(mut app, mut cmds, .Publish),
         .None => {},
     }
 }
 
 /// Commit, then what was asked to follow it. The choice is remembered, so the
 /// button goes on saying it: pick Commit & push once and it stays Commit & push.
-fn commit_and(mut app: GuiApp, post: PostCommit) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// The commit itself is local and quick; the push that follows it is announced
+/// like every other remote verb, because it is the one that waits.
+fn commit_and(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, post: PostCommit) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     match try commit_message(app.status.repo_path, app.commit, app.amend) {
         .Ok(_) => {
             app.commit = ""
@@ -1121,53 +1191,128 @@ fn commit_and(mut app: GuiApp, post: PostCommit) needs { std.sys.Env, std.sys.Fs
             reload_gui(mut app)
             match post {
                 .Nothing => gui_note(mut app, false, "Committed."),
-                .Push => commit_then_push(mut app),
-                .Sync => commit_then_sync(mut app),
+                .Push => remote_go(mut app, mut cmds, .CommitPush),
+                .Sync => remote_go(mut app, mut cmds, .CommitSync),
             }
         },
         .Err(e) => gui_note(mut app, true, e.message),
     }
 }
 
-/// The commit landed, so a failed push says the commit is safe before it says what
-/// went wrong.
-fn commit_then_push(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    match try push_branch(mut app.state, app.status) {
-        .Ok(_) => {
-            reload_gui(mut app)
-            gui_note(mut app, false, "Committed and pushed.")
-        },
-        .Err(e) => gui_note(mut app, true, "Committed. ${e.message}"),
+/// The words the busy row shows while a remote verb runs.
+fn remote_busy(task: RemoteTask) -> str {
+    match task {
+        .Fetch => "Fetching from the remote…",
+        .Pull => "Pulling from the remote…",
+        .Push => "Pushing to the remote…",
+        .Sync => "Syncing with the remote…",
+        .Publish => "Publishing the branch…",
+        .CommitPush => "Committed. Pushing to the remote…",
+        .CommitSync => "Committed. Syncing with the remote…",
     }
 }
 
-/// Commit & sync: pull, then push.
-fn commit_then_sync(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// Starts a remote verb: the words go on screen for one frame, and the call that can
+/// take seconds runs on the message after it. `git fetch`, `git pull` and `git push`
+/// wait on the network in the process's own thread, so without this the window stops
+/// drawing with nothing to say and looks frozen.
+fn remote_go(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask) {
+    // One at a time: a second press while one is running would queue another wait.
+    if app.busy.len() > 0 { return }
+    app.busy = remote_busy(task)
+    cmds.after(std.time.millis(REMOTE_PAINT_MS), .Remote { task: task })
+}
+
+/// Runs the verb `remote_go` announced, and takes the busy words down whatever
+/// happens, so a failure leaves a note and not a stuck window.
+fn run_remote(mut app: GuiApp, task: RemoteTask) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match task {
+        .Fetch => fetch_now(mut app),
+        .Pull => pull_now(mut app, false),
+        .Push => push_now(mut app, false),
+        .Sync => sync_now(mut app),
+        .Publish => publish_now(mut app),
+        .CommitPush => push_now(mut app, true),
+        .CommitSync => sync_after_commit(mut app),
+    }
+    app.busy = ""
+}
+
+fn fetch_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match try fetch_remote(mut app.state) {
+        .Ok(_) => {
+            reload_gui(mut app)
+            gui_note(mut app, false, "Fetched.")
+        },
+        .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+/// A pull that is asked for when there is nothing to pull is not run: it would wait
+/// on the network to learn what `git status` already knows.
+fn pull_now(mut app: GuiApp, after_commit: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !app.status.pull.allowed {
+        let why = if app.status.pull.reason.len() > 0 { app.status.pull.reason.clone() } else { "There is nothing to pull.".clone() }
+        gui_note(mut app, true, why)
+        return
+    }
     match try pull_remote(mut app.state, app.status) {
-        .Ok(_) => reload_gui(mut app),
-        .Err(e) => {
-            gui_note(mut app, true, "Committed. ${e.message}")
-            return
+        .Ok(_) => {
+            reload_gui(mut app)
+            if after_commit { gui_note(mut app, false, "Committed and pulled.") } else { gui_note(mut app, false, "Pulled.") }
         },
+        .Err(e) => {
+            if after_commit { gui_note(mut app, true, "Committed. ${e.message}") } else { gui_note(mut app, true, e.message) }
+        },
+    }
+}
+
+fn push_now(mut app: GuiApp, after_commit: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !app.status.push.allowed {
+        let why = if app.status.push.reason.len() > 0 { app.status.push.reason.clone() } else { "There is nothing to push.".clone() }
+        gui_note(mut app, true, why)
+        return
     }
     match try push_branch(mut app.state, app.status) {
         .Ok(_) => {
             reload_gui(mut app)
-            gui_note(mut app, false, "Committed, pulled and pushed.")
+            if after_commit { gui_note(mut app, false, "Committed and pushed.") } else { gui_note(mut app, false, "Pushed.") }
         },
-        .Err(e) => gui_note(mut app, true, "Committed and pulled. ${e.message}"),
+        .Err(e) => {
+            if after_commit { gui_note(mut app, true, "Committed. ${e.message}") } else { gui_note(mut app, true, e.message) }
+        },
     }
 }
 
-/// Sync with nothing left to commit: pull, then push, which is what the button
-/// offers when the branch is ahead of its upstream, behind it, or both.
+/// Sync: pull only when the branch is actually behind, then push only when it is
+/// ahead. A branch that owes nothing costs no network wait at all, which is what the
+/// button's own label ("Sync 0↓ 1↑") already said — the freeze this replaces came
+/// from pulling a branch that was only ahead, and waiting on the network to be told
+/// there was nothing to fetch.
 fn sync_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    match try pull_remote(mut app.state, app.status) {
-        .Ok(_) => reload_gui(mut app),
-        .Err(e) => {
-            gui_note(mut app, true, e.message)
-            return
-        },
+    let behind = app.status.branch.has_behind
+    let ahead = app.status.branch.has_ahead
+    if behind && !app.status.pull.allowed {
+        let why = if app.status.pull.reason.len() > 0 { app.status.pull.reason.clone() } else { "The branch cannot be pulled right now.".clone() }
+        gui_note(mut app, true, why)
+        return
+    }
+    if !behind && !ahead {
+        gui_note(mut app, false, "Already level with the remote: nothing to sync.")
+        return
+    }
+    if behind {
+        match try pull_remote(mut app.state, app.status) {
+            .Ok(_) => reload_gui(mut app),
+            .Err(e) => {
+                gui_note(mut app, true, e.message)
+                return
+            },
+        }
+    }
+    if !app.status.push.allowed {
+        gui_note(mut app, false, "Pulled.")
+        return
     }
     match try push_branch(mut app.state, app.status) {
         .Ok(_) => {
@@ -1175,6 +1320,30 @@ fn sync_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } 
             gui_note(mut app, false, "Synced.")
         },
         .Err(e) => gui_note(mut app, true, e.message),
+    }
+}
+
+/// Commit & sync: pull first when the branch is behind, then push what was committed.
+fn sync_after_commit(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if app.status.branch.has_behind && app.status.pull.allowed {
+        match try pull_remote(mut app.state, app.status) {
+            .Ok(_) => reload_gui(mut app),
+            .Err(e) => {
+                gui_note(mut app, true, "Committed. ${e.message}")
+                return
+            },
+        }
+    }
+    if !app.status.push.allowed {
+        gui_note(mut app, false, "Committed.")
+        return
+    }
+    match try push_branch(mut app.state, app.status) {
+        .Ok(_) => {
+            reload_gui(mut app)
+            gui_note(mut app, false, "Committed and pushed.")
+        },
+        .Err(e) => gui_note(mut app, true, "Committed. ${e.message}"),
     }
 }
 
@@ -1211,6 +1380,12 @@ fn discard_all_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
 pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     // Any new action clears the last notice, so a message never stays on screen.
     app.toast = ""
+    // The working-tree timer arms itself: the first message of any kind starts it, and
+    // every look arms the next one, so it can never be left stopped.
+    if !app.poll_armed {
+        app.poll_armed = true
+        cmds.after(std.time.millis(AUTO_POLL_MS), .AutoPoll)
+    }
     match move msg {
         .EditorChanged { change } => apply_editor_change(mut app, move change, mut cmds),
         .EditorSave => save_open_editor(mut app),
@@ -1392,13 +1567,13 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
                 .Err(e) => gui_note(mut app, true, e.message),
             }
         },
-        .CommitPrimary => commit_primary(mut app),
+        .CommitPrimary => commit_primary(mut app, mut cmds),
         .CommitAs { post } => {
             app.commit_menu = false
             // The list may be pressed with nothing staged; say so rather than
             // letting Git refuse the commit with a sentence about the index.
             if commit_ready(app) {
-                commit_and(mut app, post)
+                commit_and(mut app, mut cmds, post)
             } else {
                 gui_note(mut app, true, "Stage a change first: there is nothing to commit.")
             }
@@ -1413,7 +1588,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
                 gui_note(mut app, true, "Write the message the amended commit should carry, then press Amend commit.")
             } else {
                 let post = app.post_commit
-                commit_and(mut app, post)
+                commit_and(mut app, mut cmds, post)
             }
         },
         .StageAllCommit => {
@@ -1422,7 +1597,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
                 .Ok(_) => {
                     reload_gui(mut app)
                     let post = app.post_commit
-                    commit_and(mut app, post)
+                    commit_and(mut app, mut cmds, post)
                 },
                 .Err(e) => gui_note(mut app, true, e.message),
             }
@@ -1462,24 +1637,11 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             }
         },
         .ConfirmNo => app.dialog = .None,
-        .Fetch => {
-            match try fetch_remote(mut app.state) {
-                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Fetched.") },
-                .Err(e) => gui_note(mut app, true, e.message),
-            }
-        },
-        .Pull => {
-            match try pull_remote(mut app.state, app.status) {
-                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Pulled.") },
-                .Err(e) => gui_note(mut app, true, e.message),
-            }
-        },
-        .Push => {
-            match try push_branch(mut app.state, app.status) {
-                .Ok(_) => { reload_gui(mut app); gui_note(mut app, false, "Pushed.") },
-                .Err(e) => gui_note(mut app, true, e.message),
-            }
-        },
+        .Fetch => remote_go(mut app, mut cmds, .Fetch),
+        .Pull => remote_go(mut app, mut cmds, .Pull),
+        .Remote { task } => run_remote(mut app, task),
+        .AutoPoll => auto_poll(mut app, mut cmds),
+        .Push => remote_go(mut app, mut cmds, .Push),
         .BranchPick { index } => {
             if index < app.branches.len() {
                 match try switch_branch(app.status.repo_path, app.branches[index].name) {
@@ -2170,8 +2332,33 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
     let message_style = field_style(mut v)
     v.col("scm", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, style: panel }) { mut v =>
-        // The message and the buttons first, then the lists: committing is what the
-        // tab is for, and VS Code puts the box there too.
+        // The repository's verbs first, in the panel they change rather than across the
+        // top of the window. Refresh keeps a button of its own: it is what a user
+        // reaches for when the panel looks wrong, so it cannot be behind a menu.
+        v.row("scm-tools", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1, align: ui.Align.Center }) { mut v =>
+            nav_btn(mut v, "refresh", "refresh-cw", "Refresh", .Ghost, .Refresh)
+            if app.status.remotes.len() > 0 {
+                nav_btn(mut v, "fetch", "download", "Fetch", .Ghost, .Fetch)
+            } else {
+                nav_off(mut v, "fetch", "download", "Fetch")
+            }
+            if app.status.pull.allowed {
+                nav_btn(mut v, "pull", "arrow-down", "Pull", .Ghost, .Pull)
+            } else {
+                nav_off(mut v, "pull", "arrow-down", "Pull")
+            }
+            if app.status.push.allowed {
+                nav_btn(mut v, "push", "arrow-up", "Push", .Ghost, .Push)
+            } else {
+                nav_off(mut v, "push", "arrow-up", "Push")
+            }
+            spacer(mut v, "scm-tools-gap")
+            // Undo is not a remote verb: it is separated from the ones that wait.
+            divider(mut v, "scm-tools-sep")
+            nav_btn(mut v, "undo-commit", "rotate-ccw", "Undo", .Ghost, .UndoCommitAsk)
+        }
+        // The message and the buttons, then the lists: committing is what the tab is
+        // for, and VS Code puts the box there too.
         v.field("commit", "Message (Ctrl+Enter to commit)", app.commit, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: COMMIT_H }, style: message_style }, { move text => GuiMsg.CommitEdited { text: text } })
         v.describe_label("Commit message, Ctrl+Enter to commit")
         // One button for the commit flow, and a caret for the ways it can go. The
@@ -2191,7 +2378,7 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.scroll("scm-sections", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.row("staged-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
                 fold_head(mut v, "staged", "Staged", "${app.status.staged_count}", app.staged_open, .ToggleStaged)
-                if app.status.staged_count > 0 { action_btn(mut v, "unstage-all", "minus", "Unstage all", .Ghost, .UnstageAll) }
+                if app.status.staged_count > 0 { icon_btn(mut v, "unstage-all", "minus", "Unstage all", .Ghost, .UnstageAll) }
             }
             if app.staged_open {
                 if staged_n == 0 { empty_row(mut v, "staged-empty", "Nothing staged") }
@@ -2203,7 +2390,7 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 fold_head(mut v, "changes", "Changes", "${app.status.unstaged_count}", app.changes_open, .ToggleChanges)
                 if app.status.unstaged_count > 0 {
                     icon_btn(mut v, "discard-all", "trash-2", "Discard all changes", .Danger, .DiscardAllAsk)
-                    action_btn(mut v, "stage-all", "plus", "Stage all", .Ghost, .StageAll)
+                    icon_btn(mut v, "stage-all", "plus", "Stage all", .Ghost, .StageAll)
                 }
             }
             if app.changes_open {
@@ -2247,6 +2434,13 @@ fn inline_text(row: DiffRow) -> str {
 /// Rows drawn in the diff pane. This matches the diff loader's line cap, so a
 /// loaded diff is never cut short here; anything beyond it is reported, not hidden.
 pub const DIFF_ROW_LIMIT: u64 = 2000
+
+/// How often the working tree is looked at on its own, in milliseconds: a change made
+/// outside the app shows up within a second of being made.
+const AUTO_POLL_MS: i64 = 1000
+/// How long the words of a remote verb are left on screen before the call that waits
+/// on the network runs, so the window says "Pushing…" instead of appearing hung.
+const REMOTE_PAINT_MS: i64 = 16
 
 /// Whether the hunk buttons can act on this diff.
 ///
@@ -2594,9 +2788,9 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.key(.Char { ch: '/' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Help)
         v.key(.Escape, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .CloseDialog)
 
-        // One bar: where you are, the repository's git verbs as icons, then the
-        // actions that open or close a repository. A second bar of verbs cost 40 pt
-        // of height across the whole window for four words.
+        // One bar: where you are, then the actions that open or close a repository.
+        // The git verbs live in the Source Control panel they act on, beside the
+        // lists they change, so the top of the window stays about the repository.
         v.row("header", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, gap: SPACE_2, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
             lucide_icon(mut v, "app-ic", "git-commit-horizontal", ICON_MARK, color_accent())
             if app.status.open {
@@ -2608,27 +2802,6 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 v.label_styled("Git Client", title_style(mut v, color_text()))
             }
             spacer(mut v, "header-gap")
-            if app.status.open {
-                nav_btn(mut v, "refresh", "refresh-cw", "Refresh", .Ghost, .Refresh)
-                divider(mut v, "sep-actions")
-                if app.status.remotes.len() > 0 {
-                    nav_btn(mut v, "fetch", "download", "Fetch", .Ghost, .Fetch)
-                } else {
-                    nav_off(mut v, "fetch", "download", "Fetch")
-                }
-                if app.status.pull.allowed {
-                    nav_btn(mut v, "pull", "arrow-down", "Pull", .Ghost, .Pull)
-                } else {
-                    nav_off(mut v, "pull", "arrow-down", "Pull")
-                }
-                if app.status.push.allowed {
-                    nav_btn(mut v, "push", "arrow-up", "Push", .Ghost, .Push)
-                } else {
-                    nav_off(mut v, "push", "arrow-up", "Push")
-                }
-                nav_btn(mut v, "undo-commit", "rotate-ccw", "Undo", .Ghost, .UndoCommitAsk)
-                divider(mut v, "sep-repo")
-            }
             button(mut v, "open", "folder-open", "Open", .Secondary, .OpenRepo)
             button(mut v, "clone", "copy", "Clone", .Secondary, .ClonePrompt)
             if app.status.open { button(mut v, "close-repo", "x", "Close", .Ghost, .CloseRepo) }
