@@ -85,9 +85,9 @@ pub enum GuiMsg {
     ToggleCommitMenu
     /// Throw away every change in the Changes list, after asking.
     DiscardAllAsk
-    /// A remote verb about to run: the words are on screen for one frame first, so a
-    /// push that takes seconds says what it is doing instead of looking like a hang.
-    Remote { task: RemoteTask }
+    /// Collects the answer a detached remote verb left behind, and asks again while
+    /// there is none.
+    RemotePoll
     /// The once-a-second look at the working tree, so a change made outside the app
     /// shows up on its own.
     AutoPoll
@@ -161,6 +161,16 @@ pub enum EditorPending {
     Quit
 }
 
+/// A remote verb running in a process of its own: which verb, what it was handed, and
+/// the folder it will leave what it printed in. `task` is the whole intent, so a sync
+/// that has pulled knows it still owes a push.
+pub struct RemoteJob {
+    pub task: RemoteTask
+    pub verb: RemoteVerb
+    pub args: Vec<str>
+    pub dir: str
+}
+
 pub struct GuiApp {
     pub state: RepoState
     pub status: RepoStatus
@@ -232,6 +242,9 @@ pub struct GuiApp {
     /// Whether the once-a-second working-tree look has been armed. It arms itself
     /// again after every look, so nothing else has to remember it.
     pub poll_armed: bool
+    /// The remote verb running on its own, if one is. The window draws while it runs;
+    /// its answer is collected a frame or two later.
+    pub remote: Option<RemoteJob>
 }
 
 pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -283,6 +296,7 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         post_commit: .Nothing,
         commit_menu: false,
         poll_armed: false,
+        remote: .None,
     }
     if app.status.open { load_gui_diff_boot(app) } else { app }
 }
@@ -1233,150 +1247,171 @@ fn remote_busy(task: RemoteTask) -> str {
     }
 }
 
-/// Starts a remote verb: the words go on screen for one frame, and the call that can
-/// take seconds runs on the message after it. `git fetch`, `git pull` and `git push`
-/// wait on the network in the process's own thread, so without this the window stops
-/// drawing with nothing to say and looks frozen.
-fn remote_go(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask) {
+/// Starts a remote verb. `git fetch`, `git pull` and `git push` wait on the network,
+/// so they run in a process of their own and the window keeps drawing while they do;
+/// `busy` says which one is running. The answer is collected by [[poll_remote]].
+fn remote_go(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     // One at a time: a second press while one is running would queue another wait.
-    if app.busy.len() > 0 { return }
+    if app.busy.len() > 0 || app.remote is .Some(_) { return }
+    let verb = match task {
+        .Fetch => .Fetch,
+        .Pull => .Pull,
+        .Push => .Push,
+        .Publish => .Push,
+        .CommitPush => .Push,
+        .Sync => if app.status.branch.has_behind { .Pull } else { .Push },
+        .CommitSync => if app.status.branch.has_behind && app.status.pull.allowed { .Pull } else { .Push },
+    }
+    start_verb(mut app, mut cmds, task, verb)
+}
+
+/// The guards a verb needs before it may run, said the way the user would say them.
+/// Returns why it cannot run, or nothing when it can.
+fn verb_block(app: GuiApp, verb: RemoteVerb) -> Option<str> {
+    match verb {
+        .Fetch => if app.state.remotes.len() == 0 { .Some("No remote repository is configured.") } else { .None },
+        .Pull => {
+            if app.status.pull.allowed { return .None }
+            if app.status.pull.reason.len() > 0 { .Some(app.status.pull.reason.clone()) } else { .Some("There is nothing to pull.") }
+        },
+        .Push => {
+            if app.status.push.allowed { return .None }
+            if app.status.push.reason.len() > 0 { .Some(app.status.push.reason.clone()) } else { .Some("There is nothing to push.") }
+        },
+    }
+}
+
+/// Starts `verb` for `task` in a session of its own, and remembers what the answer owes.
+fn start_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb: RemoteVerb) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if verb_block(app, verb) is .Some(why) {
+        gui_note(mut app, true, why)
+        app.busy = ""
+        return
+    }
+    let dir = job_dir()
+    let _ = std.sys.Fs.make_dir_all(dir.clone()) catch { std.sys.IoError { .. } => () }
+    clear_detached(dir.clone())
+    let args = remote_argv(app.state, app.status, verb)
+    let started = run_git_detached(app.state.toplevel, args.clone(), dir.clone())
+    if !started.ok {
+        // A system without `setsid` cannot detach the verb, so wait for it the old
+        // way: the feature degrades to a still window rather than to no button.
+        wait_verb(mut app, mut cmds, task, verb)
+        return
+    }
     app.busy = remote_busy(task)
-    cmds.after(std.time.millis(REMOTE_PAINT_MS), .Remote { task: task })
+    app.remote = .Some(RemoteJob { task: task, verb: verb, args: args, dir: dir })
+    cmds.after(std.time.millis(REMOTE_POLL_MS), .RemotePoll)
 }
 
-/// Runs the verb `remote_go` announced, and takes the busy words down whatever
-/// happens, so a failure leaves a note and not a stuck window.
-fn run_remote(mut app: GuiApp, task: RemoteTask) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// The verbs that could not be detached, run the blocking way and finished the same.
+fn wait_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb: RemoteVerb) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    app.busy = remote_busy(task)
+    let trouble = match verb {
+        .Fetch => match try fetch_remote(mut app.state, app.status) {
+            .Ok(_) => .None,
+            .Err(e) => .Some(e.message),
+        },
+        .Pull => match try pull_remote(mut app.state, app.status) {
+            .Ok(_) => .None,
+            .Err(e) => .Some(e.message),
+        },
+        .Push => match try push_branch(mut app.state, app.status) {
+            .Ok(_) => .None,
+            .Err(e) => .Some(e.message),
+        },
+    }
+    finish_step(mut app, mut cmds, task, verb, trouble)
+}
+
+/// Collects the answer a detached verb left behind, and asks again next frame while
+/// there is none: a push that takes ten seconds costs ten cheap reads of one file.
+fn poll_remote(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match app.remote.take() {
+        .None => {},
+        .Some(job) => match detached_result(job.dir.clone()) {
+            .None => {
+                app.remote = .Some(job)
+                cmds.after(std.time.millis(REMOTE_POLL_MS), .RemotePoll)
+            },
+            .Some(result) => {
+                clear_detached(job.dir.clone())
+                let trouble = match try remote_finish(mut app.state, app.status, job.verb, job.args.clone(), result) {
+                    .Ok(_) => .None,
+                    .Err(e) => .Some(e.message),
+                }
+                finish_step(mut app, mut cmds, job.task, job.verb, trouble)
+            },
+        },
+    }
+}
+
+/// Says how a finished step ended, and starts the next one when the intent has more to
+/// do: a sync pulls first and pushes second, and each half is its own detached verb.
+fn finish_step(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, done: RemoteVerb, trouble: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    reload_gui(mut app)
+    match trouble {
+        .Some(message) => {
+            let words = if committed_first(task) { "Committed. ${message}" } else { message }
+            gui_note(mut app, true, words)
+            app.busy = ""
+        },
+        .None => {
+            match remote_next(app, task, done) {
+                .Some(verb) => start_verb(mut app, mut cmds, task, verb),
+                .None => {
+                    let (loud, words) = remote_note(task, done)
+                    if words.len() > 0 { gui_note(mut app, loud, words) }
+                    app.busy = ""
+                },
+            }
+        },
+    }
+}
+
+/// Whether this intent already put a commit in, so a failure afterwards still reads
+/// as "Committed. …" and the user knows the commit itself landed.
+fn committed_first(task: RemoteTask) -> bool {
     match task {
-        .Fetch => fetch_now(mut app),
-        .Pull => pull_now(mut app, false),
-        .Push => push_now(mut app, false),
-        .Sync => sync_now(mut app),
-        .Publish => publish_now(mut app),
-        .CommitPush => push_now(mut app, true),
-        .CommitSync => sync_after_commit(mut app),
-    }
-    app.busy = ""
-}
-
-fn fetch_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    match try fetch_remote(mut app.state) {
-        .Ok(_) => {
-            reload_gui(mut app)
-            gui_note(mut app, false, "Fetched.")
-        },
-        .Err(e) => gui_note(mut app, true, e.message),
+        .CommitPush => true,
+        .CommitSync => true,
+        _ => false,
     }
 }
 
-/// A pull that is asked for when there is nothing to pull is not run: it would wait
-/// on the network to learn what `git status` already knows.
-fn pull_now(mut app: GuiApp, after_commit: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if !app.status.pull.allowed {
-        let why = if app.status.pull.reason.len() > 0 { app.status.pull.reason.clone() } else { "There is nothing to pull." }
-        gui_note(mut app, true, why)
-        return
-    }
-    match try pull_remote(mut app.state, app.status) {
-        .Ok(_) => {
-            reload_gui(mut app)
-            if after_commit { gui_note(mut app, false, "Committed and pulled.") } else { gui_note(mut app, false, "Pulled.") }
+/// The verb a multi-step intent still owes after `done`, or none when it is finished.
+/// The push half is asked for here rather than up front, because the pull may have
+/// been the last thing that was needed.
+fn remote_next(app: GuiApp, task: RemoteTask, done: RemoteVerb) -> Option<RemoteVerb> {
+    match task {
+        .Sync => match done {
+            .Pull => if app.status.push.allowed { .Some(.Push) } else { .None },
+            _ => .None,
         },
-        .Err(e) => {
-            if after_commit { gui_note(mut app, true, "Committed. ${e.message}") } else { gui_note(mut app, true, e.message) }
+        .CommitSync => match done {
+            .Pull => if app.status.push.allowed { .Some(.Push) } else { .None },
+            _ => .None,
         },
+        _ => .None,
     }
 }
 
-fn push_now(mut app: GuiApp, after_commit: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if !app.status.push.allowed {
-        let why = if app.status.push.reason.len() > 0 { app.status.push.reason.clone() } else { "There is nothing to push." }
-        gui_note(mut app, true, why)
-        return
-    }
-    match try push_branch(mut app.state, app.status) {
-        .Ok(_) => {
-            reload_gui(mut app)
-            if after_commit { gui_note(mut app, false, "Committed and pushed.") } else { gui_note(mut app, false, "Pushed.") }
+/// What a finished intent says, and whether it is bad news.
+fn remote_note(task: RemoteTask, done: RemoteVerb) -> (bool, str) {
+    match task {
+        .Fetch => (false, "Fetched."),
+        .Pull => (false, "Pulled."),
+        .Push => (false, "Pushed."),
+        .Publish => (false, "Branch published."),
+        .Sync => match done {
+            .Push => (false, "Synced."),
+            _ => (false, "Pulled."),
         },
-        .Err(e) => {
-            if after_commit { gui_note(mut app, true, "Committed. ${e.message}") } else { gui_note(mut app, true, e.message) }
+        .CommitPush => (false, "Committed and pushed."),
+        .CommitSync => match done {
+            .Push => (false, "Committed and pushed."),
+            _ => (false, "Committed."),
         },
-    }
-}
-
-/// Sync: pull only when the branch is actually behind, then push only when it is
-/// ahead. A branch that owes nothing costs no network wait at all, which is what the
-/// button's own label ("Sync 0↓ 1↑") already said — the freeze this replaces came
-/// from pulling a branch that was only ahead, and waiting on the network to be told
-/// there was nothing to fetch.
-fn sync_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let behind = app.status.branch.has_behind
-    let ahead = app.status.branch.has_ahead
-    if behind && !app.status.pull.allowed {
-        let why = if app.status.pull.reason.len() > 0 { app.status.pull.reason.clone() } else { "The branch cannot be pulled right now." }
-        gui_note(mut app, true, why)
-        return
-    }
-    if !behind && !ahead {
-        gui_note(mut app, false, "Already level with the remote: nothing to sync.")
-        return
-    }
-    if behind {
-        match try pull_remote(mut app.state, app.status) {
-            .Ok(_) => reload_gui(mut app),
-            .Err(e) => {
-                gui_note(mut app, true, e.message)
-                return
-            },
-        }
-    }
-    if !app.status.push.allowed {
-        gui_note(mut app, false, "Pulled.")
-        return
-    }
-    match try push_branch(mut app.state, app.status) {
-        .Ok(_) => {
-            reload_gui(mut app)
-            gui_note(mut app, false, "Synced.")
-        },
-        .Err(e) => gui_note(mut app, true, e.message),
-    }
-}
-
-/// Commit & sync: pull first when the branch is behind, then push what was committed.
-fn sync_after_commit(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if app.status.branch.has_behind && app.status.pull.allowed {
-        match try pull_remote(mut app.state, app.status) {
-            .Ok(_) => reload_gui(mut app),
-            .Err(e) => {
-                gui_note(mut app, true, "Committed. ${e.message}")
-                return
-            },
-        }
-    }
-    if !app.status.push.allowed {
-        gui_note(mut app, false, "Committed.")
-        return
-    }
-    match try push_branch(mut app.state, app.status) {
-        .Ok(_) => {
-            reload_gui(mut app)
-            gui_note(mut app, false, "Committed and pushed.")
-        },
-        .Err(e) => gui_note(mut app, true, "Committed. ${e.message}"),
-    }
-}
-
-/// A branch with no upstream: push it and set the upstream. `push_branch` adds `-u`
-/// when Git says there is none yet, so this is the start of the branch's remote.
-fn publish_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    match try push_branch(mut app.state, app.status) {
-        .Ok(_) => {
-            reload_gui(mut app)
-            gui_note(mut app, false, "Branch published.")
-        },
-        .Err(e) => gui_note(mut app, true, e.message),
     }
 }
 
@@ -1662,7 +1697,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         .ConfirmNo => app.dialog = .None,
         .Fetch => remote_go(mut app, mut cmds, .Fetch),
         .Pull => remote_go(mut app, mut cmds, .Pull),
-        .Remote { task } => run_remote(mut app, task),
+        .RemotePoll => poll_remote(mut app, mut cmds),
         .AutoPoll => auto_poll(mut app, mut cmds),
         .Push => remote_go(mut app, mut cmds, .Push),
         .BranchPick { index } => {
@@ -2361,7 +2396,7 @@ fn draw_source_control(app: GuiApp, mut v: ui.View<GuiMsg>) {
         // One verb at a time: while a remote one runs, the row is greyed rather than
         // queueing a second wait behind the first.
         let locked = app.busy.len() > 0
-        v.row("scm-tools", ui.Box { w: .Fill, h: .Hug, gap: SPACE_1, align: ui.Align.Center }) { mut v =>
+        v.row("scm-tools", ui.Box { w: .Fill, h: .Hug, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
             if locked {
                 nav_off(mut v, "refresh", "refresh-cw", "Refresh")
             } else {
@@ -2474,7 +2509,9 @@ pub const DIFF_ROW_LIMIT: u64 = 2000
 const AUTO_POLL_MS: i64 = 1000
 /// How long the words of a remote verb are left on screen before the call that waits
 /// on the network runs, so the window says "Pushing…" instead of appearing hung.
-const REMOTE_PAINT_MS: i64 = 16
+/// How often a detached remote verb is asked whether it has finished. A read of one
+/// small file, so it can be short; it is not a Git command.
+const REMOTE_POLL_MS: i64 = 120
 
 /// Whether the hunk buttons can act on this diff.
 ///

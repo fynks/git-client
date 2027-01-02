@@ -197,3 +197,47 @@ test "clone destination derives the repository name from the URL" {
     assert clone_repo_name("") == ""
     assert clone_repo_name("..") == ""
 }
+
+/// A remote verb runs in a session of its own so the window keeps drawing, which means
+/// nobody is left holding its exit status: it has to survive in the hand-off folder,
+/// or a rejected push would read as one that worked.
+test "a detached verb hands its answer back through its folder" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("gc-job-")?
+        defer std.r#test.TempDir.close_quiet(tmp)
+        let repo = std.path.join(tmp.path(), "repo")
+        std.sys.Fs.make_dir_all(repo.clone())?
+        let job = std.path.join(tmp.path(), "job")
+        std.sys.Fs.make_dir_all(job.clone())?
+
+        // A branch that does not exist: Git prints to stderr and exits non-zero, so
+        // both halves of the answer are exercised.
+        let started = run_git_detached(repo, ["rev-parse", "--verify", "no-such-branch"], job.clone())
+        assert started.ok
+
+        let answer: Option<GitResult> = .None
+        let waited: u64 = 0
+        while waited < 400u64 && (answer is .None) {
+            match detached_result(job.clone()) {
+                .Some(r) => answer = .Some(r),
+                .None => {
+                    std.sys.Clock.sleep(std.time.millis(5))
+                    waited += 1
+                },
+            }
+        }
+        match answer {
+            .Some(result) => {
+                assert !result.ok
+                assert result.code != 0
+                assert result.stderr.len() > 0
+            },
+            .None => assert false,
+        }
+
+        // A folder that still holds the last answer would make the next verb look
+        // finished before it started.
+        clear_detached(job.clone())
+        assert detached_result(job) is .None
+    }
+}

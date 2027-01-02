@@ -9,6 +9,12 @@ priv fn config_dir() -> str needs { std.sys.Env } {
     std.path.join(std.path.join(home, ".config"), "git-client")
 }
 
+/// The folder a detached remote verb leaves its answer in, beside the preferences.
+/// One verb runs at a time, so one folder is enough; it is emptied before each.
+pub fn job_dir() -> str needs { std.sys.Env } {
+    std.path.join(config_dir(), "job")
+}
+
 /// Last opened repository, if the preferences file names one.
 pub fn read_last_repository() -> str needs { std.sys.Env, std.sys.Fs } {
     let path = std.path.join(config_dir(), "config.json")
