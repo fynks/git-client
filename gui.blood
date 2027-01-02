@@ -1253,7 +1253,7 @@ fn remote_busy(task: RemoteTask) -> str {
 fn remote_go(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     // One at a time: a second press while one is running would queue another wait.
     if app.busy.len() > 0 || app.remote is .Some(_) { return }
-    let verb = match task {
+    let verb: RemoteVerb = match task {
         .Fetch => .Fetch,
         .Pull => .Pull,
         .Push => .Push,
@@ -1307,7 +1307,7 @@ fn start_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb
 /// The verbs that could not be detached, run the blocking way and finished the same.
 fn wait_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb: RemoteVerb) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     app.busy = remote_busy(task)
-    let trouble = match verb {
+    let trouble: Option<str> = match verb {
         .Fetch => match try fetch_remote(mut app.state, app.status) {
             .Ok(_) => .None,
             .Err(e) => .Some(e.message),
@@ -1336,7 +1336,7 @@ fn poll_remote(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, 
             },
             .Some(result) => {
                 clear_detached(job.dir.clone())
-                let trouble = match try remote_finish(mut app.state, app.status, job.verb, job.args.clone(), result) {
+                let trouble: Option<str> = match try remote_finish(mut app.state, app.status, job.verb, job.args.clone(), result) {
                     .Ok(_) => .None,
                     .Err(e) => .Some(e.message),
                 }

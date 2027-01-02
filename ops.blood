@@ -534,7 +534,7 @@ pub fn remote_finish(mut state: RepoState, current: RepoStatus, verb: RemoteVerb
 pub fn fetch_remote(mut state: RepoState, current: RepoStatus) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
     if state.remotes.len() == 0 { fail Fail { message: "No remote repository is configured.", code: "no_remote" } }
     let args = remote_argv(state, current, .Fetch)
-    remote_finish(mut state, current, .Fetch, args.clone(), run_git(state.toplevel, args, .{ timeout_ms: 180000 }))
+    remote_finish(mut state, current, .Fetch, args.clone(), run_git(state.toplevel, args, .{ timeout_ms: 180000 }))?
 }
 
 pub fn pull_remote(mut state: RepoState, current: RepoStatus) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
@@ -543,7 +543,7 @@ pub fn pull_remote(mut state: RepoState, current: RepoStatus) -> () needs { std.
         fail Fail { message: reason, code: "pull_blocked" }
     }
     let args = remote_argv(state, current, .Pull)
-    remote_finish(mut state, current, .Pull, args.clone(), run_git(state.toplevel, args, .{ timeout_ms: 180000 }))
+    remote_finish(mut state, current, .Pull, args.clone(), run_git(state.toplevel, args, .{ timeout_ms: 180000 }))?
 }
 
 pub fn push_branch(mut state: RepoState, current: RepoStatus) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
@@ -553,7 +553,7 @@ pub fn push_branch(mut state: RepoState, current: RepoStatus) -> () needs { std.
     }
     if current.branch.head.len() == 0 { fail Fail { message: "No branch is checked out.", code: "no_branch" } }
     let args = remote_argv(state, current, .Push)
-    remote_finish(mut state, current, .Push, args.clone(), run_git(state.toplevel, args, .{ timeout_ms: 180000 }))
+    remote_finish(mut state, current, .Push, args.clone(), run_git(state.toplevel, args, .{ timeout_ms: 180000 }))?
 }
 
 priv fn url_ok(url: str) -> bool {
