@@ -214,6 +214,40 @@ pub fn build_tree(files: Vec<str>, expanded: Vec<str>, changes: Vec<FileChange>,
     TreeView { rows: rows, truncated: truncated }
 }
 
+/// The files whose path holds `query`, as a flat list of rows.
+///
+/// The tree answers "what is in this folder"; a filter answers "where is this file", and
+/// that answer must not depend on a folder being unfolded. Case is folded both ways, so a
+/// name remembered in lower case finds it however it is spelled. An empty query is the
+/// caller's cue to draw the tree instead: it means nothing here.
+pub fn filter_tree(files: Vec<str>, query: str, changes: Vec<FileChange>, limit: u64) -> TreeView {
+    let rows: Vec<TreeRow> = []
+    let truncated = false
+    let needle = std.text.ascii_lower_str(query)
+    if needle.len() == 0 { return TreeView { rows: rows, truncated: false } }
+    for path in files {
+        if rows.len() >= limit {
+            truncated = true
+            break
+        }
+        if path.len() == 0 { continue }
+        if !std.text.ascii_lower_str(path).contains(needle) { continue }
+        let reported = change_of_path(changes, path.clone())
+        rows.push(TreeRow {
+            // The whole path, not the leaf: two `mod.blood`s in two folders are two
+            // different answers, and only the full path says which one this is.
+            name: path.clone(),
+            path: path.clone(),
+            depth: 0,
+            dir: false,
+            open: false,
+            kind: reported.0,
+            staged: reported.1,
+        })
+    }
+    TreeView { rows: rows, truncated: truncated }
+}
+
 /// Sorts `files` the way the tree reads them: repository paths, byte order.
 pub fn sort_paths(mut files: Vec<str>) {
     files.sort_by { a, b => a.cmp(b) }

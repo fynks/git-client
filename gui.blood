@@ -18,6 +18,10 @@ pub enum GuiMsg {
     ToggleChanges
     OpenBranches
     ToggleFiles
+    /// Opens the Explorer's filter: every repository file whose path holds the query.
+    FilterOpen
+    FilterClose
+    FilterEdited { text: str }
     ShowTab { tab: SidebarTab }
     ToggleTreeDir { path: str }
     TreeFileOpen { path: str }
@@ -236,6 +240,10 @@ pub struct GuiApp {
     /// Expanded directory paths.
     pub tree_open: Vec<str>
     pub tree_truncated: bool
+    /// Whether the Explorer's filter bar is showing, and what it holds. With an empty query
+    /// the tree is the tree; one character and it becomes the files that hold it.
+    pub filter_open: bool
+    pub filter_query: str
     /// The code pane gliding to where a wheel notch sent it, or none at rest.
     pub glide: Option<ScrollGlide>
     /// The glide handed out last: a tick for an older one is dropped, so two
@@ -314,6 +322,8 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         tree_rows: [],
         tree_open: [],
         tree_truncated: false,
+        filter_open: false,
+        filter_query: "",
         glide: .None,
         glide_ticket: 0,
         post_commit: .Nothing,
@@ -358,7 +368,13 @@ fn rebuild_tree(mut app: GuiApp) {
         app.tree_truncated = false
         return
     }
-    let view = build_tree(app.tree_files, app.tree_open, app.status.files, TREE_ROW_LIMIT)
+    // A query turns the tree into the files that hold it, flat: the answer to "where is
+    // this file" is not inside a folder that happens to be folded shut.
+    let view = if app.filter_open && app.filter_query.len() > 0 {
+        filter_tree(app.tree_files, app.filter_query, app.status.files, TREE_ROW_LIMIT)
+    } else {
+        build_tree(app.tree_files, app.tree_open, app.status.files, TREE_ROW_LIMIT)
+    }
     app.tree_rows = view.rows
     app.tree_truncated = view.truncated
 }
@@ -441,6 +457,7 @@ fn close_editor(mut app: GuiApp) {
 }
 
 fn close_repo_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    close_filter(mut app)
     app.status = close_repo(mut app.state)
     app.selected = 0
     app.diff = blank_diff()
@@ -452,6 +469,7 @@ fn close_repo_now(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Proc
 fn open_repo_now(mut app: GuiApp, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     match try open_repo(mut app.state, path) {
         .Ok(st) => {
+            close_filter(mut app)
             app.status = st
             app.dialog = .None
             app.selected = 0
@@ -830,6 +848,12 @@ fn dismiss_overlays(mut app: GuiApp) {
         app.commit_menu = false
         return
     }
+    // The filter is the newest thing on screen, so Esc closes it first and the tree comes
+    // back whole; the in-file find is next, then the dialogs.
+    if app.filter_open {
+        close_filter(mut app)
+        return
+    }
     if app.find_open {
         app.find_open = false
         return
@@ -999,12 +1023,43 @@ fn leave_edit_mode(mut app: GuiApp) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
 /// Points the keyboard at the search field, so typing straight after `Ctrl+F`
 /// lands in the query and not in the open file.
 fn focus_editor(mut cmds: ui.Cmds<GuiMsg>) {
-    let key = ui.key("root").child("workbench").child("body").child("diff").child("editor-panel").child("ed-text")
+    let key = ui.key("root").child("workbench").child("shell").child("pane").child("diff").child("editor-panel").child("ed-text")
     cmds.focus(key)
 }
 
 fn focus_find(mut cmds: ui.Cmds<GuiMsg>) {
-    let key = ui.key("root").child("workbench").child("body").child("diff").child("editor-panel").child("find").child("find-query")
+    let key = ui.key("root").child("workbench").child("shell").child("pane").child("diff").child("editor-panel").child("find").child("find-query")
+    cmds.focus(key)
+}
+
+/// Opens the Explorer's filter and puts the caret in it: filtering the tree is a choice
+/// about the panel, so the panel comes with it — Explorer tab, sidebar open, files unfolded.
+fn open_filter(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) {
+    if !app.status.open {
+        gui_note(mut app, true, "Open a repository first: the filter searches its files.")
+        return
+    }
+    app.files_open = true
+    app.sidebar_open = true
+    app.sidebar_tab = .Explorer
+    app.filter_open = true
+    app.filter_query = ""
+    rebuild_tree(mut app)
+    focus_filter(mut cmds)
+}
+
+/// Closes the filter and folds the whole tree back the way it was.
+fn close_filter(mut app: GuiApp) {
+    if !app.filter_open && app.filter_query.len() == 0 { return }
+    app.filter_open = false
+    app.filter_query = ""
+    rebuild_tree(mut app)
+}
+
+/// Puts the caret in the filter's field, so a keystroke lands there without a click. The key
+/// is the node's own path: the shell, the panel, the explorer, the bar, the field.
+fn focus_filter(mut cmds: ui.Cmds<GuiMsg>) {
+    let key = ui.key("root").child("workbench").child("shell").child("panes").child("explorer").child("filter").child("filter-query")
     cmds.focus(key)
 }
 
@@ -1608,8 +1663,8 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
             focus_change_for(mut app, path)
         },
         .HunkApply { index } => apply_hunk(mut app, index),
-        // The tab already open closes the panel and leaves the strip: the code gets
-        // the width back without losing the way to reopen it.
+        // The tab already open closes the panel: the code gets the width back without
+        // losing the way to reopen it, since the tab itself stays in the header.
         .ShowTab { tab } => {
             if app.sidebar_open && app.sidebar_tab == tab {
                 app.sidebar_open = false
@@ -1617,6 +1672,12 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
                 app.sidebar_open = true
                 app.sidebar_tab = tab
             }
+        },
+        .FilterOpen => open_filter(mut app, mut cmds),
+        .FilterClose => close_filter(mut app),
+        .FilterEdited { text } => {
+            app.filter_query = text
+            rebuild_tree(mut app)
         },
         .ToggleSidebar => app.sidebar_open = !app.sidebar_open,
         .EditorScroll { dy, precise, fast, view_h } => scroll_editor(mut app, dy, precise, fast, view_h, mut cmds),
@@ -1909,8 +1970,6 @@ const TOOLBAR_H: f32 = 34.0
 const STATUS_H: f32 = 24.0
 const SIDEBAR_W: f32 = 288.0
 // The activity bar: a strip of tab icons, and the height of one tab.
-const ACTIVITY_W: f32 = 40.0
-const ACTIVITY_TAB: f32 = 38.0
 // Matches the find row lists before it scrolls.
 // Width of a find match's line-number column, so the snippets line up.
 // The commit message box: one line of text, with a quarter of a line above and below.
@@ -2354,13 +2413,19 @@ fn draw_tree_row(app: GuiApp, mut v: ui.View<GuiMsg>, index: u64) {
 /// The Files section: every file Git knows about, folded.
 fn draw_file_tree(app: GuiApp, mut v: ui.View<GuiMsg>) {
     v.row("files-head", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ROW_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
-        let count = "${app.tree_files.len()}"
+        // Filtered, the count is what the query found, not what the repository holds.
+        let filtering = app.filter_open && app.filter_query.len() > 0
+        let count = if filtering { "${app.tree_rows.len()}" } else { "${app.tree_files.len()}" }
         fold_head(mut v, "files", "Files", count, app.files_open, .ToggleFiles)
     }
     if !app.files_open { return }
     v.scroll("tree-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if app.tree_rows.len() == 0 {
-            empty_row(mut v, "tree-empty", "No files")
+            if filtering {
+                empty_row(mut v, "tree-empty", "No file holds that")
+            } else {
+                empty_row(mut v, "tree-empty", "No files")
+            }
         }
         for i in 0..app.tree_rows.len() {
             draw_tree_row(app, mut v, i)
@@ -2397,62 +2462,47 @@ fn draw_sidebar(app: GuiApp, mut v: ui.View<GuiMsg>) {
     }
 }
 
-/// The two tabs, icon only. The strip is canvas and the panels are surface, so the
-/// bar reads as its own column without a border; the active tab is the only one
-/// with a background.
-fn draw_activity(app: GuiApp, mut v: ui.View<GuiMsg>) {
-    let strip = v.style(ui.Style {
-        bg: .Some(color_canvas()),
-        color: .Some(color_text()),
-        pad: pad_all(SPACE_2),
-        ..ui.Style.plain()
-    })
-    v.col("activity", ui.Box { w: .Fixed { pt: ACTIVITY_W }, h: .Fill, gap: SPACE_1, style: strip }) { mut v =>
-        // The git tab carries the change count, so the strip says how much work is
-        // waiting without the panel being open.
-        let changes = app.status.staged_count + app.status.unstaged_count
-        tab_btn(mut v, "tab-explorer", "folder", "Explorer", app.sidebar_open && app.sidebar_tab is .Explorer, 0u64, .ShowTab { tab: .Explorer })
-        tab_btn(mut v, "tab-scm", "git-branch", "Source Control", app.sidebar_open && app.sidebar_tab is .SourceControl, changes, .ShowTab { tab: .SourceControl })
-    }
-}
-
-/// One activity-bar tab.
-fn tab_btn(mut v: ui.View<GuiMsg>, key: str, icon: str, name: str, active: bool, count: u64, move msg: GuiMsg) {
+/// One pane tab in the header. The two of them split the bar between them, so choosing a
+/// pane costs no column of its own: the window's left edge is the panel's own.
+fn pane_tab(mut v: ui.View<GuiMsg>, key: str, icon: str, label: str, count: u64, active: bool, move msg: GuiMsg) {
     let bg = if active { color_elevated() } else { ui.Color.clear() }
     let ink = if active { color_text() } else { color_muted() }
-    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(color_hover()), radius: RADIUS, ..ui.Style.plain() })
-    v.col(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: ACTIVITY_TAB }, align: ui.Align.Center, justify: ui.Justify.Center, style: st }) { mut v =>
-        lucide_icon(mut v, "${key}-ic", icon, ICON_MARK, ink)
-        // A count under the icon, the way an editor badges its source-control view.
-        if count > 0u64 { tab_count(mut v, "${key}-n", count, ink) }
+    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(color_hover()), radius: RADIUS, pad: pad_xy(SPACE_3, 0.0), ..ui.Style.plain() })
+    // Each tab fills its half, and its words sit at the start of it: a bar-wide button with
+    // a centred word would read as a dialog's action, not as a place to go.
+    v.row(key, ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: GAP_ICON, align: ui.Align.Center, justify: ui.Justify.Start, style: st }) { mut v =>
+        lucide_icon(mut v, "${key}-ic", icon, ICON_ROW, ink)
+        v.label_styled(label, text_style(mut v, ink))
+        // The count belongs to the changes, so only Source Control carries one.
+        if count > 0u64 { count_pill(mut v, "${key}-n", "$count") }
     }
-    v.describe_label(name)
+    v.describe_label(label)
     v.describe(if active { ui.SELECTED } else { 0u8 }, "")
     v.on_click(move msg)
-}
-
-/// The smallest text in the app: a count on an activity tab.
-fn tiny_style(mut v: ui.View<GuiMsg>, fg: ui.Color) -> ui.StyleId {
-    v.style(ui.Style {
-        color: .Some(fg),
-        font: ui.Font.sized(9.0, ui.FACE_SEMIBOLD),
-        ..ui.Style.plain()
-    })
-}
-
-/// The smallest text in the app: a count on an activity tab.
-fn tab_count(mut v: ui.View<GuiMsg>, key: str, count: u64, fg: ui.Color) {
-    let st = tiny_style(mut v, fg)
-    v.row(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
-        v.label_styled("$count", st)
-    }
 }
 
 /// Explorer: the repository's file tree, and nothing else.
 fn draw_explorer(app: GuiApp, mut v: ui.View<GuiMsg>) {
     let panel = fill(mut v, color_surface(), color_text())
     v.col("explorer", ui.Box { w: .Fill, h: .Fill, gap: SPACE_2, style: panel }) { mut v =>
+        if app.filter_open { draw_filter_bar(app, mut v) }
         draw_file_tree(app, mut v)
+    }
+}
+
+/// The Explorer's filter: one field, the count it found, and the way out. Typing narrows the
+/// list to the repository files whose path holds the words; Esc or the cross puts the tree
+/// back exactly as it was, with the folders that were open still open.
+fn draw_filter_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
+    let st = field_style(mut v)
+    v.row("filter", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_2, align: ui.Align.Center }) { mut v =>
+        lucide_icon(mut v, "filter-ic", "search", ICON_ROW, color_muted())
+        v.field("filter-query", "Filter files", app.filter_query, ui.FieldSpec { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, style: st }, { move text => GuiMsg.FilterEdited { text: text } })
+        v.describe_label("Filter the repository's files by name, Esc closes it")
+        if app.filter_query.len() > 0 {
+            v.label_styled("${app.tree_rows.len()}", text_style(mut v, color_muted()))
+        }
+        icon_btn(mut v, "filter-close", "x", "Close the filter", .Ghost, .FilterClose)
     }
 }
 
@@ -2997,6 +3047,9 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.key(.Enter, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .CommitPrimary)
         v.key(.Char { ch: 's' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorSave)
         v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .FindOpen)
+        // Shift is the difference between the file you are reading and the tree that holds
+        // it: Ctrl+F finds inside a file, Ctrl+Shift+F finds the file.
+        v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: true, opt: false, ctrl: false }, .FilterOpen)
         v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .OpenRepo)
         v.key(.Char { ch: 'w' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .EditorClose)
         v.key(.Char { ch: 'b' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .ToggleSidebar)
@@ -3007,16 +3060,13 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
         v.key(.Char { ch: '/' }, ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }, .Help)
         v.key(.Escape, ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }, .CloseDialog)
 
-        // The strip and the panel run the window's whole height, so the working tree —
-        // files or changes — starts at the very top of the window. Only the code pane
-        // gets a bar, and that bar carries one thing: the repository, in the middle of
-        // the window, with the branch beside it and the actions at the right.
+        // The panel and the code pane run the window's whole height, so the working tree —
+        // files or changes — starts at the very top of the window and at its left edge.
+        // Choosing between the two panes happens in the code pane's bar, which the two
+        // tabs share; there is no strip taking a column for two glyphs.
         v.row("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-            // The strip is always there: it is how a pane is chosen, and it says how much
-            // work is waiting even when no repository is open.
-            draw_activity(app, mut v)
-            // The panel only belongs to a repository. With none open the strip is the
-            // only column and the welcome gets the rest of the window, in the middle.
+            // The panel only belongs to a repository. With none open the welcome gets the
+            // whole window instead of a column of empty lists.
             if app.status.open {
                 if app.sidebar_open {
                     draw_sidebar(app, mut v)
@@ -3027,32 +3077,22 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 }
             }
             v.col("pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                v.stack("header", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, style: bar(mut v, color_surface()) }) { mut v =>
-                    v.row("header-pill-row", ui.Box { w: .Fill, h: .Fill, justify: ui.Justify.Center, align: ui.Align.Center }) { mut v =>
-                        if app.status.open {
-                            let pill = v.style(ui.Style {
-                                bg: .Some(color_elevated()),
-                                radius: RADIUS,
-                                pad: pad_xy(SPACE_2, 0.0),
-                                ..ui.Style.plain()
-                            })
-                            // The name, then the branch it is on: the glyph belongs to
-                            // the branch, not to the repository.
-                            v.row("header-pill", ui.Box { w: .Hug, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_1, align: ui.Align.Center, style: pill }) { mut v =>
-                                v.label_styled(basename(app.status.repo_path), single_line_title_style(mut v, color_text()))
-                                v.label_styled("·", text_style(mut v, color_muted()))
-                                lucide_icon(mut v, "branch-ic", "git-branch", ICON_ROW, color_muted())
-                                button(mut v, "branch", "", branch_label(app.status.branch), .Ghost, .OpenBranches)
-                            }
-                            // Centred on the window rather than on the pane: the sidebar
-                            // comes off the right, so the pill does not drift with it.
-                            if app.sidebar_open {
-                                v.row("pill-shift", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Hug }) { _v => }
-                            }
+                v.row("header", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: TOOLBAR_H }, gap: SPACE_2, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
+                    // The two panes, side by side, sharing the room the repository's name
+                    // used to hold. The name and the branch are in the status bar, where
+                    // the counts and the verbs' state already are.
+                    if app.status.open {
+                        v.row("header-tabs", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_1, align: ui.Align.Center }) { mut v =>
+                            let changes = app.status.staged_count + app.status.unstaged_count
+                            pane_tab(mut v, "tab-explorer", "folder", "Explorer", 0u64, app.sidebar_open && app.sidebar_tab is .Explorer, .ShowTab { tab: .Explorer })
+                            pane_tab(mut v, "tab-scm", "git-branch", "Source Control", changes, app.sidebar_open && app.sidebar_tab is .SourceControl, .ShowTab { tab: .SourceControl })
                         }
+                    } else {
+                        // Nothing to switch to: the bar holds the way into a repository, at
+                        // the right, and the welcome screen keeps the rest of the window.
+                        spacer(mut v, "header-gap")
                     }
-                    // Drawn last, so the buttons sit above the pill's row.
-                    v.row("header-actions", ui.Box { w: .Fill, h: .Fill, gap: SPACE_1, justify: ui.Justify.End, align: ui.Align.Center }) { mut v =>
+                    v.row("header-actions", ui.Box { w: .Hug, h: ui.Sizing.Fixed { pt: COMPACT_H }, gap: SPACE_1, align: ui.Align.Center }) { mut v =>
                         button(mut v, "open", "folder-open", "Open", .Ghost, .OpenRepo)
                         button(mut v, "clone", "copy", "Clone", .Ghost, .ClonePrompt)
                         if app.status.open { button(mut v, "close-repo", "x", "Close", .Ghost, .CloseRepo) }
@@ -3079,7 +3119,9 @@ fn draw_workbench(app: GuiApp, mut v: ui.View<GuiMsg>) {
                         } else {
                             v.label_styled("Open a repository, or clone one, to review changes and sync.", text_style(mut v, color_muted()))
                         }
-                        v.row("welcome-actions", ui.Box { h: .Hug, gap: GAP }) { mut v =>
+                        // Hung by its own width, so the column's centring applies to it:
+                        // a filling row would start at the pane's left padding instead.
+                        v.row("welcome-actions", ui.Box { w: .Hug, h: .Hug, gap: GAP, justify: ui.Justify.Center }) { mut v =>
                             button(mut v, "welcome-open", "folder-open", "Open repository", .Primary, .OpenRepo)
                             button(mut v, "welcome-clone", "copy", "Clone repository", .Ghost, .ClonePrompt)
                         }
@@ -3102,6 +3144,7 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
             v.label("Ctrl+Enter   Commit")
             v.label("Ctrl+S   Save the open file")
             v.label("Ctrl+F   Find in the open file, Enter for the next match")
+            v.label("Ctrl+Shift+F   Filter the file list, Esc to close it")
             v.label("Ctrl+B   Show or hide the sidebar")
             v.label("Alt+wheel   Scroll the code faster")
             v.label("Ctrl+Z / Ctrl+Shift+Z   Undo / redo in the editor")
@@ -3195,10 +3238,13 @@ fn draw_dialogs(app: GuiApp, mut v: ui.View<GuiMsg>) {
 fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
     v.row("status", ui.Box { w: .Fill, h: ui.Sizing.Fixed { pt: STATUS_H }, gap: SPACE_3, align: ui.Align.Center, style: bar(mut v, color_surface()) }) { mut v =>
         if app.status.open {
+            // The repository's name, since the header belongs to the two panes now.
+            v.label_styled(basename(app.status.repo_path), single_line_style(mut v, color_muted()))
             // The branch is the one piece of state that belongs in the status bar: it
             // says where the work is going, not what it is doing.
             let branch = v.style(ui.Style {
                 bg: .Some(color_elevated()),
+                hover_bg: .Some(color_hover()),
                 radius: RADIUS,
                 pad: pad_xy(SPACE_2, 0.0),
                 ..ui.Style.plain()
@@ -3209,6 +3255,10 @@ fn draw_status_bar(app: GuiApp, mut v: ui.View<GuiMsg>) {
                 if app.status.branch.has_ahead { v.label_styled("${app.status.branch.ahead}↑", text_style(mut v, color_ok())) }
                 if app.status.branch.has_behind { v.label_styled("${app.status.branch.behind}↓", text_style(mut v, color_warn())) }
             }
+            // The branch moved into this bar when the header gave its room to the two
+            // panes, so the way to another branch moves with it.
+            v.describe_label("Branch, click to switch")
+            v.on_click(.OpenBranches)
             v.label_styled("${app.status.staged_count} staged", text_style(mut v, color_muted()))
             v.label_styled("${app.status.unstaged_count} unstaged", text_style(mut v, color_muted()))
             // A blocked action explains itself here, in one clause, not in the toolbar.
