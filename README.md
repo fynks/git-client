@@ -120,6 +120,8 @@ The last opened repository is stored in `$XDG_CONFIG_HOME/git-client/config.json
 
 A manual run can pass `bench: true`. That builds the same commit a second time at `--opt=3` instead of `--opt=z`, then times both from process start to the window's first painted frames — five runs each, same runner, same Xvfb, same software rasterizer — and reports the two means and the two sizes as run notices. `--bench-startup` is the flag that makes a binary do that: it opens the window, and the moment its first frame is drawn prints `startup_ms=<n>` on stderr and exits. Every CI run checks that this still works, so a broken benchmark cannot look like a slow build. The point is the ratio between the two builds of one commit, not the absolute number: a shared, virtualised runner says very little about how a window feels on a desk.
 
+The first such run, on the commit that added it, reported `--opt=z` at 8,659,248 bytes and a 118 ms mean start, and `--opt=3` at 9,464,688 bytes and 110 ms: **9% more bytes for about 7% less wait**. Five runs each on a shared runner is a coarse instrument, so read the milliseconds as a ratio and the bytes as fact. `-Oz` stays the shipped configuration, because a 7% start on a runner that has no GPU is not worth 800 KB in every download.
+
 [`Release`](.github/workflows/release.yml) runs on demand. It calls CI, then publishes the tested build as a tag named `YYYY-MM-DD-vN`, with `git-client-linux-x86_64.tar.gz`, a ready-to-install `git-client-<pkgver>-<pkgrel>-x86_64.pkg.tar.zst`, and `SHA256SUMS`. The package builder takes `pkgver` from the executable and derives `pkgrel` from the newest prior release package, even if newer releases contain only the portable archive.
 
 ## Known limitations
