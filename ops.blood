@@ -373,18 +373,41 @@ pub enum PatchDirection {
     Unstage
 }
 
-/// Apply one hunk of a patch to the index, leaving the working tree alone.
+/// Apply one piece of a patch to the index, leaving the working tree alone.
 ///
-/// `--cached` is what makes this a stage: the index takes the hunk, the file on
+/// `--cached` is what makes this a stage: the index takes the piece, the file on
 /// disk keeps everything. `Unstage` reverses the same patch out of the index.
-/// Both are one `git apply`, so Git decides whether the hunk still fits.
-pub fn apply_index_patch(repo: str, patch: str, direction: PatchDirection) -> ()
+/// Both are one `git apply`, so Git decides whether the piece still fits. `unit`
+/// is the noun the failure message uses — a hunk, or a single line.
+pub fn apply_index_patch(repo: str, patch: str, direction: PatchDirection, unit: str) -> ()
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
     let args: Vec<str> = ["apply", "--cached", "--whitespace=nowarn"]
     if direction is .Unstage { args.push("--reverse") }
     args.push("-")
-    let label = if direction is .Unstage { "Unstaging the hunk" } else { "Staging the hunk" }
+    let label = if direction is .Unstage { "Unstaging the $unit" } else { "Staging the $unit" }
     ensure_ok(label, ["apply"], run_git(repo, args, .{ timeout_ms: 30000, stdin: patch.clone(), has_stdin: true }))?
+}
+
+/// Run a patch backwards over the file on disk, leaving the index alone: what the index
+/// holds comes back into the working tree, for the lines the patch names and no others.
+/// This is how a revert undoes a change without restaging or unstaging anything.
+pub fn apply_worktree_reverse(repo: str, patch: str, unit: str) -> ()
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let label = "Reverting the $unit"
+    ensure_ok(label, ["apply"], run_git(repo, ["apply", "--reverse", "--whitespace=nowarn", "-"], .{ timeout_ms: 30000, stdin: patch.clone(), has_stdin: true }))?
+}
+
+/// Carry a one-line patch to where the action wants it. A stage and an unstage move the
+/// line through the index; a revert is the same patch run backwards over the file on disk,
+/// so the line comes back and everything else in the file stays exactly as it was.
+pub fn apply_line_patch(repo: str, patch: str, action: LineAction) -> ()
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    if action is .Revert {
+        apply_worktree_reverse(repo, patch, "line")?
+        return
+    }
+    let direction = if action is .Unstage { PatchDirection.Unstage } else { PatchDirection.Stage }
+    apply_index_patch(repo, patch, direction, "line")?
 }
 
 /// The repository's own file list: tracked files plus the untracked ones Git does
