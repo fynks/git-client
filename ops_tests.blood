@@ -215,8 +215,27 @@ test "a detached verb hands its answer back through its folder" {
         let started = run_git_detached(repo, ["rev-parse", "--verify", "no-such-branch"], job)
         assert started.ok
 
-        // The window polls once a frame; here one call waits for the answer instead.
-        match detached_wait(job, 4000u64) {
+        // The window polls once a frame and keeps drawing; a test is allowed to block,
+        // so it waits on the answer through a shell that cannot finish before the verb
+        // writes its status file.
+        let code_file = std.path.join(job, "code")
+        let gate_line = "while [ ! -f "
+        gate_line.push(std.os.shell_quote(code_file))
+        gate_line.push(" ]; do sleep 0.01; done")
+        let wait_argv: Vec<str> = ["-c", gate_line]
+        let wait_cmd = std.sys.Command {
+            program: "sh",
+            args: wait_argv,
+            cwd: repo.clone(),
+            env: .None,
+            stdout: .Null,
+            stderr: .Null,
+            timeout_ns: 10000000000,
+            raw_win_args: .None,
+        }
+        let waited = try { std.sys.run_batch([wait_cmd], 1)?; true } catch { std.sys.IoError { .. } => false }
+        assert waited
+        match detached_result(job) {
             .Some(result) => {
                 assert !result.ok
                 assert result.code != 0
