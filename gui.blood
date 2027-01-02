@@ -94,9 +94,6 @@ pub enum GuiMsg {
     /// The watch's own look: drains the kernel queue and, once a burst of writes has
     /// settled, asks Git what the tree looks like now.
     WatchTick
-    /// A `--bench-startup` run's own next step: a few of these, a millisecond apart, land
-    /// after the window has mapped, painted and measured itself. Nothing else sends it.
-    BenchPulse
     Quit
 }
 
@@ -271,8 +268,6 @@ pub struct GuiApp {
     /// When a `--bench-startup` run began, in monotonic nanoseconds, or zero for a normal
     /// start. The run prints the time to its first painted frames and exits.
     pub bench_at: u64
-    /// How many updates that run has seen; see `BENCH_FRAMES`.
-    pub bench_frames: u64
 }
 
 pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -331,7 +326,6 @@ pub fn new_gui() -> GuiApp needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
         watch_pending: 0,
         watch_quiet: 0,
         bench_at: 0u64,
-        bench_frames: 0u64,
     }
     if app.status.open { load_gui_diff_boot(app) } else { app }
 }
@@ -1582,23 +1576,7 @@ pub fn gui_update(mut app: GuiApp, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) 
         cmds.after(std.time.millis(AUTO_POLL_MS), .AutoPoll)
         cmds.after(std.time.millis(WATCH_TICK_MS), .WatchTick)
     }
-    // A `--bench-startup` run takes its own pulse here, because the first updates land after
-    // the window has mapped and painted. Three of them a millisecond apart, then the number
-    // and the exit: nothing on this path runs on a normal start.
-    if app.bench_at > 0u64 {
-        let now = std.sys.Clock.now()
-        std.sys.Stdio.eprintln("bench update frame=${app.bench_frames} at=${app.bench_at} now=${now}")
-        app.bench_frames += 1u64
-        if app.bench_frames < BENCH_FRAMES {
-            cmds.after(std.time.millis(1), .BenchPulse)
-        } else {
-            let took = (now - app.bench_at) / 1000000u64
-            std.sys.Stdio.eprintln("startup_ms=${took}")
-            cmds.quit()
-        }
-    }
     match move msg {
-        .BenchPulse => (),
         .EditorChanged { change } => apply_editor_change(mut app, move change, mut cmds),
         .EditorSave => save_open_editor(mut app),
         .EditorAutosave { generation, rev } => autosave_open_editor(mut app, generation, rev, mut cmds),
@@ -2658,9 +2636,6 @@ const WATCH_SETTLE_TICKS: u64 = 2
 /// The backstop, in timer beats: with a watcher open the poll re-reads the tree every
 /// eighth beat anyway, so a missed event or a tree too large to watch still refreshes.
 const WATCH_SAFETY_BEATS: u64 = 8
-/// Updates a `--bench-startup` run waits for before it takes its own pulse: by the third,
-/// the window has mapped, painted and been measured, which is the wait a user experiences.
-const BENCH_FRAMES: u64 = 3
 /// How long the words of a remote verb are left on screen before the call that waits
 /// on the network runs, so the window says "Pushing…" instead of appearing hung.
 /// How often a detached remote verb is asked whether it has finished. A read of one
@@ -2993,7 +2968,19 @@ fn draw_editor_panel(app: GuiApp, mut v: ui.View<GuiMsg>) {
 /// taking its space: a dialog is a `Fill` child, and two `Fill` siblings in a
 /// column split the free height, which used to squeeze the sidebar and push the
 /// status bar up the window.
-pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) {
+/// A `--bench-startup` run's whole exit path. A window nobody touches is never sent a message,
+/// so the timer that would normally do the timing never starts; the first frame does not wait
+/// for a message, which makes it the one reliable moment to measure. It prints the wait and
+/// leaves, and a normal start never reaches it.
+fn bench_report(app: GuiApp) needs { std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    if app.bench_at == 0u64 { return }
+    let took = (std.sys.Clock.now() - app.bench_at) / 1000000u64
+    std.sys.Stdio.eprintln("startup_ms=${took}")
+    std.os.exit(0)
+}
+
+pub fn gui_draw(app: GuiApp, mut v: ui.View<GuiMsg>) needs { std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    bench_report(app)
     let root = v.style(ui.Style { bg: .Some(color_canvas()), color: .Some(color_text()), ..ui.Style.plain() })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
         draw_workbench(app, mut v)
