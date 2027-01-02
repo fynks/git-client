@@ -169,6 +169,9 @@ pub struct RemoteJob {
     pub verb: RemoteVerb
     pub args: Vec<str>
     pub dir: str
+    /// Answers that have come back empty: the verb is still running. It gives the busy
+    /// row its seconds, and the point at which watching stops.
+    pub ticks: u64
 }
 
 pub struct GuiApp {
@@ -1251,6 +1254,7 @@ fn remote_busy(task: RemoteTask) -> str {
 /// so they run in a process of their own and the window keeps drawing while they do;
 /// `busy` says which one is running. The answer is collected by [[poll_remote]].
 fn remote_go(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !app.status.open { return }
     // One at a time: a second press while one is running would queue another wait.
     if app.busy.len() > 0 || app.remote is .Some(_) { return }
     let verb: RemoteVerb = match task {
@@ -1310,7 +1314,7 @@ fn start_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb
         return
     }
     app.busy = remote_busy(task)
-    app.remote = .Some(RemoteJob { task: task, verb: verb, args: args, dir: dir })
+    app.remote = .Some(RemoteJob { task: task, verb: verb, args: args, dir: dir, ticks: 0 })
     cmds.after(std.time.millis(REMOTE_POLL_MS), .RemotePoll)
 }
 
@@ -1337,10 +1341,35 @@ fn wait_verb(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>, task: RemoteTask, verb:
 /// Collects the answer a detached verb left behind, and asks again next frame while
 /// there is none: a push that takes ten seconds costs ten cheap reads of one file.
 fn poll_remote(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // A repository closed while its verb ran leaves nothing to finish.
+    if !app.status.open {
+        match app.remote.take() {
+            .None => {},
+            .Some(job) => {
+                let _ = clear_detached(job.dir)
+            },
+        }
+        app.busy = ""
+        return
+    }
     match app.remote.take() {
         .None => {},
         .Some(job) => match detached_result(job.dir) {
             .None => {
+                job.ticks += 1
+                // The words carry the count, so a long push visibly keeps moving
+                // rather than sitting there looking like the old freeze.
+                let secs = (job.ticks * REMOTE_POLL_MS.to_u64()) / 1000u64
+                if secs > 0u64 { app.busy = "${remote_busy(job.task)} ${secs}s" }
+                if job.ticks > GIVE_UP_POLLS {
+                    // Five minutes with no answer: stop watching rather than counting
+                    // for ever. The verb in its own session may still finish; its
+                    // answer is simply no longer wanted.
+                    let _ = clear_detached(job.dir)
+                    app.busy = ""
+                    gui_note(mut app, true, "Stopped waiting on the remote. The verb may still finish in the background.")
+                    return
+                }
                 app.remote = .Some(job)
                 cmds.after(std.time.millis(REMOTE_POLL_MS), .RemotePoll)
             },
@@ -2522,6 +2551,11 @@ const AUTO_POLL_MS: i64 = 1000
 /// How often a detached remote verb is asked whether it has finished. A read of one
 /// small file, so it can be short; it is not a Git command.
 const REMOTE_POLL_MS: i64 = 120
+
+/// How many empty answers to watch before giving up on a remote verb: five minutes at
+/// the poll above. A push that a hook or a proxy has wedged should stop counting
+/// rather than keep the busy row up for the rest of the session.
+const GIVE_UP_POLLS: u64 = 2500
 
 /// Whether the hunk buttons can act on this diff.
 ///
