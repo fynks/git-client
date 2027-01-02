@@ -30,7 +30,7 @@ blood build --release --opt=z --lto=full --strip-blame -o bin/git-client
 ./bin/git-client /path/to/repo   # opens a repository
 ```
 
-`bin/` holds the self-contained `git-client` executable. CI and release archives add `SHA256SUMS` beside it. No wgpu-native shared library is needed at runtime.
+`bin/` holds the self-contained `git-client` executable. A CI artifact also carries `packaging/` — the desktop entry, the icons and `install-local.sh` — so a downloaded build installs, and shows its icon, with one command; release archives add `SHA256SUMS` beside it. No wgpu-native shared library is needed at runtime.
 
 ### Install a build for your user
 
