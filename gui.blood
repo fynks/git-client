@@ -961,7 +961,7 @@ fn watch_tick(mut app: GuiApp, mut cmds: ui.Cmds<GuiMsg>) needs { std.sys.Env, s
     let want = if app.status.open { app.status.repo_path.clone() } else { "" }
     if want != app.watch.root {
         watch_close(mut app.watch)
-        app.watch = watch_open(want.clone())
+        app.watch = watch_open(want)
         app.watch_pending = 0u64
         app.watch_quiet = 0u64
     }

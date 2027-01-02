@@ -30,10 +30,6 @@ const WATCH_MASK: u32 = 2u32 | 4u32 | 8u32 | 64u32 | 128u32 | 256u32 | 512u32 | 
 /// taken while the user waits for a frame.
 const WATCH_LIMIT: u64 = 512u64
 
-/// Room for one read of the kernel queue: 8 KiB holds hundreds of events, and one read per
-/// quarter second drains a burst of writes far faster than files can be written.
-const WATCH_BUF_BYTES: u64 = 8192u64
-
 /// The directory names a walk never enters: Git's own bookkeeping (our commands write there,
 /// and those events would only echo our own work) and the folders builds and package managers
 /// fill with files Git ignores anyway.
@@ -70,7 +66,7 @@ pub fn watch_open(root: str) -> RepoWatch needs { std.os.Libc, std.sys.Fs, GitWa
     if fd < 0i32 { return watch }
     watch.fd = fd
     watch.live = true
-    watch_add_dir(mut watch, root.clone())
+    watch_add_dir(mut watch, root)
     watch
 }
 
@@ -93,6 +89,8 @@ pub fn watch_close(mut watch: RepoWatch) needs { std.os.Libc, GitWatchSys } {
 pub fn watch_drain(watch: RepoWatch) -> bool needs { std.os.Libc, GitWatchSys } {
     if !watch.live || watch.fd < 0i32 { return false }
     if !(std.os.target() is .Linux) { return false }
+    // 8 KiB holds hundreds of events, and one read per quarter second drains a burst of
+    // writes far faster than files can be written.
     let buf: [u8; 8192] = [0u8; 8192]
     let got: i64 = try { GitWatchSys.read(watch.fd, mut buf)? } catch { std.os.Errno { .. } => -1i64 }
     if got <= 0i64 { return false }
@@ -127,16 +125,16 @@ fn watch_init() -> i32 needs { std.os.Libc, GitWatchSys } {
 /// Watches `dir` and, below it, every directory the walk is allowed to enter.
 fn watch_add_dir(mut watch: RepoWatch, dir: str) needs { std.os.Libc, std.sys.Fs, GitWatchSys } {
     if !watch.live || watch.dirs >= WATCH_LIMIT { return }
-    if !watch_add_one(watch.fd, dir.clone()) { return }
+    if !watch_add_one(watch.fd, dir) { return }
     watch.dirs += 1u64
-    let entries = match try std.sys.Fs.list(dir.clone()) {
+    let entries = match try std.sys.Fs.list(dir) {
         .Ok(v) => v,
         .Err(_) => return,
     }
     for entry in entries {
         if !(entry.kind is .Dir) { continue }
         if watch_skip(entry.name) { continue }
-        watch_add_dir(mut watch, std.path.join(dir.clone(), entry.name.clone()))
+        watch_add_dir(mut watch, std.path.join(dir, entry.name))
     }
 }
 
